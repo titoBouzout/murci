@@ -218,7 +218,7 @@ impl AppState {
             // file said at the time, and re-deciding it half way through would
             // apply one tool's answer under another tool's name.
             Read::Format(format, _) => self.format_settings = std::sync::Arc::new(format),
-            Read::Folders(folders, _) => self.folders = folders,
+            Read::Folders(folders, _) => self.folders_changed(folders, w),
         }
     }
 

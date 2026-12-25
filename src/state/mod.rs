@@ -2818,15 +2818,18 @@ impl AppState {
             Action::SetSetting { group, name, value } => self.set_setting(group, name, value, w),
             Action::ResetSettings { group } => self.reset_settings(group, w),
             Action::CloseSettings { keep } => self.close_settings(keep, w),
-            Action::FoldersChanged(folders) => self.folders = folders,
+            Action::FoldersChanged(folders) => self.folders_changed(folders, w),
+            Action::FolderRemembered(folders) => self.folders = folders,
             Action::RememberFolder(folder) => self.remember_folder(folder, w),
             Action::ClearMissingFolders => {
                 let tx = w.actions.clone();
                 std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
-                    let _ = tx.send(match crate::user::folders::clear_missing() {
-                        Ok(folders) => Action::FoldersChanged(folders),
-                        Err(err) => return task.fail(err),
+                    let cleared = crate::user::folders::clear_missing(|folders| {
+                        let _ = tx.send(Action::FoldersChanged(folders));
                     });
+                    if let Err(err) = cleared {
+                        task.fail(err);
+                    }
                 });
             }
             Action::AddFolderDialog => self.add_folder_dialog(w),

@@ -5,7 +5,8 @@
 //! itself. Opening a folder adds it; nothing ever removes one behind your back,
 //! because a project you have not touched this month is still a project. The
 //! two ways to shorten the list are both explicit — edit the file, or ask for
-//! the folders that no longer exist to be dropped.
+//! the folders that no longer exist to be dropped — and what is taken off it
+//! leaves the sidebar.
 //!
 //! It is not a session: `session.json` says what was open last time and is
 //! rewritten on exit, this says where you work and outlives any window. Which
@@ -30,7 +31,8 @@ pub fn is_folders_file(candidate: &Path) -> bool {
 
 /// The list as it is on disk: sorted, without duplicates, and without the
 /// entries that are not absolute paths, and what is wrong with it. One that
-/// cannot be read is `last`, and is never written over (`save`).
+/// cannot be read is `last`, and is never written over (`save`). So is one that
+/// is not there or blank, which may be a save half done: none is `[]`.
 ///
 /// Sorted here rather than at each place that shows it, so the file, the menu
 /// and what gets written back all agree on one order.
@@ -38,10 +40,10 @@ pub fn load(last: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
     let text = match path().map(std::fs::read_to_string) {
         Some(Ok(text)) => text,
         Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.to_vec(), vec![format!("folders.json: {err}")]),
-        _ => return Default::default(),
+        _ => return (last.to_vec(), Vec::new()),
     };
     if super::jsonc::strip(&text).trim().is_empty() {
-        return Default::default();
+        return (last.to_vec(), Vec::new());
     }
     let raw: Vec<String> = match super::jsonc::from_str(&text) {
         Ok(raw) => raw,
@@ -70,36 +72,43 @@ pub fn save(folders: &[PathBuf]) -> Result<(), String> {
     super::save_list(path(), &lines, &format!("{text}\n")).map(|_| ())
 }
 
+/// Held from reading the list to telling of it, so two folders opened at once do
+/// not each write a list without the other.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The list as its file has it, or why nothing may be decided from it.
 fn readable() -> Result<Vec<PathBuf>, String> {
     let (folders, errors) = load(&[]);
     errors.into_iter().next().map_or(Ok(folders), Err)
 }
 
-/// Add a folder and hand back the list as it now stands. Already there means
+/// Add a folder and tell `then` of the list as it now stands. Already there means
 /// nothing is written — this runs on every folder that is opened, and the
 /// common case is one that has been opened before.
-pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
+pub fn remember(folder: PathBuf, then: impl FnOnce(Vec<PathBuf>)) -> Result<(), String> {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let mut folders = readable()?;
-    if folders.contains(&folder) {
-        return Ok(folders);
+    if !folders.contains(&folder) {
+        folders.push(folder);
+        sort(&mut folders);
+        save(&folders)?;
     }
-    folders.push(folder);
-    sort(&mut folders);
-    save(&folders)?;
-    Ok(folders)
+    then(folders);
+    Ok(())
 }
 
 /// Drop the entries that are not folders any more — deleted, renamed, or on a
 /// disk that is not mounted. One `is_dir` per entry, on a worker thread, and
 /// only when the user asks for it.
-pub fn clear_missing() -> Result<Vec<PathBuf>, String> {
+pub fn clear_missing(then: impl FnOnce(Vec<PathBuf>)) -> Result<(), String> {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let folders = readable()?;
     let kept: Vec<PathBuf> = folders.iter().filter(|p| p.is_dir()).cloned().collect();
     if kept.len() != folders.len() {
         save(&kept)?;
     }
-    Ok(kept)
+    then(kept);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -3159,6 +3159,35 @@
         }
     }
 
+    /// A folder taken off the list leaves the sidebar of every window, and the
+    /// ones still on it, or not on it yet, stay.
+    #[test]
+    fn a_folder_taken_off_the_list_leaves_the_sidebar() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let [kept, dropped, coming] = ["/kept", "/dropped", "/coming"].map(PathBuf::from);
+        for root in [&kept, &dropped, &coming] {
+            state.apply(shown_root(root.clone()), &w);
+        }
+        state.apply(Action::NewWindow, &w);
+        let here = state.window;
+        assert!(state.windows.iter().all(|win| win.tree.is_root(&dropped)), "the new window has the folders");
+        state.apply(Action::FolderRemembered(vec![dropped.clone(), kept.clone()]), &w);
+        state.apply(Action::FolderRemembered(vec![dropped.clone(), kept.clone()]), &w);
+
+        let read = |state: &mut AppState, folders: Vec<PathBuf>| {
+            state.put_user_read(crate::user::Read::Folders(folders, Vec::new()), &w);
+        };
+        read(&mut state, vec![kept.clone()]);
+        assert_eq!(state.window, here);
+        for win in &state.windows {
+            assert!(!win.tree.is_root(&dropped));
+            assert!(win.tree.is_root(&kept) && win.tree.is_root(&coming));
+        }
+        read(&mut state, Vec::new());
+        assert!(state.windows.iter().all(|win| win.tree.roots() == [coming.clone()]));
+    }
+
     /// The folders a window was showing stop being watched when it closes.
     ///
     /// The watch set is the union of every window's, so a window that has gone

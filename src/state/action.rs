@@ -526,6 +526,8 @@ pub enum Action {
     ClearMissingFolders,
     /// The list as it now stands, from the worker that read or wrote it.
     FoldersChanged(Vec<PathBuf>),
+    /// The same after a folder was added to it, which takes none off.
+    FolderRemembered(Vec<PathBuf>),
     /// Close every folder this window is showing and show this one instead.
     /// The one place the sidebar is reset, and it is only ever reached by
     /// asking for `Command::OpenFolder` by name: nothing else resets, because
