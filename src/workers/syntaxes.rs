@@ -23,7 +23,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossbeam_channel::Sender;
 
@@ -58,6 +58,7 @@ pub fn run(actions: &Sender<Action>, dir: PathBuf, source: String) {
             let task = Work::new("Fetching syntax definitions").stopped_at(&cancel).start(&actions);
             let updated = update(&actions, &dir, &source, &cancel);
             task.finish(Ended::of(&updated, &cancel));
+            let stopped = updated.is_err() && cancel.load(Ordering::Relaxed);
             let (ok, detail) = match updated {
                 Ok(count) => (true, format!("{count} definitions")),
                 Err(err) => (false, err),
@@ -65,6 +66,7 @@ pub fn run(actions: &Sender<Action>, dir: PathBuf, source: String) {
             let _ = actions.send(Action::InstallFinished {
                 job: Job::Syntaxes,
                 ok,
+                stopped,
                 detail,
             });
         })

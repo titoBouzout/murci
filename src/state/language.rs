@@ -474,7 +474,6 @@ impl AppState {
                 Ask::Occurrences => self.mark_occurrences(view, doc, pos, Vec::new()),
                 _ => {}
             },
-            Response::Install => self.offer_install(view, w),
             Response::Redirect => {
                 // A word in an answer that links nowhere is not nothing to ask
                 // about: the answer was composed out of a declaration in a real

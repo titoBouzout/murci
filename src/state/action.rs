@@ -723,9 +723,11 @@ pub enum Action {
     /// What a popup was dragged to: the width it now is, and the tallest one
     /// may be. `above` is which side of its word it is on, which it keeps.
     ResizePopup { view: TabId, w: Option<f32>, h: Option<f32>, above: bool },
-    /// Offer to install the language server this view's file would use: a
-    /// popup saying what is missing and exactly what would be run.
+    /// Install the language server this view's file is missing, or list the
+    /// ones there are where none is.
     OfferInstall { view: TabId },
+    /// Install the first server for a language that can be.
+    InstallServer(Language),
     /// Pick which of the servers an install offer lists Install will run.
     PickServer { view: TabId, index: usize },
     /// Restart, stop or read the log of the language server this view's file
@@ -778,7 +780,8 @@ pub enum Action {
     DismissShelf { view: TabId },
     /// A line the installer printed, and how it ended.
     InstallOutput { job: Job, line: String },
-    InstallFinished { job: Job, ok: bool, detail: String },
+    /// `stopped` is the user having called it off, which is not `ok` either.
+    InstallFinished { job: Job, ok: bool, stopped: bool, detail: String },
     /// How many whole rows of text the view can show, and the furthest line it
     /// may scroll to, reported by the editor when either changes. Together
     /// they are what "the last line at the bottom" means, and nothing outside

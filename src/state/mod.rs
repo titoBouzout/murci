@@ -390,8 +390,6 @@ enum Refusal {
 enum Response {
     /// Nothing said; whatever the question had on screen is taken down.
     Clear,
-    /// The offer to install the server.
-    Install,
     /// Asked again somewhere that can answer it, else explained.
     Redirect,
     /// The squiggle here, else a sentence when somebody asked.
@@ -408,9 +406,6 @@ impl Refusal {
         match self {
             _ if quiet => Response::Clear,
             Refusal::NoFile => Response::Redirect,
-            // Somebody who pressed the key wants the server; a pointer passing
-            // over a word must not put an install offer on screen.
-            Refusal::NotInstalled if !auto => Response::Install,
             _ => Response::Explain,
         }
     }
@@ -420,7 +415,7 @@ impl Refusal {
             Refusal::NoFile => "no file: a language server has nothing to answer about".into(),
             Refusal::NoServer(language) => format!("no language server for {}", language.name()),
             Refusal::Generated => "a generated file: not sent to the language server".into(),
-            Refusal::NotInstalled => "the language server is not installed".into(),
+            Refusal::NotInstalled => "the language server is not installed: Install Language Server gets it".into(),
             Refusal::Stopped => "the language server is stopped: restart it to ask".into(),
         }
     }
@@ -624,6 +619,7 @@ pub struct AppState {
     /// twice and the first one is still doing it. Not read off the shelves,
     /// because a tab can be closed while the job it was reporting carries on.
     running_jobs: std::collections::HashSet<shelf::Job>,
+    untabbed_installs: HashMap<Language, jobs::UntabbedInstall>,
     next_tab_id: u64,
 
     /// The shells. Every one of them is the same kind of thing: a window is a
@@ -1273,6 +1269,7 @@ impl Default for AppState {
             shelves: HashMap::new(),
             tasks: progress::Tasks::default(),
             running_jobs: std::collections::HashSet::new(),
+            untabbed_installs: HashMap::new(),
             next_tab_id: 1,
             windows: vec![Window::new(WindowId(1))],
             window: WindowId(1),
@@ -3297,6 +3294,7 @@ impl AppState {
                 }
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
+            Action::InstallServer(language) => self.install_server(language, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { server, language, root, log } => self.show_lsp_log(server, language, root, log, w),
@@ -3308,8 +3306,8 @@ impl AppState {
             Action::StopShelf { view } => self.stop_shelf(view),
             Action::DismissShelf { view } => self.dismiss_shelf(view),
             Action::InstallOutput { job, line } => self.append_to_job(job, &line, w),
-            Action::InstallFinished { job, ok, detail } => match job {
-                Job::Server(language) => self.install_finished(language, ok, &detail, w),
+            Action::InstallFinished { job, ok, stopped, detail } => match job {
+                Job::Server(language) => self.install_finished(language, ok, stopped, &detail, w),
                 Job::Syntaxes => self.syntaxes_finished(ok, &detail, w),
             },
             Action::Scroll { tab, dx, dy } => self.scroll(tab, dx, dy, w),

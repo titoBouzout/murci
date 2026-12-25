@@ -68,7 +68,7 @@ pub struct Known {
     /// What to run to install it into the editor's own prefix, or empty when
     /// there is no such thing — a distro package, an SDK — in which case
     /// `hint` says what to do instead. Nothing here is ever run without being
-    /// shown first.
+    /// asked for.
     pub install: &'static [Step],
     /// Environment the installed server needs when it runs.
     pub env: &'static [(&'static str, &'static str)],

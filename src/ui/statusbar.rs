@@ -760,10 +760,9 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let status = state.doc_lsp_status(doc);
     // A missing server is the one status you can do something about, and since
     // the sidebar no longer carries a list of servers this is the only place
-    // that offers it: not a dim fact you may click, but a button saying what
-    // it would install, in the colour the rest of the line uses for "there is
-    // something here". It does what the command of that name does, and
-    // shows what would run before running anything.
+    // that offers it: not a dim fact you may click, but a button naming what
+    // it installs, in the colour the rest of the line uses for "there is
+    // something here". Pressing it is the yes: nothing is asked again.
     //
     // Only `NotInstalled`, which is the server having been looked for and not
     // found. `NotConfigured` is also what a language reads as before the
@@ -771,31 +770,30 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     // on a file that does have a server would be the line lying about the file
     // in front of the user.
     match status {
+        // Under way, it is in the progress list like any other work.
+        LspStatus::NotInstalled(_) if state.installing(doc.language) => {}
         LspStatus::NotInstalled(tried) => {
-            // The status names every server that was tried, which is the right
-            // thing for a report and the wrong thing for a button: the offer
-            // installs the first of them, and a caption listing three commands
-            // would push the syntax around. So the first name, and the word
-            // "lsp" after it — "install marksman" says nothing about what
+            // The one that would be installed, which need not be the first that
+            // was tried; none can be, and the tab that opens says so. And the
+            // word "lsp" after it — "install marksman" says nothing about what
             // marksman is, and this is the one place the user meets the name.
-            let first = tried.split(',').next().unwrap_or(&tried).trim();
+            let ours = crate::workers::lsp::installable(doc.language).next();
+            let (name, hint) = match ours {
+                Some(known) => (known.command, format!("no language server for this file: click to install this one ({})", known.hint)),
+                None => (tried.split(',').next().unwrap_or(&tried).trim(), "no language server for this file: click to see how to get one".into()),
+            };
             let response = item(
                 state,
                 ui,
                 Look::Button,
                 Some(super::icon::DOWNLOAD),
-                &format!("install {first} lsp"),
+                &format!("install {name} lsp"),
                 theme.accent,
             );
-            super::tooltip::on(
-                state,
-                &response,
-                "no language server for this file: click to see what would be installed",
-            );
-            if response.clicked()
-                && let Some(view) = state.focus() {
-                    actions.push(Action::OfferInstall { view });
-                }
+            super::tooltip::on(state, &response, &hint);
+            if response.clicked() {
+                actions.push(Action::InstallServer(doc.language));
+            }
         }
         // A server that is up needs no room on the line. Which one answered is
         // the editor talking about itself: it changes nothing the user can do,

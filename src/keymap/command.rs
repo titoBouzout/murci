@@ -666,9 +666,9 @@ pub enum Command {
     /// preference, so it is written back to the file rather than held until
     /// exit (the sixth rule).
     FormatOnSaveToggle,
-    /// Offer to install the language server for what is being edited: a tab
-    /// naming what was looked for and what would be run, with the offer to run
-    /// it on the shelf above.
+    /// Install the language server missing for what is being edited. Where none
+    /// is missing, or none can be installed from here, a tab lists the ones
+    /// there are.
     InstallLanguageServer,
     /// On an install offer, pick the server at this place in its list as the
     /// one Install runs.
@@ -1162,7 +1162,7 @@ impl Command {
             ("Fix All".into(), Command::AskOfFile { kind: Ask::FixAll }),
             ("Code Lenses…".into(), Command::AskOfFile { kind: Ask::Lenses }),
             (
-                "Install Language Server…".into(),
+                "Install Language Server".into(),
                 Command::InstallLanguageServer,
             ),
             ("Restart Language Server".into(), Command::RestartLanguageServer),

@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// An install under way with no tab to report into: what one that fails is
+/// told with.
+pub(super) struct UntabbedInstall {
+    plan: crate::workers::lsp::Plan,
+    output: String,
+}
+
+impl UntabbedInstall {
+    pub(super) fn new(plan: crate::workers::lsp::Plan) -> UntabbedInstall {
+        UntabbedInstall { plan, output: String::new() }
+    }
+}
+
 impl AppState {
     /// The tab a job is reporting into, if it still has one.
     ///
@@ -238,116 +251,133 @@ impl AppState {
         self.request_highlight(id, w);
     }
 
-    /// A tab saying which servers were looked for, and the exact command that
-    /// would install one, with the offer to run it on the shelf above.
-    /// Nothing is run by opening this — the command is there to be read first,
-    /// which is the whole point of showing it.
+    /// The command: install the server this view's file is missing. Asked for by
+    /// name where none is missing, it may be another one that is wanted, so
+    /// that shows the ones there are to pick from.
     pub(super) fn offer_install(&mut self, view: TabId, w: &Workers) {
         // The language of the *file*, which is not always the view the
-        // keyboard is in: an offer already on screen is a composed document
-        // with no file behind it, and "install a Markdown server" is a sentence
-        // about the offer rather than about anything anybody is editing. The
-        // same fallback the status line reports through, and for the same
-        // reason — see `reported_doc_id`.
+        // keyboard is in: a list of servers already on screen is a composed
+        // document with no file behind it. The same fallback the status line
+        // reports through — see `reported_doc_id`.
         let block = self.block_under(view).map(|(block, _)| block.language);
         let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language)) else {
             return;
         };
+        match self.served(view).map(|(language, root)| self.lsp_status(language, &root)) {
+            Some(LspStatus::NotInstalled(_)) => self.install_server(language, w),
+            _ => self.show_servers(language, None, w),
+        }
+    }
+
+    /// Install the first server for a language that can be, with no tab unless
+    /// it fails: whoever asked has said yes already. Where none can be, a tab
+    /// says how to get one.
+    pub(super) fn install_server(&mut self, language: Language, w: &Workers) {
+        if self.installing(language) {
+            self.set_status(format!("already installing the {} language server", language.name()));
+            return;
+        }
+        match crate::workers::lsp::install_plans(language).into_iter().next() {
+            Some(plan) => self.start_install(language, plan, w),
+            None => self.show_servers(language, None, w),
+        }
+    }
+
+    fn start_install(&mut self, language: Language, plan: crate::workers::lsp::Plan, w: &Workers) {
+        let job = shelf::Job::Server(language);
+        self.running_jobs.insert(job);
+        match self.job_view(job) {
+            Some(view) => {
+                let shelf = self.install_shelf(language, Some(plan.clone()), None);
+                self.shelves.insert(view, shelf);
+            }
+            None => {
+                self.untabbed_installs.insert(language, UntabbedInstall::new(plan.clone()));
+            }
+        }
+        self.set_status(format!("installing {}", plan.command));
+        crate::workers::install::run(&w.actions, language, plan);
+    }
+
+    /// A tab saying which servers there are for a language and the command that
+    /// installs each, with the shelf above to run one — or, after an install
+    /// that `failed`, why it did, what it printed, and the way to try again.
+    pub(super) fn show_servers(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, w: &Workers) {
         let servers = crate::workers::lsp::candidates(language);
         if servers.is_empty() {
             self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
-        // Every candidate that can be installed is offered, the first picked;
-        // each one's commands are written out, so whichever is picked, what
-        // runs is what was shown.
         let plans = crate::workers::lsp::install_plans(language);
-
-        // Asked for by name, it may be another one that is wanted.
-        let served = self.served(view).is_some_and(|(language, root)| matches!(self.lsp_status(language, &root), LspStatus::Running(_)));
+        let served = self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::Running(_)));
         let title = match served {
             true => format!("Language servers for {}", language.name()),
             false => format!("No language server for {}", language.name()),
         };
-        let mut text = format!("# {title}\n\n");
-        text.push_str(if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
-        for server in servers {
-            text.push_str(&format!("- {} — {}\n", server.command, server.hint));
-        }
-        let mut segments = vec![Segment {
-            start_line: 0,
-            end_line: text.lines().count(),
-            language: Language::Markdown,
-            ..Default::default()
-        }];
-        let prose = |text: &mut String, segments: &mut Vec<Segment>, words: &str| {
-            let start = text.lines().count();
+
+        let mut text = String::new();
+        let mut segments: Vec<Segment> = Vec::new();
+        let mut part = |language: Language, words: &str| {
+            let start_line = text.lines().count();
             text.push_str(words);
-            segments.push(Segment {
-                start_line: start,
-                end_line: text.lines().count(),
-                language: Language::Markdown,
-                ..Default::default()
-            });
+            let end_line = text.lines().count();
+            match segments.last_mut() {
+                Some(last) if last.language == language => last.end_line = end_line,
+                _ => segments.push(Segment { start_line, end_line, language, ..Default::default() }),
+            }
         };
+        part(Language::Markdown, &format!("# {title}\n\n"));
+        if let Some((install, why)) = &failed {
+            part(Language::Markdown, &format!("Installing {} failed: {why}\n\n", install.plan.command));
+        }
+        part(Language::Markdown, if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
+        for server in servers {
+            part(Language::Markdown, &format!("- {} — {}\n", server.command, server.hint));
+        }
         match plans.first() {
             Some(plan) => {
-                prose(
-                    &mut text,
-                    &mut segments,
+                part(
+                    Language::Markdown,
                     &match plan.is_ours() {
                         true => format!("\nAn install goes into the editor's own folder\n{}\n", plan.root.display()),
                         false => format!("\nAn install {}\n", plan.needs),
                     },
                 );
+                part(Language::Markdown, &format!("\n# Install language server for {}\n", language.name()));
                 for plan in &plans {
-                    prose(
-                        &mut text,
-                        &mut segments,
-                        &format!("\nInstalling {} runs exactly this, and nothing else:\n\n", plan.command),
-                    );
+                    part(Language::Markdown, &format!("\nInstalling {} runs\n\n", plan.command));
                     // The commands are shell, and read as shell.
-                    let start = text.lines().count();
                     for step in &plan.steps {
-                        for (key, value) in &step.env {
-                            text.push_str(&format!("{key}={value} "));
-                        }
-                        text.push_str(&format!("{}\n", step.argv.join(" ")));
+                        let env: String = step.env.iter().map(|(key, value)| format!("{key}={value} ")).collect();
+                        part(Language::Bash, &format!("{env}{}\n", step.argv.join(" ")));
                     }
-                    segments.push(Segment {
-                        start_line: start,
-                        end_line: text.lines().count(),
-                        language: Language::Bash,
-                        ..Default::default()
-                    });
                 }
-                prose(
-                    &mut text,
-                    &mut segments,
+                part(
+                    Language::Markdown,
                     match plans.len() {
-                        1 if !plan.is_ours() => "\nPress Install above to run it.\n",
-                        1 => "\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
-                        _ => "\nPick one above and press Install. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                        1 if !plan.is_ours() => "\nThe button above runs it.\n",
+                        1 => "\nThe button above runs it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
+                        _ => "\nPick one above, and run it from there. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n",
                     },
                 );
             }
-            None => prose(
-                &mut text,
-                &mut segments,
+            None => part(
+                Language::Markdown,
                 &format!(
                     "\nNone of these can be installed from here: get one by hand, or point `MURCI_LSP_{}` at a server you already have.\n",
                     language.lsp_id().to_uppercase()
                 ),
             ),
         }
+        if let Some((install, _)) = &failed {
+            part(Language::Markdown, "\n# Output\n");
+            part(Language::PlainText, &install.output);
+        }
 
-        let document = Document::composed(
-            title,
-            Rope::from_str(&text),
-            Language::Markdown,
-            segments,
-        );
-        let shelf = self.install_shelf(language, plans.into_iter().next(), None);
+        let document = Document::composed(title, Rope::from_str(&text), Language::Markdown, segments);
+        let outcome = failed.is_some().then_some(false);
+        let plan = failed.map(|(install, _)| install.plan).or_else(|| plans.into_iter().next());
+        let shelf = self.install_shelf(language, plan, outcome);
         self.open_job_tab(document, shelf, w);
     }
 
@@ -440,10 +470,8 @@ impl AppState {
     /// answer several languages, and installing it from a JavaScript file is
     /// installing TypeScript's too — a second run into the same folder at once
     /// is two package managers writing over each other.
-    pub(super) fn installing(&self, language: Language) -> bool {
-        let installable = |l: Language| {
-            crate::workers::lsp::candidates(l).iter().filter(|known| !known.install.is_empty())
-        };
+    pub fn installing(&self, language: Language) -> bool {
+        use crate::workers::lsp::installable;
         self.running_jobs.iter().any(|job| match job {
             shelf::Job::Server(other) => {
                 installable(*other).any(|a| installable(language).any(|b| a.command == b.command))
@@ -486,11 +514,7 @@ impl AppState {
                 let Some(plan) = shelf.plan().cloned().filter(|_| !self.installing(language)) else {
                     return;
                 };
-                self.running_jobs.insert(shelf::Job::Server(language));
-                let shelf = self.install_shelf(language, Some(plan.clone()), None);
-                self.shelves.insert(view, shelf);
-                self.set_status(format!("installing {}", plan.command));
-                crate::workers::install::run(&w.actions, language, plan);
+                self.start_install(language, plan, w);
             }
             Some(shelf::Job::Syntaxes) => self.update_syntaxes(w),
         }
@@ -498,8 +522,10 @@ impl AppState {
 
     /// The install ended. On success the server is retried straight away —
     /// the whole point was to make it work now, not after a restart.
-    pub(super) fn install_finished(&mut self, language: Language, ok: bool, detail: &str, w: &Workers) {
+    /// One that failed with no tab gets it now, unless the user stopped it.
+    pub(super) fn install_finished(&mut self, language: Language, ok: bool, stopped: bool, detail: &str, w: &Workers) {
         self.running_jobs.remove(&shelf::Job::Server(language));
+        let untabbed = self.untabbed_installs.remove(&language);
         let note = if ok {
             "\ndone — starting the server".to_string()
         } else {
@@ -507,7 +533,10 @@ impl AppState {
         };
         self.append_to_job(shelf::Job::Server(language), &note, w);
         let view = self.job_view(shelf::Job::Server(language));
-        let plan = view.and_then(|view| self.shelves.get(&view)).and_then(|s| s.plan().cloned());
+        let plan = view
+            .and_then(|view| self.shelves.get(&view))
+            .and_then(|s| s.plan().cloned())
+            .or_else(|| untabbed.as_ref().map(|install| install.plan.clone()));
         let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
         // Every offer this install answered: the one it was run from, and any
         // for a language the same server serves, which waited on it.
@@ -518,12 +547,15 @@ impl AppState {
                 self.shelves.insert(view, shelf);
             }
         }
-        self.set_status(if ok {
-            format!("installed the {} language server", language.name())
-        } else {
-            format!("install failed: {detail}")
+        self.set_status(match (ok, stopped) {
+            (true, _) => format!("installed the {} language server", language.name()),
+            (false, true) => format!("stopped installing the {} language server", language.name()),
+            (false, false) => format!("install failed: {detail}"),
         });
         if !ok {
+            if let Some(install) = untabbed.filter(|_| !stopped) {
+                self.show_servers(language, Some((install, detail)), w);
+            }
             return;
         }
         // Announce every open document the new server answers for again —
@@ -563,10 +595,8 @@ impl AppState {
 
     /// Fetch the current Sublime syntax definitions into the user's folder.
     ///
-    /// No offer to confirm, unlike the language-server install: that one
-    /// appears unprompted from a diagnostic or the status bar, so it has to
-    /// show what it would run first. This one exists only because somebody
-    /// asked for it by name, and it writes nowhere but the folder they own.
+    /// No offer to confirm: it exists only because somebody asked for it by
+    /// name, and it writes nowhere but the folder they own.
     pub(super) fn update_syntaxes(&mut self, w: &Workers) {
         let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else {
             self.set_status("no config directory");
@@ -669,6 +699,13 @@ impl AppState {
     /// The document is read-only to the *user*; this is the program writing
     /// what it is doing into it, which is the only reason it exists.
     pub(super) fn append_to_job(&mut self, job: shelf::Job, line: &str, w: &Workers) {
+        if let shelf::Job::Server(language) = job
+            && let Some(install) = self.untabbed_installs.get_mut(&language)
+        {
+            install.output.push('\n');
+            install.output.push_str(line);
+            return;
+        }
         let Some(id) = self.job_view(job) else {
             return;
         };

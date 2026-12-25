@@ -2,16 +2,16 @@
 //!
 //! A one-shot supervised subprocess, on a thread of its own like everything
 //! else that touches the outside world. It streams what the command prints
-//! back as `Action`s, so the popup that offered the install shows the install
-//! happening in the same document — and the UI thread never waits on it.
+//! back as `Action`s, for the tab that ran the install or the one that opens if
+//! it fails — and the UI thread never waits on it.
 //!
 //! Nothing here decides *what* to run: the argv comes from the registry in
-//! `lsp::registry`, and the user has seen it before this is called.
+//! `lsp::registry`, and only runs because the user asked for the install.
 
 use crossbeam_channel::Sender;
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
@@ -36,6 +36,7 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
             let _ = actions.send(Action::InstallFinished {
                 job: Job::Server(language),
                 ok: done.is_ok(),
+                stopped: done.is_err() && cancel.load(Ordering::Relaxed),
                 detail: done.err().unwrap_or_default(),
             });
         })

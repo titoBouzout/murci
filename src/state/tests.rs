@@ -11305,31 +11305,12 @@ fn main(el: DOMElement)
         assert!(state.views[&tab].follow_cursor, "the caret came back and was not picked up");
     }
 
-    /// The offer names what was looked for and shows the exact argv, as shell,
-    /// and running it is a separate step the user has to take.
+    /// The list of servers shows the exact argv of each, as shell, and running
+    /// one is a separate step the user has to take.
     #[test]
-    fn a_missing_server_is_offered_as_a_command_to_read_first() {
+    fn the_servers_there_are_come_with_the_commands_that_install_them() {
         let (mut state, w, tab) = with_a_file();
-        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
-        state.apply(
-            Action::LspStatusChanged {
-                language: Language::Rust,
-                root: state.folder_for(&path),
-                status: LspStatus::NotInstalled("rust-analyzer".into()),
-            },
-            &w,
-        );
-        // Asking a server that was never installed offers the install instead
-        // of failing quietly.
-        state.apply(
-            Action::LspQuery {
-                view: tab,
-                kind: Ask::Hover,
-                at: None,
-                auto: false,
-            },
-            &w,
-        );
+        state.apply(Action::OfferInstall { view: tab }, &w);
 
         // A tab, not a box over the text: the offer is about the file being
         // read, not about the word the caret happens to be on.
@@ -11354,7 +11335,8 @@ fn main(el: DOMElement)
         // Every candidate is named, and the command that would run is in the
         // document verbatim — what is on screen is what runs.
         assert!(text.contains("rust-analyzer"), "{text}");
-        assert!(text.contains(&plan.steps[0].argv.join(" ")), "{text}");
+        let install = format!("# Install language server for Rust\n\nInstalling rust-analyzer runs\n\n{}\n", plan.steps[0].argv.join(" "));
+        assert!(text.contains(&install), "{text}");
         assert!(
             doc.segments.iter().any(|s| s.language == Language::Bash),
             "the command should read as shell"
@@ -12269,6 +12251,7 @@ fn main(el: DOMElement)
             Action::InstallFinished {
                 job: shelf::Job::Server(Language::Rust),
                 ok: false,
+                stopped: false,
                 detail: "no rustup".into(),
             },
             &w,
@@ -12294,7 +12277,7 @@ fn main(el: DOMElement)
         state.lsp.insert(key.clone(), LspStatus::Running("another".into()));
         state.apply(Action::OfferInstall { view: tab }, &w);
         assert!(state.docs.iter().any(|(_, d)| d.label.as_deref() == Some("Language servers for Rust")));
-        state.apply(Action::InstallFinished { job: Job::Server(Language::Rust), ok: true, detail: String::new() }, &w);
+        state.apply(Action::InstallFinished { job: Job::Server(Language::Rust), ok: true, stopped: false, detail: String::new() }, &w);
         assert!(state.docs[doc].lsp_open, "withdrawn from a server that is going");
         assert!(state.lsp.contains_key(&key));
     }
@@ -12329,6 +12312,7 @@ fn main(el: DOMElement)
             Action::InstallFinished {
                 job: Job::Server(Language::Rust),
                 ok: true,
+                stopped: false,
                 detail: String::new(),
             },
             &w,
@@ -13033,8 +13017,7 @@ fn main(el: DOMElement)
     }
 
     /// A question nobody asked out loud is never answered back; one that was
-    /// gets the install offer when that is what is missing, and an explanation
-    /// otherwise.
+    /// gets an explanation.
     #[test]
     fn a_refused_question_is_answered_by_who_asked_it() {
         use Response::*;
@@ -13049,8 +13032,7 @@ fn main(el: DOMElement)
         }
         // Asked by name, the list is a question like any other.
         assert_eq!(rust.response(Ask::Complete, false, false), Explain);
-        assert_eq!(Refusal::NotInstalled.response(Ask::Hover, false, false), Install);
-        // A pointer never opens the install offer.
+        assert_eq!(Refusal::NotInstalled.response(Ask::Hover, false, false), Explain);
         assert_eq!(Refusal::NotInstalled.response(Ask::Hover, true, false), Explain);
         assert_eq!(Refusal::NoFile.response(Ask::Definition, false, false), Redirect);
         assert_eq!(Refusal::Generated.response(Ask::Hover, false, false), Explain);
@@ -13319,11 +13301,10 @@ fn main(el: DOMElement)
         assert_eq!(state.lsp_status(Language::Go, &one), LspStatus::NotConfigured);
     }
 
-    /// Resting the pointer on a word in a language with no server must not put
-    /// an install offer on screen: that is a conversation, and nobody started
-    /// it.
+    /// A question to a server that is not installed installs nothing and opens
+    /// nothing, whoever asked it: the install is asked for by its own name.
     #[test]
-    fn hovering_never_opens_the_install_offer() {
+    fn a_question_never_installs_a_server() {
         let (mut state, w, tab) = with_a_file();
         let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
         state.apply(
@@ -13344,7 +13325,7 @@ fn main(el: DOMElement)
             &w,
         );
         assert!(state.shelves.is_empty(), "nobody asked for an offer");
-        // Asking for it deliberately still does.
+        // Asked out loud, it is told how.
         state.apply(
             Action::LspQuery {
                 view: tab,
@@ -13354,7 +13335,53 @@ fn main(el: DOMElement)
             },
             &w,
         );
-        assert_eq!(state.shelves.len(), 1);
+        assert!(state.shelves.is_empty() && state.running_jobs.is_empty());
+        assert!(state.win().status.contains("Install Language Server"), "{}", state.win().status);
+    }
+
+    /// The button on the status line installs with no tab; one that fails opens
+    /// it, with why, what was printed and a way to try again.
+    #[test]
+    fn an_install_opens_a_tab_only_when_it_fails() {
+        let (mut state, w, _) = with_a_file();
+        let tabs = state.win().tabs.len();
+        let job = Job::Server(Language::Rust);
+        let ended = |ok, stopped| Action::InstallFinished { job, ok, stopped, detail: "npm is not installed".into() };
+        // What `start_install` leaves, without running the command.
+        let running = |state: &mut AppState| {
+            let plan = crate::workers::lsp::install_plans(Language::Rust).remove(0);
+            state.running_jobs.insert(job);
+            state.untabbed_installs.insert(Language::Rust, jobs::UntabbedInstall::new(plan));
+            state.apply(Action::InstallOutput { job, line: "downloading…".into() }, &w);
+        };
+        for (ok, stopped) in [(true, false), (false, true)] {
+            running(&mut state);
+            // Pressed again, it is the same install.
+            state.apply(Action::InstallServer(Language::Rust), &w);
+            assert!(state.win().status.starts_with("already installing"));
+            state.apply(ended(ok, stopped), &w);
+            assert_eq!(state.win().tabs.len(), tabs, "nothing to tell");
+            assert!(state.untabbed_installs.is_empty() && !state.installing(Language::Rust));
+        }
+        running(&mut state);
+        state.apply(ended(false, false), &w);
+        assert_eq!(state.win().tabs.len(), tabs + 1);
+        let view = state.active_tab_id().unwrap();
+        let text = state.docs[state.views[&view].doc].text.to_string();
+        assert!(text.contains("Installing rust-analyzer failed: npm is not installed"), "{text}");
+        assert!(text.ends_with("downloading…"), "{text}");
+        assert_eq!(state.shelves[&view].buttons.iter().map(|b| b.caption.as_str()).collect::<Vec<_>>(), ["Try Again"]);
+    }
+
+    /// Where no server can be installed from here, the tab says how to get one.
+    #[test]
+    fn a_server_that_cannot_be_installed_is_explained() {
+        let (mut state, w, _) = with_a_file();
+        state.apply(Action::InstallServer(Language::Lua), &w);
+        let view = state.active_tab_id().unwrap();
+        let text = state.docs[state.views[&view].doc].text.to_string();
+        assert!(text.contains("None of these can be installed from here"), "{text}");
+        assert!(state.running_jobs.is_empty() && state.shelves[&view].buttons.is_empty());
     }
 
     /// An outline lists the file's symbols, a row each, opens the one picked,
