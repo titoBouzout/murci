@@ -183,5 +183,29 @@ fn scrolling(state: &AppState, ui: &mut egui::Ui, from_end: bool, add: impl FnOn
     // scroll bar on a menu with a screenful of space beneath it came from: not
     // from the ceiling here, from the floor under it.
     ui.set_max_height(room);
-    egui::ScrollArea::vertical().max_height(room).stick_to_bottom(from_end).show(ui, add);
+    // egui hides a floating bar until it is hovered, and then nothing says that
+    // there is more.
+    let bar = &mut ui.spacing_mut().scroll;
+    bar.dormant_handle_opacity = bar.active_handle_opacity;
+    egui::ScrollArea::vertical().max_height(room).stick_to_bottom(from_end).show(ui, |ui| {
+        wheel(ui);
+        add(ui);
+    });
+}
+
+/// Scroll for a wheel anywhere on the menu, its border included: that is where
+/// the click that opened it left the pointer, and egui's own reading stops short.
+fn wheel(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let menu = ui.layer_id();
+    let Some((pointer, area)) = ctx.pointer_hover_pos().zip(ctx.memory(|m| m.area_rect(menu.id))) else {
+        return;
+    };
+    // A corner rounded to a pixel can be a hair away from the pointer it is at.
+    let over = area.expand(1.0).contains(pointer)
+        && ctx.layer_id_at(pointer).is_none_or(|top| top == menu || top.order < menu.order);
+    if over {
+        let turned = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+        ui.scroll_with_delta_animation(egui::vec2(0.0, turned), egui::style::ScrollAnimation::none());
+    }
 }

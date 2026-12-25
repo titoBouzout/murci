@@ -373,4 +373,74 @@ mod tests {
         };
         assert_eq!(caption.as_ref(), "Comment Lines");
     }
+
+    /// A menu and its submenu in a window too short for either: both stay inside
+    /// it, and the wheel reaches the last row from where the click left the
+    /// pointer, which is on the border.
+    #[test]
+    fn a_menu_taller_than_the_window_scrolls_from_where_it_was_opened() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+        let row = |n: usize| format!(r#"{{ "caption": "Row {n}", "command": "new_file" }}"#);
+        let rows = |from: usize| (from..from + 40).map(row).collect::<Vec<_>>().join(",");
+        let json = format!(r#"[{{ "caption": "More", "children": [{}] }}, {}]"#, rows(100), rows(0));
+        let mut state = AppState::default();
+        state.menus.tree = parse(&json, "test", &mut Vec::new()).expect("a whole menu");
+        for (scale, at) in [(1.0, pos2(100.0, 150.0)), (1.9, pos2(101.0 / 1.9, 299.0 / 1.9))] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(700.0, 300.0));
+            let ctx = egui::Context::default();
+            let clock = std::cell::Cell::new(0.0);
+            let frame = |events: Vec<Event>| -> Vec<(String, Rect)> {
+                clock.set(clock.get() + 0.1);
+                let mut raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(screen), events, ..Default::default() };
+                raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+                let out = crate::testing::frame(&ctx, raw, |ui| {
+                    let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
+                    attach(&state, &page, MenuId::Tree, Target::None, &mut Vec::new());
+                });
+                // What can be seen whole, by its words.
+                out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        let rect = Rect::from_min_size(text.pos, text.galley.size());
+                        (shape.clip_rect.contains_rect(rect) && screen.contains_rect(rect)).then(|| (text.galley.text().to_owned(), rect))
+                    }
+                    _ => None,
+                }).collect()
+            };
+            let find = |shown: &[(String, Rect)], word: &str| shown.iter().find(|(text, _)| text == word).map(|(_, rect)| *rect);
+            let wheel = |by: f32| Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, by),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            };
+            let settle = |events: Vec<Event>| {
+                frame(events);
+                (0..12).map(|_| frame(vec![])).last().unwrap()
+            };
+            frame(vec![]);
+            for pressed in [true, false] {
+                frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            let opened = settle(vec![]);
+            let more = find(&opened, "More").expect("the menu is not open");
+            assert!(find(&opened, "Row 39").is_none(), "it all fitted: {opened:?}");
+
+            let down = settle(vec![wheel(-5000.0)]);
+            assert!(find(&down, "Row 39").is_some(), "the wheel did not reach the end at {scale}: {down:?}");
+            let up = settle(vec![wheel(5000.0)]);
+            assert_eq!(find(&up, "More"), Some(more));
+
+            // The submenu, on its own border too.
+            let inside = settle(vec![Event::PointerMoved(more.center())]);
+            let first = find(&inside, "Row 100").unwrap_or_else(|| panic!("no submenu: {inside:?}"));
+            settle(vec![Event::PointerMoved(first.center())]);
+            let layer = ctx.layer_id_at(first.center()).expect("a submenu");
+            let area = ctx.memory(|m| m.area_rect(layer.id)).expect("the submenu's area");
+            settle(vec![Event::PointerMoved(pos2(area.right() - 1.0, first.center().y))]);
+            let down = settle(vec![wheel(-5000.0)]);
+            assert!(find(&down, "Row 139").is_some(), "the submenu did not scroll at {scale}: {down:?}");
+            assert!(find(&down, "More").is_some(), "the menu behind it scrolled: {down:?}");
+        }
+    }
 }
