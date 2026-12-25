@@ -15,7 +15,7 @@ use ignore::WalkBuilder;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use ropey::Rope;
-use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
+use notify_debouncer_full::{new_debouncer, DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache};
 
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Reporter, Work};
@@ -774,6 +774,8 @@ struct Interest {
     whole: HashSet<PathBuf>,
     /// And the individual files, for the folders watched for their sake.
     files: HashSet<PathBuf>,
+    /// Every folder watched, whole or not.
+    watched: HashSet<PathBuf>,
 }
 
 impl Interest {
@@ -785,6 +787,20 @@ impl Interest {
             || self.whole.contains(path)
             // Or one of the few files something here is holding.
             || self.files.contains(path)
+    }
+
+    /// The watched folders these events took away or put there, themselves or
+    /// with a folder above them. A watch is on the folder and not on its name.
+    fn replaced(&self, events: &[DebouncedEvent]) -> Vec<PathBuf> {
+        let named: HashSet<&Path> = events
+            .iter()
+            .filter(|event| matches!(touches(&event.event.kind), Some((Touch::Created | Touch::Deleted, _))))
+            .flat_map(|event| event.event.paths.iter().map(PathBuf::as_path))
+            .collect();
+        if named.is_empty() {
+            return Vec::new();
+        }
+        self.watched.iter().filter(|dir| dir.ancestors().any(|above| named.contains(above))).cloned().collect()
     }
 }
 
@@ -833,6 +849,7 @@ impl Watches {
                 interest.whole.extend(dirs.iter().cloned());
             }
             interest.files.extend(files.iter().cloned());
+            interest.watched.extend(dirs.iter().cloned());
         }
         interest
     }
@@ -856,14 +873,13 @@ impl Watches {
         (drop, add)
     }
 
-    /// Install the difference. `rearm` drops the live watches first, for when
-    /// the paths are the same but the inodes behind them may not be.
-    fn apply(&mut self, debouncer: Option<&mut FsDebouncer>, rearm: bool) {
+    /// Install the difference. The live watches `rearm` says are dropped first,
+    /// for when the paths are the same but the inodes behind them may not be.
+    fn apply(&mut self, debouncer: Option<&mut FsDebouncer>, rearm: impl Fn(&Path) -> bool) {
         let Some(d) = debouncer else { return };
-        if rearm {
-            for path in self.installed.drain() {
-                let _ = d.unwatch(&path);
-            }
+        for path in self.installed.extract_if(|path| rearm(path)) {
+            // An error is a watch that went with its folder.
+            let _ = d.unwatch(&path);
         }
         let (drop, add) = self.diff();
         for path in drop {
@@ -882,7 +898,8 @@ impl Watches {
 /// The watcher of one disk's folders, telling of what `interest` wants: written
 /// by the disk's thread when a scope changes what it wants, read by the
 /// watcher's own on every batch. The UI thread neither touches it nor waits.
-fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>) -> Option<FsDebouncer> {
+/// `replaced` is told of the watched folders that may be others by now.
+fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced: Sender<PathBuf>) -> Option<FsDebouncer> {
     new_debouncer(
         // Short enough that a file dropped in by a file manager shows up while
         // the user is still looking at the window, long enough that unpacking
@@ -915,6 +932,11 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>) -> Optio
                 let _ = watch_actions.send(Action::FsLostTrack);
             }
             if let Ok(events) = res {
+                // Before anything is said of them: the listing that is asked
+                // for in answer is what has the watches put back.
+                for dir in wanted.lock().unwrap_or_else(|e| e.into_inner()).replaced(&events) {
+                    let _ = replaced.send(dir);
+                }
                 // A rename another program performed, when the platform is
                 // kind enough to report both halves of it as one event. That
                 // is a *move*, not a delete and a create, and the difference
@@ -980,6 +1002,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
     // Made for the first folder watched, and held for the life of the thread.
     let mut debouncer: Option<FsDebouncer> = None;
     let mut watches = Watches::default();
+    let (replaced, came_back) = crossbeam_channel::unbounded();
 
     while let Ok(first) = rx.recv() {
         // Fold in everything already queued: a burst that names the same
@@ -1055,9 +1078,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load) {
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
         if debouncer.is_none() && !watches.diff().1.is_empty() {
-            debouncer = watcher(actions.clone(), interest.clone());
+            debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
         }
-        watches.apply(debouncer.as_mut(), rearm);
+        let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
+        watches.apply(debouncer.as_mut(), |dir| rearm || came_back.contains(dir));
         for path in listings {
             let listing = list_dir(&path);
             let _ = actions.send(Action::DirListed { path, listing });

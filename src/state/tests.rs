@@ -2992,6 +2992,117 @@
         assert!(state.win().dialog.is_none(), "asked about our own save");
     }
 
+    /// A sidebar over a real folder, with real workers behind it.
+    struct ShownFolder {
+        state: AppState,
+        w: Workers,
+        rx: crossbeam_channel::Receiver<Action>,
+        root: PathBuf,
+    }
+
+    impl ShownFolder {
+        fn new(name: &str, inside: &[&str]) -> ShownFolder {
+            let root = crate::testing::temp_path(name);
+            for dir in inside {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let (w, rx) = Workers::new();
+            let mut shown = ShownFolder { state: AppState::default(), w, rx, root };
+            shown.state.apply(shown_root(shown.root.clone()), &shown.w);
+            shown
+        }
+
+        fn toggle(&mut self, dir: &str) {
+            let path = self.root.join(dir);
+            self.state.apply(Action::ToggleDir { root: None, path }, &self.w);
+        }
+
+        /// Take what the workers say until the rows under the root are these.
+        fn until_rows(&mut self, wanted: &[&str]) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let rows: Vec<String> = self
+                    .state
+                    .win()
+                    .tree
+                    .rows(&self.state.tree_cache)
+                    .iter()
+                    .filter_map(|row| Some(row.entry.path.strip_prefix(&self.root).ok()?.to_string_lossy().replace('\\', "/")))
+                    .filter(|row| !row.is_empty())
+                    .collect();
+                if rows == wanted {
+                    return;
+                }
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let Ok(action) = self.rx.recv_timeout(left) else {
+                    panic!("the sidebar shows {rows:?}, the disk has {wanted:?}")
+                };
+                self.state.apply(action, &self.w);
+            }
+        }
+    }
+
+    /// A folder taken away and made again is another folder under that name:
+    /// it and the open ones in it are listed and watched as they are now.
+    #[test]
+    fn a_folder_that_comes_back_is_still_followed() {
+        let mut shown = ShownFolder::new("tree-comes-back", &["a/b/old"]);
+        shown.toggle("a");
+        shown.toggle("a/b");
+        shown.until_rows(&["a", "a/b", "a/b/old"]);
+        // As a file manager's trash does: the folder lives on elsewhere.
+        std::fs::rename(shown.root.join("a"), crate::testing::temp_path("tree-comes-back-trash")).unwrap();
+        shown.until_rows(&[]);
+        std::fs::create_dir_all(shown.root.join("a/b/new")).unwrap();
+        shown.until_rows(&["a", "a/b", "a/b/new"]);
+        crate::workers::delete::dir_all(&shown.root.join("a/b/new")).unwrap();
+        shown.until_rows(&["a", "a/b"]);
+    }
+
+    /// The same with nothing seen in between, which is one change to the watcher.
+    #[test]
+    fn a_folder_replaced_at_once_is_still_followed() {
+        let mut shown = ShownFolder::new("tree-replaced", &["a/old", "next/new"]);
+        shown.toggle("a");
+        shown.until_rows(&["a", "a/old", "next"]);
+        std::fs::rename(shown.root.join("a"), crate::testing::temp_path("tree-replaced-trash")).unwrap();
+        std::fs::rename(shown.root.join("next"), shown.root.join("a")).unwrap();
+        shown.until_rows(&["a", "a/new"]);
+        crate::workers::delete::dir_all(&shown.root.join("a/new")).unwrap();
+        shown.until_rows(&["a"]);
+    }
+
+    /// Nobody watches an open folder inside a shut one, so opening the outer
+    /// one asks about both.
+    #[test]
+    fn opening_a_folder_lists_the_open_ones_in_it() {
+        let mut shown = ShownFolder::new("tree-reopened", &["a/b/gone"]);
+        shown.toggle("a");
+        shown.toggle("a/b");
+        shown.until_rows(&["a", "a/b", "a/b/gone"]);
+        shown.toggle("a");
+        shown.until_rows(&["a"]);
+        // The watches are off once a listing asked for after them is here.
+        shown.w.fs.list_dir(shown.root.clone());
+        while !matches!(shown.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Action::DirListed { path, .. } if path == shown.root) {}
+        crate::workers::delete::dir_all(&shown.root.join("a/b/gone")).unwrap();
+        shown.toggle("a");
+        shown.until_rows(&["a", "a/b"]);
+    }
+
+    /// A folder renamed while open is followed under its new name.
+    #[test]
+    fn a_renamed_folder_is_still_followed() {
+        let mut shown = ShownFolder::new("tree-renamed", &["a/b/c"]);
+        shown.toggle("a");
+        shown.toggle("a/b");
+        shown.until_rows(&["a", "a/b", "a/b/c"]);
+        std::fs::rename(shown.root.join("a"), shown.root.join("z")).unwrap();
+        shown.until_rows(&["z", "z/b", "z/b/c"]);
+        crate::workers::delete::dir_all(&shown.root.join("z/b/c")).unwrap();
+        shown.until_rows(&["z", "z/b"]);
+    }
+
     /// The folders a window was showing stop being watched when it closes.
     ///
     /// The watch set is the union of every window's, so a window that has gone

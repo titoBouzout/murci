@@ -189,10 +189,8 @@ impl AppState {
                     // what keeps "already have" from meaning "stale": while
                     // the folder was closed it was not watched, so anything
                     // could have happened in it.
-                    if !self.tree_cache.has_listing(&path) {
-                        self.tree_cache.waiting(&path);
-                    }
-                    self.list_dir(path, w);
+                    self.opened_dirs(&[path], w);
+                    return;
                 }
                 self.sync_tree_watches(w);
     }
@@ -323,16 +321,16 @@ impl AppState {
     fn locate_in_tree(&mut self, path: PathBuf, w: &Workers) {
                 // Expand every ancestor that is inside a root we already show,
                 // which is a walk *up* a single path — never a walk down a tree.
+                let mut opened = Vec::new();
                 for dir in self.tree_mut().ancestors_within_roots(&path) {
                     let Some(place) = self.tree().place(&dir) else {
                         continue;
                     };
                     if self.tree_mut().expand(&place) {
-                        self.tree_cache.waiting(&dir);
-                        self.list_dir(dir, w);
+                        opened.push(dir);
                     }
                 }
-                self.sync_tree_watches(w);
+                self.opened_dirs(&opened, w);
                 // Blinked, not selected: the user asked where a file is, not to
                 // throw away the rows they had picked. The row does not exist
                 // until the listings arrive, so this is a standing request the
@@ -471,14 +469,12 @@ impl AppState {
     }
 
     pub(super) fn refresh_tree(&mut self, w: &Workers) {
-                for dir in self.tree_mut().visible_dirs() {
-                    self.list_dir(dir, w);
-                }
-                // Re-arm the watches too: a directory that was deleted and
+                // Re-arm the watches first: a directory that was deleted and
                 // recreated keeps its path and its row, and loses its watch
                 // with the inode the old one pointed at.
                 self.sync_tree_watches(w);
                 self.doc_watches_due = true;
                 w.fs.rewatch();
+                self.list_shown(|_| true, w);
     }
 }

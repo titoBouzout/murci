@@ -367,16 +367,14 @@ impl AppState {
         // arrived is shown by `reveal` scrolling to it.
         let place = Place::root(path.clone());
         if expand {
-            if self.tree_mut().expand(&place) {
-                self.tree_cache.waiting(&path);
-            }
-            self.list_dir(path, w);
+            self.tree_mut().expand(&place);
+            self.opened_dirs(&[path], w);
         } else {
             // Removed rather than merely left out: a root arrives expanded,
             // and a session that says it was shut has to be able to say so.
             self.tree_mut().collapse(&place);
+            self.sync_tree_watches(w);
         }
-        self.sync_tree_watches(w);
     }
 
     /// Put one window's sidebar back: the folders it showed and which of them
@@ -416,6 +414,7 @@ impl AppState {
             .iter()
             .map(|(root, path)| Place::new(root.clone(), path))
             .collect();
+        let mut opened = Vec::new();
         for place in open.into_iter().take(session::MAX_EXPANDED) {
             let dir = place.path.clone();
             // Only the ones a root still shows. A session names its roots and
@@ -431,14 +430,9 @@ impl AppState {
                 continue;
             }
             self.tree_mut().expand(&place);
-            // Another window may already be listing it; one listing serves
-            // both, and `list_dir` is what makes that true.
-            if !self.tree_cache.has_listing(&dir) {
-                self.tree_cache.waiting(&dir);
-            }
-            self.list_dir(dir.clone(), w);
+            opened.push(dir);
         }
-        self.sync_tree_watches(w);
+        self.opened_dirs(&opened, w);
     }
 
     /// Everything a session restores goes through `apply`, so restoring cannot

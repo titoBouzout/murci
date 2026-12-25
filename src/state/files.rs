@@ -1549,16 +1549,7 @@ impl AppState {
                 // Every window's folders, because the watches were every
                 // window's. The listings are shared, so this is one call per
                 // folder however many windows are showing it.
-                let mut dirs: Vec<PathBuf> = self
-                    .windows
-                    .iter()
-                    .flat_map(|win| win.tree.visible_dirs())
-                    .collect();
-                dirs.sort();
-                dirs.dedup();
-                for dir in dirs {
-                    self.list_dir(dir, w);
-                }
+                self.list_shown(|_| true, w);
                 let open: Vec<(PathBuf, bool, Option<u64>, Option<encoding::Enc>)> = self
                     .docs
                     .values()
@@ -1768,7 +1759,6 @@ impl AppState {
                     }
                 }
                 self.projects_touched(&paths, w);
-                let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // What names a repository's branch changed — somebody switched,
                 // here or in a terminal. Ask what it says now, for the files
                 // open under it. Only that file: a `.git` directory is written to
@@ -1845,20 +1835,11 @@ impl AppState {
                 // of what all of them show, so a folder open in the window
                 // behind this one is a folder whose rows have to keep up. The
                 // listing is shared, so one relist answers for all of them.
-                let shown = |state: &AppState, path: &Path| {
-                    state.windows.iter().any(|win| win.tree.shows_open(path))
-                };
-                for path in &paths {
-                    if let Some(parent) = path.parent()
-                        && shown(self, parent) {
-                            dirs.insert(parent.to_path_buf());
-                        }
-                    if shown(self, path) {
-                        dirs.insert(path.clone());
-                    }
-                }
-                for dir in dirs {
-                    self.list_dir(dir, w);
-                }
+                //
+                // And what is open under a path that was touched: a folder
+                // taken away and made again says nothing of the ones in it.
+                let holding: HashSet<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
+                let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+                self.list_shown(|dir| holding.contains(dir) || dir.ancestors().any(|above| named.contains(above)), w);
     }
 }

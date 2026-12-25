@@ -2379,6 +2379,35 @@ impl AppState {
         self.watching.insert(scope, (dirs, files));
     }
 
+    /// The folders on screen in any window, each once.
+    fn shown_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self.windows.iter().flat_map(|win| win.tree.visible_dirs()).collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Ask what is in those of the open folders on screen, in any window.
+    fn list_shown(&mut self, which: impl Fn(&Path) -> bool, w: &Workers) {
+        for dir in self.shown_dirs() {
+            // A shut root is watched and has no rows.
+            if !which(&dir) || !self.windows.iter().any(|win| win.tree.shows_open(&dir)) {
+                continue;
+            }
+            if !self.tree_cache.has_listing(&dir) {
+                self.tree_cache.waiting(&dir);
+            }
+            self.list_dir(dir, w);
+        }
+    }
+
+    /// These were just opened: watched first, so nothing falls between, and
+    /// listed with the open folders in them, which nobody watched until now.
+    fn opened_dirs(&mut self, opened: &[PathBuf], w: &Workers) {
+        self.sync_tree_watches(w);
+        self.list_shown(|dir| opened.iter().any(|open| dir.starts_with(open)), w);
+    }
+
     /// The folders the sidebar shows, and the folders open documents live in.
     /// Both are bounded by what is on screen: the rows the user expanded and
     /// the tabs they have open, never by the size of the project.
@@ -2386,13 +2415,7 @@ impl AppState {
         // Every window's visible directories, as one set: the trees are per
         // window but the watches are not, so two windows showing one folder is
         // one inotify watch, and a folder still shown by *any* window keeps it.
-        let mut dirs: Vec<PathBuf> = self
-            .windows
-            .iter()
-            .flat_map(|win| win.tree.visible_dirs())
-            .collect();
-        dirs.sort();
-        dirs.dedup();
+        let dirs = self.shown_dirs();
         // Nearly the same set answers the other question about a folder nobody
         // is showing: not only is it not worth a watch, its listing is not
         // worth keeping once enough of them have piled up. Here because this
@@ -5280,6 +5303,7 @@ impl AppState {
             // the view, and a view does not care what its document is called.
             window.jumps.moved(from, to);
         }
+        self.opened_dirs(&[to.to_path_buf()], w);
         // And what was cut is still cut, at the name it has now: the rows to
         // draw as leaving are the rows that are leaving, wherever the file
         // itself has got to in the meantime. Sorted after, because the order is
