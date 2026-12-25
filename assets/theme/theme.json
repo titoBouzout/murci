@@ -207,7 +207,7 @@
   "menu_rounding": 4.0,
 
   // Size of a menu's text, as a fraction of ui_font_size.
-  "menu_font_scale": 1.0,
+  "menu_font_scale": 0.8999999761581421,
 
   // Space between two menu entries.
   "menu_row_gap": 2.0,

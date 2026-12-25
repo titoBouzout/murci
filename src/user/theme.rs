@@ -493,7 +493,7 @@ impl Default for Metrics {
             completion_about_width: 560.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
             menu_rounding: 4.0,
-            menu_font_scale: 1.0,
+            menu_font_scale: 0.9,
             menu_row_gap: 2.0,
             // No ceiling of its own: a menu is as tall as the entries in it,
             // and the only thing that may cut it short is the window it has to

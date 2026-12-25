@@ -575,8 +575,30 @@ impl AppState {
         if run.op.changes_branch() {
             self.git_reask_branch(&run.root, w);
         }
+        if run.op == crate::git::Op::Revert {
+            self.git_reverted(&run, w);
+        }
         // Whatever was waiting on this repository can go now.
         self.git_next_in_line(&run.root, w);
+    }
+
+    /// What was typed and not saved goes too: git put back the files, and a
+    /// buffer edited since reads its own again. Undo brings the text back.
+    fn git_reverted(&mut self, run: &crate::git::Run, w: &Workers) {
+        let picked: Vec<PathBuf> = match run.rel.is_empty() {
+            true => vec![run.root.clone()],
+            false => run.rel.iter().map(|rel| run.root.join(rel)).collect(),
+        };
+        let edited: Vec<PathBuf> = self
+            .docs
+            .values()
+            .filter(|doc| doc.edited())
+            .filter_map(|doc| doc.path.clone())
+            .filter(|path| picked.iter().any(|under| path.starts_with(under)))
+            .collect();
+        for path in edited {
+            self.apply(Action::ReloadPath(path), w);
+        }
     }
 
     /// A repository's `HEAD` was written: ask again what branch the open files

@@ -20,6 +20,6 @@
   { "caption": "-" },
   { "caption": "Compare With Saved", "command": "compare_with_disk" },
   { "caption": "-" },
-  { "caption": "Revert Change to Git's", "command": "revert_hunk" },
+  { "caption": "Git Revert", "command": "git_revert" },
   { "caption": "Revert", "command": "revert" }
 ]

@@ -16296,6 +16296,33 @@ fn main(el: DOMElement)
         done(state)
     }
 
+    /// Git's version is what the tab ends on, whether what differed from it was
+    /// saved or only typed, and undo brings back what was typed.
+    #[test]
+    fn a_git_revert_takes_what_was_not_saved_with_it() {
+        let Some(root) = a_repository("revert") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        for on_disk in ["one\n", "one\ntwo\n"] {
+            std::fs::write(&file, on_disk).unwrap();
+            let doc = state.docs.insert(Document::new(Some(file.clone()), Rope::from_str(on_disk)));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            state.apply(Action::Edit { tab, op: EditOp::Insert("typed ".into()) }, &w);
+            let typed = state.docs[doc].text.to_string();
+            run_git(&mut state, Action::GitRun { op: crate::git::Op::Revert, paths: vec![file.clone()], confirmed: true }, &w);
+            assert!(pump(&mut state, &w, &rx, |state| state.docs[doc].text == "one\n"), "{:?}", state.docs[doc].text);
+            assert!(!state.docs[doc].is_dirty());
+            state.apply(Action::Undo { tab }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), typed);
+            state.docs.remove(doc);
+        }
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// Output to read opens a tab; asking the same question again lands back
     /// in that tab rather than stacking a second one beside it, and reloading
     /// it re-runs the command instead of looking for a file that is not there.
