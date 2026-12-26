@@ -593,6 +593,29 @@ mod tests {
         }
     }
 
+    /// And the one a Mac's application has. `MURCI_REGEN=1 cargo test` draws it.
+    #[test]
+    fn the_icon_of_the_application_is_the_one_in_the_window() {
+        // What each size is called in there.
+        const SIZES: [(&[u8; 4], u16); 5] = [(b"ic11", 32), (b"ic12", 64), (b"ic07", 128), (b"ic08", 256), (b"ic09", 512)];
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/desktop/murci.icns");
+        if std::env::var_os("MURCI_REGEN").is_some() {
+            let chunk = |name: &[u8; 4], held: &[u8]| [name, &(held.len() as u32 + 8).to_be_bytes()[..], held].concat();
+            let pictures: Vec<u8> = SIZES.iter().flat_map(|(name, px)| chunk(name, &png(*px))).collect();
+            std::fs::write(&at, chunk(b"icns", &pictures)).unwrap();
+        }
+        let icns = std::fs::read(&at).unwrap();
+        let long = |at: usize| u32::from_be_bytes(icns[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&icns[..4], long(4)), (&b"icns"[..], icns.len()));
+        let mut start = 8;
+        for (name, px) in SIZES {
+            assert_eq!(&icns[start..start + 4], name);
+            assert_is_the_artwork(&icns[start + 8..start + long(start + 4)], px);
+            start += long(start + 4);
+        }
+        assert_eq!(start, icns.len());
+    }
+
     /// The program's own icon on Windows, which `build.rs` puts in it, is the
     /// same picture. `MURCI_REGEN=1 cargo test` draws it again.
     #[test]

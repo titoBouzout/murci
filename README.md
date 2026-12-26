@@ -88,6 +88,10 @@ It needs the C++ build tools of Visual Studio, which `rustup` offers to install.
 - **A network**, the first time, for the crates. The syntax definitions are in
   the repository.
 
+On a Mac, `make app` puts `Murci.app` in `target/`, which is what Finder needs to
+open files with it. Its `user/` is kept beside it, or in the system's own settings
+folder when it is in `Applications`.
+
 No development headers are needed: Wayland and X11 are looked for when it runs.
 The build is held to a few jobs at once, for memory; `.cargo/config.toml` says
 why, and `cargo build -j16` overrides it.

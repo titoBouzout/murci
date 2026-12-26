@@ -173,6 +173,7 @@ impl Area {
         Area { bottom: self.top + 24, left: self.left + 24, right: (self.right - 24).max(self.left + 25), ..self }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn meets(self, other: Area) -> bool {
         self.left < other.right && other.left < self.right && self.top < other.bottom && other.top < self.bottom
     }
@@ -189,6 +190,7 @@ impl Area {
         Area { left, top, right, bottom }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     /// Where a window that can be reached on none of these goes.
     pub fn into_sight(self, screens: &[Area]) -> Option<Area> {
         if screens.iter().any(|screen| self.edge().meets(*screen)) {

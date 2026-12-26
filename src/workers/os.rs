@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
@@ -21,13 +21,20 @@ use crate::state::action::{Action, ClipOp, Landing};
 pub mod administrator;
 #[cfg(target_os = "linux")]
 pub mod dialogs;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(target_os = "macos")]
+use macos as native;
+#[cfg(windows)]
+use windows as native;
 
 /// What a file cut/copy put on the clipboard, remembered in case the desktop
 /// has no clipboard tool we can drive (or we cannot read back what we wrote).
-/// Windows always has a clipboard, and this would only be an old answer to it.
-#[cfg(not(windows))]
+/// Windows and a Mac always have a clipboard, and this would only be an old
+/// answer to it.
+#[cfg(not(any(windows, target_os = "macos")))]
 static FALLBACK: Mutex<Option<(bool, Vec<PathBuf>)>> = Mutex::new(None);
 
 /// Everything spawned here is a program the user is about to look at, so it is
@@ -503,9 +510,9 @@ pub fn open_url(actions: &Sender<Action>, url: String) {
 // until another program takes the selection away.
 // ---------------------------------------------------------------------------
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const MIME: &str = "x-special/gnome-copied-files";
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const URI_LIST: &str = "text/uri-list";
 // Only the Linux clipboard speaks KDE's vocabulary.
 #[cfg(target_os = "linux")]
@@ -593,12 +600,12 @@ fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     });
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn put_up(cut: bool, paths: Vec<PathBuf>, plain: &str) -> Result<(), String> {
-    windows::put_files(cut, &paths, plain).map_err(|err| format!("not on the clipboard: {err}"))
+    native::put_files(cut, &paths, plain).map_err(|err| format!("not on the clipboard: {err}"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn put_up(cut: bool, paths: Vec<PathBuf>, plain: &str) -> Result<(), String> {
     let verb = if cut { "cut" } else { "copy" };
     let uris: Vec<String> = paths.iter().map(|p| crate::state::paths::file_url(p)).collect();
@@ -661,7 +668,7 @@ fn offer(cut: bool, gnome: &str, uri_list: &str, plain: &str) -> bool {
     rx.recv().unwrap_or(false)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn offer(_cut: bool, _gnome: &str, _uri_list: &str, _plain: &str) -> bool {
     false
 }
@@ -697,12 +704,12 @@ fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
     Some((cut, paths))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn write_clipboard(payload: &str) -> bool {
     use std::io::Write;
     let attempts: Vec<(&str, Vec<&str>)> = vec![
@@ -735,13 +742,13 @@ fn write_clipboard(payload: &str) -> bool {
     false
 }
 
-/// Files as Explorer puts them there, or the names of some written as text.
-#[cfg(windows)]
+/// Files as Explorer or Finder puts them there, or the names of some written as text.
+#[cfg(any(windows, target_os = "macos"))]
 fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
-    windows::files().or_else(|| Some((false, paths_from_text(&windows::text()?)?)))
+    native::files().or_else(|| Some((false, paths_from_text(&native::text()?)?)))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
     if let Some(files) = wayland_read() {
         return Some(files);
@@ -840,7 +847,7 @@ fn paths_from_text(text: &str) -> Option<Vec<PathBuf>> {
 
 /// Whatever the clipboard holds as text, through the compositor first and a
 /// tool after — the same order, and the same tools, as the file formats.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_text_clipboard() -> Option<String> {
     if let Some(text) = wayland_text() {
         return Some(text);
@@ -884,13 +891,13 @@ fn wayland_text() -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn wayland_text() -> Option<String> {
     None
 }
 
 /// A `text/uri-list`: one URI per line, `#` comments, CRLF or LF.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(str::trim)
@@ -900,7 +907,7 @@ fn parse_uri_list(text: &str) -> Vec<PathBuf> {
 }
 
 /// `"copy\nfile:///a\nfile:///b"` -> the operation and the paths.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn parse_copied_files(text: &str) -> Option<(bool, Vec<PathBuf>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let verb = lines.next()?.trim().to_lowercase();
@@ -940,9 +947,9 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
 /// only the one that was pasted: a newer cut taken meanwhile stays.
 pub fn spend_cut(pasted: Vec<PathBuf>) {
     std::thread::spawn(move || {
-        #[cfg(windows)]
-        windows::spend(&pasted);
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        native::spend(&pasted);
+        #[cfg(not(any(windows, target_os = "macos")))]
         if let Ok(mut slot) = FALLBACK.lock()
             && slot
                 .as_ref()

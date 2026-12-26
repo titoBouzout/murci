@@ -678,6 +678,51 @@ mod tests {
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
     }
 
+    /// What "Open With" in Finder, a double click and a drop on the Dock icon all
+    /// come to: the system hands a file to the application, not running and then
+    /// running. A file it opened is claimed, which can be seen from here.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "opens a window; run with `make open-with` and no other Murci running"]
+    fn finder_opens_files_with_the_application() {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/Murci.app");
+        assert!(app.exists(), "`make open-with` makes it first");
+        let folder = temp_dir("finder");
+        let run = folder.join("run");
+        let files = ["a pear.txt", "ünï.txt"].map(|name| {
+            std::fs::write(folder.join(name), "text\n").unwrap();
+            crate::disk::real(&folder.join(name)).unwrap()
+        });
+        let meeting = reachable(run.clone(), runtime_dir);
+        let is_opened = |file: &Path| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while std::time::Instant::now() < until {
+                if read_entry(&entry(&meeting, file)).is_some() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            false
+        };
+        let open = |new: &[&str], file: &Path| {
+            let mut open = std::process::Command::new("open");
+            open.args(new).arg("-a").arg(&app);
+            open.arg("--env").arg(format!("MURCI_USER_DIR={}", folder.join("user").display()));
+            open.arg("--env").arg(format!("MURCI_IPC_DIR={}", run.display()));
+            assert!(open.arg(file).status().unwrap().success());
+            is_opened(file)
+        };
+        let found = [open(&["-n"], &files[0]), open(&[], &files[1])];
+        // Whatever came of it, the one started here is not left running.
+        for held in std::fs::read_dir(&meeting).into_iter().flatten().flatten() {
+            let name = held.file_name().to_string_lossy().into_owned();
+            if let Some(pid) = name.strip_prefix("w-").and_then(|name| name.strip_suffix(".sock")) {
+                let _ = std::process::Command::new("kill").arg(pid).status();
+            }
+        }
+        assert_eq!(found, [true, true], "started with the first, handed the second");
+    }
+
     /// The meeting Windows has, which any platform can hold: a launch is heard,
     /// one that does not know the password is not, and a dead one is found out.
     #[test]

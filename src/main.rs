@@ -56,6 +56,8 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     launch::leave_folder();
+    #[cfg(target_os = "macos")]
+    app::on_macos::leave_the_command_line();
 
     // Handed on whole, complaints included: the running editor has a status
     // line to say them on, and does not read the files again.

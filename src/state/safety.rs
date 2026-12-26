@@ -1843,31 +1843,54 @@ fn no_order_of_moves_and_saves_puts_a_file_in_two_places() {
     }
 }
 
+/// Take away, or give back, the right to write a file: for a system that
+/// replaces it, its folder's too.
+fn deny(path: &Path, is_denied: bool) {
+    for held in [path, path.parent().unwrap()] {
+        let mut rights = held.metadata().unwrap().permissions();
+        #[cfg(unix)]
+        std::os::unix::fs::PermissionsExt::set_mode(&mut rights, if is_denied { 0o555 } else { 0o755 });
+        #[cfg(not(unix))]
+        rights.set_readonly(is_denied);
+        std::fs::set_permissions(held, rights).unwrap();
+    }
+}
+
 /// What only an administrator may write is offered to one: the text stays
 /// unsaved until it is written, and a tab closing over it waits.
 #[test]
 fn a_save_that_is_denied_offers_to_ask_an_administrator() {
     for said in [None, Some("Save as Administrator"), Some("Cancel")] {
-        let (mut state, mut w, rx, paths) = opened(&[("denied.txt", b"was here\n")]);
+        let (mut state, mut w, rx, root) = project("", &[("denied.txt", b"was here\n")]);
+        let path = root.join("denied.txt");
         // Nobody is asked for a password here: `make administrator` does that.
         w.administrator = |actions, save, path, text, _| {
+            deny(&path, false);
             std::fs::write(&path, text.to_string()).unwrap();
             actions.send(Action::FileSaved { save, path, disk: None, made: None }).unwrap();
         };
-        let tab = view_of(&state, &paths[0]);
+        let tab = open_in(&mut state, &w, &rx, &path);
         type_in(&mut state, &w, tab, "typed ");
+        deny(&path, true);
         state.apply(Action::SaveAndCloseView(tab), &w);
-        let save = *state.saving.keys().next().unwrap();
-        let failed = Action::SaveFailed { save, path: paths[0].clone(), error: "no".into(), is_denied: said.is_some() };
+        // Whether there is an administrator to ask is this machine's to say.
+        let failed = loop {
+            match rx.recv_timeout(Duration::from_secs(20)).expect("the save is refused") {
+                Action::SaveFailed { save, path, error, .. } => break Action::SaveFailed { save, path, error, is_denied: said.is_some() },
+                Action::FileSaved { .. } => panic!("it was written"),
+                other => state.apply(other, &w),
+            }
+        };
         state.apply(failed, &w);
         assert!(state.saving.is_empty() && state.views.contains_key(&tab));
         let Some(said) = said else {
             assert!(state.win().dialog.is_none(), "nobody else could write it either");
+            deny(&path, false);
             continue;
         };
         let dialog = state.win().dialog.as_ref().unwrap();
         assert_eq!(dialog.buttons[dialog.default].caption, "Cancel");
-        assert_eq!(dialog.paths, [paths[0].display().to_string()]);
+        assert_eq!(dialog.paths, [path.display().to_string()]);
         let button = dialog.buttons.iter().position(|button| button.caption == said).unwrap();
         state.apply(Action::AnswerDialog(button), &w);
         let is_asked = said != "Cancel";
@@ -1875,7 +1898,9 @@ fn a_save_that_is_denied_offers_to_ask_an_administrator() {
         assert!(state.docs[state.views[&tab].doc].edited());
         if is_asked {
             until(&mut state, &w, &rx, "the save", |state| !state.views.contains_key(&tab));
-            assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "typed was here\n");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "typed was here\n");
+        } else {
+            deny(&path, false);
         }
     }
 }

@@ -8,7 +8,7 @@ use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSRunningApplication,
 };
-use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol};
+use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
 use super::event_handler::EventHandler;
 use super::event_loop::{notify_windows_of_exit, stop_app_immediately, ActiveEventLoop, PanicInfo};
@@ -69,6 +69,15 @@ declare_class!(
         #[method(applicationWillTerminate:)]
         fn app_will_terminate(&self, notification: &NSNotification) {
             self.will_terminate(notification)
+        }
+
+        // MURCI PATCH: files opened with the program, from Finder or the Dock.
+        // See vendor/PATCH.md.
+        #[method(application:openURLs:)]
+        fn app_open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            let files = urls.iter().filter(|url| unsafe { url.isFileURL() });
+            let paths = files.filter_map(|url| unsafe { url.path() });
+            crate::platform::macos::opened(paths.map(|path| path.to_string().into()).collect());
         }
     }
 );

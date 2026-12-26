@@ -7,6 +7,8 @@
 //! Nothing else in the program mutates `AppState`, and the UI thread never
 //! takes a lock or touches the filesystem.
 
+#[cfg(target_os = "macos")]
+pub mod on_macos;
 #[cfg(windows)]
 pub mod on_windows;
 
@@ -208,6 +210,8 @@ impl App {
             app.state
                 .apply(Action::WindowGeometry(first, geometry), &app.workers);
         }
+        #[cfg(target_os = "macos")]
+        on_macos::take_files(app.workers.actions.clone());
         let wanted = launch.is_bare();
         if !wanted && let Some(session) = session.take() {
             app.state.restore_unsaved(session, &app.workers);

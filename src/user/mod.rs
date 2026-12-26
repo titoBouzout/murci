@@ -551,7 +551,7 @@ pub fn portable_root() -> Option<&'static Path> {
         // Canonicalised, so a symlink on `PATH` pointing into the install
         // folder finds the install folder rather than `~/.local/bin`.
         let exe = crate::disk::real(&std::env::current_exe().ok()?).ok()?;
-        let dir = exe.parent()?.to_path_buf();
+        let dir = install_folder(&exe)?;
         // Writable is asked by writing: permission bits lie about read-only
         // mounts, about ACLs, and about being root.
         let probe = dir.join(format!(".murci-write-test-{}", std::process::id()));
@@ -564,6 +564,15 @@ pub fn portable_root() -> Option<&'static Path> {
         }
     })
     .as_deref()
+}
+
+/// The folder a program was installed in. Of a Mac's application, the one it is
+/// in, since inside of it nothing may change; unless that one is for the
+/// applications of everybody.
+fn install_folder(exe: &Path) -> Option<PathBuf> {
+    let app = exe.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app") && exe.starts_with(folder.join("Contents")));
+    let folder = app.unwrap_or(exe).parent()?;
+    (app.is_none() || folder.file_name().is_none_or(|name| name != "Applications")).then(|| folder.to_path_buf())
 }
 
 /// Put the application's icon, on a plate of this colour, over the one the
@@ -1110,6 +1119,16 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_application_of_a_mac_is_installed_where_it_is_dropped() {
+        let installed = |exe: &str| install_folder(Path::new(exe));
+        assert_eq!(installed("/opt/murci/murci"), Some("/opt/murci".into()));
+        assert_eq!(installed("/Users/ann/tools/Murci.app/Contents/MacOS/murci"), Some("/Users/ann/tools".into()));
+        assert_eq!(installed("/Applications/Murci.app/Contents/MacOS/murci"), None);
+        assert_eq!(installed("/Users/ann/Applications/Murci.app/Contents/MacOS/murci"), None);
+        assert_eq!(installed("/srv/web.app/murci"), Some("/srv/web.app".into()), "only its name");
+    }
 
     /// The launcher's icon is repainted where an install put one, and never
     /// made where there is none.

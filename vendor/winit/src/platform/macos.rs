@@ -91,6 +91,35 @@ use crate::event_loop::{ActiveEventLoop, EventLoopBuilder};
 use crate::monitor::MonitorHandle;
 use crate::window::{Window, WindowAttributes};
 
+/// MURCI PATCH: what is done with files the system opens the program with. See
+/// vendor/PATCH.md.
+type OpenHandler = Box<dyn Fn(Vec<std::path::PathBuf>) + Send>;
+
+/// MURCI PATCH: the handler, and what came before there was one.
+static OPENED: std::sync::Mutex<(Option<OpenHandler>, Vec<std::path::PathBuf>)> =
+    std::sync::Mutex::new((None, Vec::new()));
+
+/// MURCI PATCH: take the files Finder and the Dock open the program with, on
+/// the main thread, those that came before this was called first.
+pub fn set_open_handler(handler: impl Fn(Vec<std::path::PathBuf>) + Send + 'static) {
+    let mut opened = OPENED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let waiting = std::mem::take(&mut opened.1);
+    if !waiting.is_empty() {
+        handler(waiting);
+    }
+    opened.0 = Some(Box::new(handler));
+}
+
+/// MURCI PATCH: hand them over, or keep them until somebody asks.
+pub(crate) fn opened(paths: Vec<std::path::PathBuf>) {
+    let mut opened = OPENED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match &opened.0 {
+        Some(handler) if !paths.is_empty() => handler(paths),
+        Some(_) => {},
+        None => opened.1.extend(paths),
+    }
+}
+
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
     /// Returns whether or not the window is in simple fullscreen mode.

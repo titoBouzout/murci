@@ -304,10 +304,10 @@ holder.
 3. **`make check` is the gate**: clippy over every target (no new warnings),
    `make test`, and the syntax tests when relevant. **No test may touch the
    clipboard** outside `make clipboard`, **nor ask the user for anything** (a password)
-   outside `make administrator`; such tests are `#[ignore]`d.
+   outside `make administrator`, **nor open a window** outside `make open-with`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
    files on the clipboard, Super, a Mac's Control-click, saying a copy failed, which window of the system a viewport is, where a key was struck), `vendor/winit` (Wayland `wl_data_device` both
-   ways, `xdg-session-management-v1`, the activation token) and
+   ways, `xdg-session-management-v1`, the activation token, the files Finder opens the program with) and
    `vendor/ferroni` (our open PR to it, byte for byte)
    are upstream plus changes marked
    `MURCI PATCH`; `vendor/syntect` is upstream master plus merged PRs plus ours
@@ -359,7 +359,7 @@ src/
 assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
-  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe, and `store/`: the Microsoft Store package
+  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe, those of Murci.app, and `store/`: the Microsoft Store package
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md

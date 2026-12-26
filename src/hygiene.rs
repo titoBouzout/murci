@@ -249,3 +249,17 @@ fn every_command_has_a_name_it_can_be_bound_by() {
          src/keymap/command.rs: {unnamed:?}"
     );
 }
+
+/// Finder reads it to know what the application opens, and `make app` puts the
+/// version in: neither says a word when it finds something else.
+#[test]
+fn the_application_of_a_mac_says_what_it_opens() {
+    let plist = include_str!("../assets/desktop/Info.plist");
+    let says = |key: &str, value: &str| plist.contains(&format!("<key>{key}</key><string>{value}</string>"));
+    assert!(says("CFBundleExecutable", env!("CARGO_PKG_NAME")) && says("CFBundleIconFile", "murci"));
+    assert!(says("CFBundleShortVersionString", "@VERSION@") && says("CFBundleVersion", "@VERSION@"));
+    for kind in ["public.text", "public.data", "public.folder"] {
+        assert!(plist.contains(&format!("<string>{kind}</string>")), "{kind}");
+    }
+    assert_eq!(plist.matches("<string>Alternate</string>").count(), plist.matches("CFBundleTypeRole").count());
+}

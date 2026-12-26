@@ -214,6 +214,14 @@ that put it there, and all that is wanted from the compositor is *which window*
 and *when*. It is named in two places — `src/app.rs` offers it through
 `start_drag`, `mod.rs` prefers it — and the guard test checks they agree.
 
+## Files a Mac opens the program with
+
+Finder and the Dock name them in an event to the application's delegate, which
+is winit's and answered none. `application:openURLs:` in
+`platform_impl/macos/app_state.rs` does, and `set_open_handler` in
+`platform/macos.rs` is where the program takes them. They come before the first
+window when they are what started it, so they wait for the handler.
+
 ## Updating to a new winit version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,

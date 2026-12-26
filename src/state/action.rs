@@ -1025,8 +1025,10 @@ pub enum Action {
     /// Wear this look from now on.
     SetAppearance(crate::user::settings::Appearance),
     /// The virtual desktop a window of ours is on (`workers::desktops`).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     WindowDesktop(crate::state::window::WindowId, crate::user::session::Desktop),
     /// The one the user is looking at.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     DesktopShown(Option<crate::user::session::Desktop>),
     /// The desktop is in its light mode, or not, or has nothing to say.
     SystemAppearance(Option<bool>),

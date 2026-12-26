@@ -844,6 +844,11 @@ mod tests {
             windows.contains("= short_of_hidden_bars("),
             "vendor/winit maximizes over a taskbar that hides, which then never comes back"
         );
+        let mac = include_str!("../../vendor/winit/src/platform_impl/macos/app_state.rs");
+        assert!(
+            mac.contains("application:openURLs:") && mac.contains("platform::macos::opened("),
+            "vendor/winit drops the files Finder and the Dock open the program with"
+        );
         // The device has to be taken for each seat, and the delegate wired up,
         // or the handlers above are code the compositor never calls.
         let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");
