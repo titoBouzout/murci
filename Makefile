@@ -141,8 +141,8 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 	sed "s|@VERSION@|$$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)|" assets/desktop/Info.plist > $(APP)/Contents/Info.plist
 	@if [ "$$(uname -s)" = "Darwin" ]; then codesign --force --sign - $(APP); fi
 
-open-with: app ## Finder's Open With and the Dock, on a Mac — opens a window; close other Murcis first
-	$(BUDGET) $(CLIPBOARD_BUDGET) "open-with" $(CARGO) test -- --ignored finder_opens_files
+open-with: app ## Finder's Open With, the Dock and the dialogs' menu, on a Mac — opens a window; close other Murcis first
+	$(BUDGET) $(CLIPBOARD_BUDGET) "open-with" $(CARGO) test -- --ignored --test-threads=1 finder_opens_files the_edit_menu_is
 
 # Asked of the X server there is, with a window that is never shown.
 x11: ## the virtual desktops as X11 has them — needs an X server, draws nothing
@@ -279,7 +279,7 @@ syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
-	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files $(SYNTAX_ALSO_SKIP)
+	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files --skip the_edit_menu_is $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.

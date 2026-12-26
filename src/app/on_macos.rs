@@ -1,17 +1,25 @@
-//! What a Mac tells a program by an event and every other system by its command
-//! line: the files to open.
+//! What a Mac has of its own: the files to open come in an event and not on the
+//! command line, and a key held down offers accents unless it is told not to.
 
 use crossbeam_channel::Sender;
-use objc2_foundation::{ns_string, NSDictionary, NSUserDefaults};
+use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSString, NSUserDefaults};
 
 use crate::launch::{Launch, Named};
 use crate::state::action::Action;
 
-/// Before the event loop. Cocoa would read the command line as files too, which
-/// `launch` has done, and better.
-pub fn leave_the_command_line() {
-    let ours = NSDictionary::from_slices(&[ns_string!("NSTreatUnknownArgumentsAsOpen")], &[ns_string!("NO").as_ref()]);
-    // SAFETY: a string is a value a preference may have.
+/// What Cocoa does unasked and an editor wants not to: read the command line as
+/// files, which `launch` has done and better, and hold a letter for its accents
+/// where the key should repeat.
+fn unwanted() -> [&'static NSString; 2] {
+    [ns_string!("NSTreatUnknownArgumentsAsOpen"), ns_string!("ApplePressAndHoldEnabled")]
+}
+
+/// Before the event loop. These are only defaults: what the user has written
+/// with `defaults` wins.
+pub fn refuse_the_unwanted() {
+    let no = NSNumber::new_bool(false);
+    let ours = NSDictionary::from_slices(&unwanted(), &[(*no).as_ref(), (*no).as_ref()]);
+    // SAFETY: a number is a value a preference may have.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&ours) };
 }
 
@@ -26,4 +34,19 @@ pub fn take_files(actions: Sender<Action>) {
             let _ = actions.send(Action::Launched { launch: Box::new(launch), held: None });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key held down repeats, and a file is not opened twice.
+    #[test]
+    fn what_an_editor_does_not_want_is_off() {
+        refuse_the_unwanted();
+        let defaults = NSUserDefaults::standardUserDefaults();
+        for name in unwanted() {
+            assert!(defaults.objectForKey(name).is_some() && !defaults.boolForKey(name), "{name}");
+        }
+    }
 }

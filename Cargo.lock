@@ -2042,6 +2042,7 @@ dependencies = [
  "chardetng",
  "crossbeam-channel",
  "csscolorparser",
+ "dispatch2",
  "dunce",
  "ec4rs",
  "eframe",

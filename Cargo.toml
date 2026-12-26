@@ -250,13 +250,15 @@ features = ["randr"]
 [target.'cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))'.dependencies]
 libc = "0.2.191"
 
-# Files on a Mac's clipboard, and those Finder opens the program with:
+# Files on a Mac's clipboard, those Finder opens the program with, and the menu
+# its dialogs take their keys from:
 # `workers::os::macos` and `app::on_macos`. All already in the tree, under eframe
 # and arboard; `winit` must stay on the version eframe resolves.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSText", "NSTextView", "NSView"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue"] }
+dispatch2 = "0.3.1"
 winit = { version = "0.30.13", default-features = false }
 
 # The icon, version and manifest of `murci.exe`.

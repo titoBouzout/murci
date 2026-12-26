@@ -1,12 +1,13 @@
 //! Files on the clipboard of a Mac: an item for each, with its address, as
-//! Finder writes them and reads them.
+//! Finder writes them and reads them. And the menu its file dialogs need.
 
 use std::io;
 use std::path::PathBuf;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString};
+use objc2::runtime::{ProtocolObject, Sel};
+use objc2::{sel, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 /// Finder has no cut, only a paste that moves, so this is a word of ours: here
@@ -89,9 +90,91 @@ fn plain_text() -> &'static NSString {
     unsafe { NSPasteboardTypeString }
 }
 
+/// The Edit menu: what each entry is called, does, and is struck with beside ⌘.
+/// A capital is with Shift.
+fn edits() -> [(&'static str, Sel, &'static str); 6] {
+    [
+        ("Undo", sel!(undo:), "z"),
+        ("Redo", sel!(redo:), "Z"),
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+    ]
+}
+
+/// Show a dialog, on a thread that may wait. A Mac's text fields take ⌘C and
+/// the like from the Edit menu, which is there only meanwhile: the editor has
+/// these keys itself, and a menu would have them first.
+pub fn show(dialog: impl FnOnce()) {
+    struct Taken;
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            dispatch2::run_on_main(take_edit_menu);
+        }
+    }
+    dispatch2::run_on_main(put_edit_menu);
+    let _taken = Taken;
+    dialog();
+}
+
+fn put_edit_menu(main: MainThreadMarker) {
+    let Some(bar) = NSApplication::sharedApplication(main).mainMenu() else { return };
+    let title = NSString::from_str("Edit");
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(main), &title);
+    for (name, action, key) in edits() {
+        // SAFETY: selectors every responder may be sent, each with its sender.
+        let entry = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(main), &NSString::from_str(name), Some(action), &NSString::from_str(key))
+        };
+        menu.addItem(&entry);
+    }
+    let held = NSMenuItem::new(main);
+    held.setTitle(&title);
+    held.setSubmenu(Some(&menu));
+    bar.addItem(&held);
+}
+
+fn take_edit_menu(main: MainThreadMarker) {
+    if let Some(bar) = NSApplication::sharedApplication(main).mainMenu()
+        && let Some(held) = bar.itemWithTitle(&NSString::from_str("Edit"))
+    {
+        bar.removeItem(&held);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a text field is edited by has a method for each; the undoing is
+    /// its window's.
+    #[test]
+    fn a_text_field_knows_what_the_menu_sends() {
+        use objc2::ClassType as _;
+        for (name, action, _) in edits().into_iter().skip(2) {
+            assert!(objc2_app_kit::NSTextView::class().instance_method(action).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the main thread; run with `make open-with`"]
+    fn the_edit_menu_is_there_only_with_a_dialog() {
+        let main = MainThreadMarker::new().expect("one test at a time runs on it");
+        let app = NSApplication::sharedApplication(main);
+        app.setMainMenu(Some(&NSMenu::new(main)));
+        let edit = || app.mainMenu().unwrap().itemWithTitle(&NSString::from_str("Edit"));
+        let mut keys = Vec::new();
+        show(|| {
+            let menu = edit().and_then(|held| held.submenu()).expect("it is there meanwhile");
+            keys = menu.itemArray().iter().map(|entry| (entry.action().unwrap(), entry.keyEquivalent().to_string())).collect();
+        });
+        assert_eq!(keys, edits().map(|(_, action, key)| (action, key.to_string())));
+        assert!(edit().is_none(), "the editor has the keys again");
+        let fails = std::panic::AssertUnwindSafe(|| show(|| panic!("a dialog that fails")));
+        assert!(std::panic::catch_unwind(fails).is_err());
+        assert!(edit().is_none(), "nor does it stay when one fails");
+    }
     use std::process::Command;
 
     /// Files with names that take some care, on the disk.

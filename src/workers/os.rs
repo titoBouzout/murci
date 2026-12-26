@@ -22,7 +22,7 @@ pub mod administrator;
 #[cfg(target_os = "linux")]
 pub mod dialogs;
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(target_os = "macos")]

@@ -122,7 +122,9 @@ fn ask_the_desktop(actions: &crossbeam_channel::Sender<Action>, dialog: impl FnO
         std::thread::spawn(move || {
             #[cfg(target_os = "linux")]
             crate::workers::os::dialogs::show(&_actions, dialog);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            crate::workers::os::macos::show(dialog);
+            #[cfg(windows)]
             dialog();
         });
     }
