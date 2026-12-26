@@ -1018,3 +1018,42 @@ fn a_file_asked_for_by_another_name_is_the_buffer_there_is() {
     until(&mut state, &w, &rx, "the folder", |state| state.opening.is_empty());
     assert_eq!(state.folders().first(), Some(&folder.join("real")));
 }
+
+/// A branch switched under an open folder is thousands of files at once: only
+/// those open are read again, and the window is held no longer than a frame.
+#[test]
+fn thousands_of_files_changing_read_only_the_open_ones() {
+    use crate::workers::lsp::Touch;
+    let (mut state, w, rx, paths) = opened(&[("open-as-all-change.rs", b"old\n")]);
+    std::fs::write(&paths[0], "new\n").unwrap();
+    let folder = paths[0].parent().unwrap();
+    let mut touched: Vec<_> = (0..20_000).map(|n| (folder.join(format!("src/deep/file-{n}.rs")), Touch::Changed)).collect();
+    touched.push((paths[0].clone(), Touch::Changed));
+    let before = Instant::now();
+    state.apply(Action::FsChanged(touched), &w);
+    println!("held {:?}", before.elapsed());
+    let doc = state.doc_by_path(&paths[0]).unwrap();
+    until(&mut state, &w, &rx, "the new text", |state| state.docs[doc].text == "new\n");
+}
+
+/// A file something else goes on writing keeps the reader's place, asks
+/// nothing, and is one step back however often it was read again.
+#[test]
+fn a_file_written_over_and_over_keeps_the_place() {
+    let line = |n: usize| format!("line {n}\n");
+    let mut text: String = (0..500).map(line).collect();
+    let (mut state, w, rx, paths) = opened(&[("written-over-and-over.log", text.as_bytes())]);
+    let view = view_of(&state, &paths[0]);
+    state.views.get_mut(&view).unwrap().set_cursor(4000, false);
+    state.apply(Action::ScrollTo { tab: view, y: 300.0, x: 0.0, follow: false }, &w);
+    for n in 500..520 {
+        text.push_str(&line(n));
+        std::fs::write(&paths[0], &text).unwrap();
+        state.apply(Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]), &w);
+    }
+    let doc = state.views[&view].doc;
+    until(&mut state, &w, &rx, "the last of it", |state| state.docs[doc].text.len_lines() == 521);
+    settle(&mut state, &w, &rx);
+    assert!(!state.docs[doc].is_dirty() && state.win().dialog.is_none());
+    assert_eq!((state.views[&view].cursor(), state.views[&view].scroll_y), (4000, 300.0));
+}

@@ -34,4 +34,18 @@ fn what_many_edits_cost() {
             edits.len()
         );
     }
+
+    // And a word found and replaced everywhere, from the button to the text.
+    let mut bench = Bench::new();
+    let (doc, view) = bench.open("replaced.rs", Rope::from_str(&"let x = foo(a, b);\n".repeat(100_000)));
+    bench.apply(Action::FindInFile { view, pick: false });
+    bench.apply(Action::SetShelfQuery { view, text: "foo".into() });
+    for with in ["barn", "foo"] {
+        bench.apply(Action::SetShelfReplacement { view, text: with.into() });
+        let start = Instant::now();
+        bench.apply(Action::ReplaceAll { view });
+        println!("replacing all: {:>8.0} us, {}", us(start.elapsed()), bench.state.win().status);
+        bench.apply(Action::SetShelfQuery { view, text: with.into() });
+    }
+    assert_eq!(bench.state.docs[doc].text.len_lines(), 100_001);
 }
