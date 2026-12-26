@@ -162,11 +162,24 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
 
 /// `git`, as it is always run: nothing here may wait on a person, take a lock
 /// it does not need, or write a name with an accent in it as a string of
-/// escapes, which is a name nothing could be opened by.
+/// escapes, which is a name nothing could be opened by. Nor may the user's own
+/// configuration colour what lands in a buffer, or rename the sides of a patch.
 fn command(root: &std::path::Path) -> Command {
     let mut command = program::quiet("git");
     command
-        .args(["-c", "core.quotePath=false"])
+        .args(
+            [
+                "core.quotePath=false",
+                "color.ui=false",
+                "color.status=false",
+                "color.diff=false",
+                "color.branch=false",
+                "diff.mnemonicPrefix=false",
+                "diff.noprefix=false",
+            ]
+            .into_iter()
+            .flat_map(|setting| ["-c", setting]),
+        )
         .current_dir(root)
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -478,6 +491,39 @@ mod tests {
         assert_eq!(staged(&root.join("crlf.txt"), None).unwrap(), "one\r\ntwo\r\n");
         assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252)).unwrap(), "caf\u{e9}\n");
         assert!(staged(&root.join("absent.txt"), None).is_err());
+    }
+
+    /// However git is set to print, a patch says which file it is about.
+    #[test]
+    fn a_patch_reads_the_same_under_any_configuration() {
+        let root = crate::testing::temp_root().join("murci-patch");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let out = command(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        for (name, value) in [("diff.mnemonicPrefix", "true"), ("color.ui", "always"), ("color.status", "always"), ("color.diff", "always")] {
+            git(&["config", name, value]);
+        }
+        let names: &[&str] = match cfg!(windows) {
+            true => &["plain é.txt"],
+            false => &["plain é.txt", "a \"quoted\"\tname\\.txt"],
+        };
+        for name in names {
+            std::fs::write(root.join(name), "one\n").unwrap();
+            git(&["add", name]);
+            std::fs::write(root.join(name), "two\n").unwrap();
+            for noprefix in ["false", "true"] {
+                git(&["config", "diff.noprefix", noprefix]);
+                let patch = git(&["diff", "--", name]);
+                let lines: Vec<&str> = patch.lines().collect();
+                let place = crate::git::patch_place(|line| lines.get(line).map(|line| line.to_string()), lines.len() - 1);
+                assert_eq!(place.unwrap_or_else(|| panic!("{patch}")).rel, *name);
+            }
+        }
+        assert!(!git(&["status"]).contains('\u{1b}'));
     }
 
     /// Output with bytes that are no text arrives as it is said, and a

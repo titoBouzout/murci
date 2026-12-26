@@ -17150,8 +17150,7 @@ fn main(el: DOMElement)
     /// A repository with one commit in it, or `None` when there is no `git` on
     /// this machine to build one with.
     fn a_repository(name: &str) -> Option<PathBuf> {
-        let root = crate::testing::temp_root().join(format!("te-git-state-{}-{name}", std::process::id()));
-        let _ = crate::workers::delete::dir_all(&root);
+        let root = crate::testing::temp_path(&format!("te-git-state-{name}"));
         std::fs::create_dir_all(&root).ok()?;
         std::fs::write(root.join("a.txt"), "one\n").ok()?;
         let git = |args: &[&str]| -> bool {

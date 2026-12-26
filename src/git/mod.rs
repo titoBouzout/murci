@@ -975,7 +975,10 @@ fn header_path(line: &str) -> Option<String> {
         if rest == "/dev/null" {
             return None;
         }
-        return Some(strip_ab(rest).to_string());
+        return Some(match rest.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
+            Some(quoted) => strip_ab(&unquoted(quoted)).to_string(),
+            None => strip_ab(rest).to_string(),
+        });
     }
     if let Some(rest) = line.strip_prefix("diff --git ") {
         // `a/name b/name`, and a name with a space in it makes the split
@@ -984,6 +987,35 @@ fn header_path(line: &str) -> Option<String> {
         return Some(strip_ab(&rest[b + 1..]).to_string());
     }
     None
+}
+
+/// A name git wrote as C writes a string, which it does to one with a quote, a
+/// backslash or a control character in it.
+fn unquoted(name: &str) -> String {
+    let mut out = Vec::with_capacity(name.len());
+    let mut bytes = name.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let Some(escape) = bytes.next() else { break };
+        out.push(match escape {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            b'0'..=b'7' => {
+                let digits = [bytes.next(), bytes.next()].into_iter().flatten();
+                digits.fold(escape - b'0', |value, digit| value.wrapping_mul(8).wrapping_add(digit.wrapping_sub(b'0')))
+            }
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `a/src/x` and `b/src/x` are `src/x`. Left alone when it is a real path that
