@@ -154,9 +154,8 @@ fn by_folder(paths: &[PathBuf]) -> Vec<(&Path, Vec<&Path>)> {
 /// name, one lying in the folder it is to start in could be found instead.
 pub fn terminals() -> Vec<(PathBuf, &'static str)> {
     let system = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32"));
-    // An app's program is a stand-in that says it is no file.
     let app = std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join(r"Microsoft\WindowsApps\wt.exe"));
-    let there = |path: &PathBuf| path.symlink_metadata().is_ok();
+    let there = |path: &PathBuf| path.is_file();
     [
         // Told to start here: it goes by its profile's folder otherwise.
         (app.filter(there), "-d ."),

@@ -227,7 +227,7 @@ pub fn any(path: &Path) -> std::io::Result<()> {
 }
 
 /// To the desktop's trash — the freedesktop.org spec on Linux and the BSDs,
-/// `NSFileManager` on macOS, `IFileOperation` on Windows — so the file manager
+/// `NSFileManager` on macOS, the recycle bin on Windows — so the file manager
 /// can put it back. The error is a sentence, because the caller's next move is
 /// to show it to the user and ask whether to delete for good instead.
 ///
@@ -236,7 +236,11 @@ pub fn any(path: &Path) -> std::io::Result<()> {
 /// name, so a symlink is trashed as the link and its target stays where it is.
 pub fn to_trash(path: &Path) -> Result<(), String> {
     guard(path).map_err(|e| e.to_string())?;
-    trash::delete(path).map_err(|e| e.to_string())
+    trash::delete(path).map_err(|why| match why {
+        // What the system said, without the crate's own dressing.
+        trash::Error::Os { description, .. } | trash::Error::Unknown { description } => description,
+        other => other.to_string(),
+    })
 }
 
 fn guard(path: &Path) -> std::io::Result<()> {
@@ -320,6 +324,28 @@ mod tests {
         ] {
             assert!(refusal.contains("refusing to delete"), "{refusal}");
         }
+    }
+
+    /// A share has no recycle bin: said, and not destroyed as if it were one.
+    #[cfg(windows)]
+    #[test]
+    fn what_no_recycle_bin_takes_is_left_where_it_is() {
+        let dir = crate::testing::temp_path("no recycle bin");
+        std::fs::create_dir_all(dir.join("full")).unwrap();
+        std::fs::write(dir.join("a.txt"), "text").unwrap();
+        std::fs::write(dir.join("full").join("b.txt"), "text").unwrap();
+        let local = crate::disk::real(&dir).unwrap();
+        let shared = Path::new(r"\\localhost").join(local.to_str().unwrap().replacen(':', "$", 1));
+        // Every drive is shared so, to those who may manage the machine.
+        if shared.exists() {
+            for name in ["a.txt", "full"] {
+                let why = to_trash(&shared.join(name)).unwrap_err();
+                assert!(why.contains("Recycle Bin") && !why.contains("code:"), "{why}");
+                assert!(dir.join(name).exists(), "{name} is gone");
+            }
+            assert!(dir.join("full").join("b.txt").exists());
+        }
+        dir_all(&dir).unwrap();
     }
 
     /// A drive's root is an ordinary place there, but for what Windows is.

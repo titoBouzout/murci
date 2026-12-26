@@ -115,12 +115,12 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 slotmap = "1.1.1"
 # The desktop's own trash, so a file deleted here is a file the file manager
 # can put back: the freedesktop.org spec on Linux and the BSDs, `NSFileManager`
-# on macOS, `IFileOperation` on Windows. `default-features = false` drops
+# on macOS, the recycle bin on Windows. `default-features = false` drops
 # `jiff`, which is only there to date the entries when listing what is in the
 # trash — we never list it. `freedesktop` is the Linux backend, which the crate
 # no longer builds without; `coinit_apartmentthreaded` is the COM apartment the
 # Windows side needs. Each is a no-op on the platforms it is not for.
-trash = { version = "5.4.0", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
     # No `default-syntaxes`. It is the feature behind

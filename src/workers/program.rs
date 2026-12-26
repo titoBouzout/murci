@@ -112,7 +112,15 @@ pub fn executable_in(dir: &Path, program: &str, endings: &[&str]) -> Option<Path
             true => dir.join(program),
             false => dir.join(format!("{program}{ending}")),
         })
-        .find(|path| path.is_file())
+        .find(|path| path.is_file() && !only_opens_the_store(path))
+}
+
+#[cfg(windows)]
+use windows::only_opens_the_store;
+
+#[cfg(not(windows))]
+fn only_opens_the_store(_: &Path) -> bool {
+    false
 }
 
 /// Where `PATH` has a program of this name. Windows itself looks for `.exe`
@@ -519,6 +527,42 @@ mod tests {
         use super::*;
         use crate::workers::program::windows::{interrupt, interrupt_console_of, INTERRUPT};
         use windows_sys::Win32::System::Console::{GetConsoleWindow, SetConsoleCtrlHandler};
+
+        /// A program from the Store is one, and the Python that only opens it is not.
+        #[test]
+        fn a_python_that_only_opens_the_store_is_none() {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_REPARSE_POINT, SystemServices::IO_REPARSE_TAG_APPEXECLINK};
+            let stand_in = |at: &Path, target: &str| {
+                let said = format!("Some.Package_1\0Some.Package_1!App\0{target}\00\0");
+                let mut body = 3u32.to_le_bytes().to_vec();
+                body.extend(said.encode_utf16().flat_map(u16::to_le_bytes));
+                let mut data = IO_REPARSE_TAG_APPEXECLINK.to_le_bytes().to_vec();
+                data.extend((body.len() as u32).to_le_bytes());
+                data.extend(body);
+                let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(at).unwrap();
+                let mut written = 0;
+                // SAFETY: the handle is open, and the size is the buffer's.
+                let done = unsafe {
+                    DeviceIoControl(file.as_raw_handle(), FSCTL_SET_REPARSE_POINT, data.as_ptr().cast(), data.len() as u32, std::ptr::null_mut(), 0, &mut written, std::ptr::null_mut())
+                };
+                assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+            };
+            let dir = crate::testing::temp_path("from the store");
+            std::fs::create_dir_all(&dir).unwrap();
+            stand_in(&dir.join("python.exe"), r"C:\Program Files\WindowsApps\Installer\AppInstallerPythonRedirector.exe");
+            stand_in(&dir.join("pwsh.exe"), r"C:\Program Files\WindowsApps\PowerShell\pwsh.exe");
+            std::fs::write(dir.join("empty.exe"), "").unwrap();
+            assert_eq!(executable_in(&dir, "python", ENDINGS), None);
+            // One of another kind beside it is still found.
+            std::fs::write(dir.join("python.cmd"), "").unwrap();
+            for (name, file) in [("python", "python.cmd"), ("pwsh", "pwsh.exe"), ("empty", "empty.exe")] {
+                assert_eq!(executable_in(&dir, name, ENDINGS), Some(dir.join(file)));
+            }
+            crate::workers::delete::dir_all(&dir).unwrap();
+        }
 
         /// Run as a process of its own, by `interrupt`.
         #[test]
