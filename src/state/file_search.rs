@@ -961,6 +961,46 @@ mod tests {
         (state, w, view)
     }
 
+    /// All at once and one by one come to what the text says they should, and
+    /// one undo takes all of them back.
+    #[test]
+    fn replacing_is_what_replacing_in_the_text_is() {
+        const PARTS: &[&str] = &["a", "ab", "b", "aa", "é", "😀", " ", "\n", "\r\n", "A", "\t", "$1", "\\"];
+        let mut roll = crate::testing::dice(97);
+        for _ in 0..400 {
+            let mut some = |most: usize| (0..1 + roll(most)).map(|_| PARTS[roll(PARTS.len())]).collect::<String>();
+            let (text, query, by) = (some(30), some(2).replace(['\r', '\n'], "a"), some(2).replace(['\r', '\n'], "z"));
+            let wanted = text.replace(&query, &by);
+            let at = roll(text.chars().count() + 1);
+            for one_by_one in [false, true] {
+                let (mut state, w, view) = over(&text, vec![Caret::at(at)]);
+                let doc = state.views[&view].doc;
+                state.apply(Action::SetShelfQuery { view, text: query.clone() }, &w);
+                if !state.shelves[&view].buffer().unwrap().case {
+                    state.apply(Action::ToggleShelfCase { view }, &w);
+                }
+                state.apply(Action::SetShelfReplacement { view, text: by.clone() }, &w);
+                let said = format!("{query:?} by {by:?} in {text:?} from {at}");
+                if one_by_one {
+                    // What is put in may be a match itself, with what is beside it.
+                    if !by.contains(['a', 'b', 'é', '😀', ' ', 'A', '\t', '$', '1', '\\']) {
+                        for _ in 0..2 * text.matches(&query).count() + 2 {
+                            state.apply(Action::ReplaceNext { view }, &w);
+                        }
+                        let left = state.docs[doc].text.to_string();
+                        assert!(!left.contains(&query), "{left:?}: {said}");
+                        assert_eq!(left.matches('z').count(), wanted.matches('z').count(), "{left:?}: {said}");
+                    }
+                    continue;
+                }
+                state.apply(Action::ReplaceAll { view }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), wanted, "{said}");
+                state.apply(Action::Undo { tab: view }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), text, "{said}");
+            }
+        }
+    }
+
     /// Where Escape goes back to moves with the text, as every caret does.
     #[test]
     fn the_place_a_search_goes_back_to_follows_the_text() {
