@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// The longest line, in characters, a pattern is stepped through on the spot.
-const LONG_LINE: usize = 100_000;
-
 /// What the primary caret has selected, as a question: a selection spanning
 /// lines is not one anybody typed.
 fn selected_words(editor: &EditorView, doc: &Document) -> Option<String> {
@@ -63,7 +60,7 @@ impl AppState {
             // Where the reader is, before a keystroke in the field moves them.
             origin: Some(origin_of(editor)),
             seeking: false,
-            stepping: None,
+            waiting: None,
             within: None,
             asked: None,
         };
@@ -367,7 +364,7 @@ impl AppState {
         let looking = self.buffer_search(view).is_some();
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = looking;
-            buffer.stepping = None;
+            buffer.waiting = None;
         }
         if !looking && let Some(origin) = origin {
             self.restore(view, origin);
@@ -380,6 +377,9 @@ impl AppState {
         let buffer = self.shelves.get(&view)?.buffer()?;
         if !buffer.seeking {
             return None;
+        }
+        if buffer.waiting == Some(shelf::Waiting::Step { forward: true }) {
+            return self.views.get(&view).map(|editor| editor.primary().range().1);
         }
         let from = buffer
             .origin
@@ -405,6 +405,7 @@ impl AppState {
         }
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = false;
+            buffer.waiting = None;
             // The list goes on without it, so another look has to be asked for.
             if let Some(asked) = &mut buffer.asked {
                 asked.from = None;
@@ -456,6 +457,27 @@ impl AppState {
         editor.center_cursor = !showing;
     }
 
+    /// Whether this has to wait for the worker, which is then asked, and does it
+    /// when it answers. One caret going on is a look from its end, which is
+    /// answered before the list.
+    fn waits_for_matches(&mut self, view: TabId, search: &needle::Search, waiting: shelf::Waiting, w: &Workers) -> bool {
+        if !matches!(search.pattern, needle::Pattern::Regex { .. }) || self.find_matches(view).is_some() {
+            return false;
+        }
+        let is_look = waiting == shelf::Waiting::Step { forward: true }
+            && self.views.get(&view).is_some_and(|editor| editor.carets().len() == 1);
+        if is_look {
+            self.accept_find(view);
+        }
+        let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) else {
+            return false;
+        };
+        buffer.seeking = is_look;
+        buffer.waiting = Some(waiting);
+        self.request_matches(view, w);
+        true
+    }
+
     /// The next match after the carets, or the one before them.
     ///
     /// What is looked for is the row's query when there is a row, and what is
@@ -505,18 +527,12 @@ impl AppState {
                 needle::Search::everywhere(needle::Pattern::Plain(needle))
             }
         };
-        let enormous = |caret: &Caret| doc.text.line(doc.text.char_to_line(caret.cursor.min(doc.len_chars()))).len_chars() > LONG_LINE;
-        if matches!(search.pattern, needle::Pattern::Regex { .. })
-            && self.find_matches(view).is_none()
-            && editor.carets().iter().any(enormous)
-        {
-            if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-                buffer.seeking = false;
-                buffer.stepping = Some(forward);
-            }
-            self.request_matches(view, w);
+        if self.waits_for_matches(view, &search, shelf::Waiting::Step { forward }, w) {
             return;
         }
+        let (Some(editor), Some(doc)) = (self.views.get(&view), self.doc_of(view)) else {
+            return;
+        };
         // Per caret, each from its own end of its own selection: forwards is
         // "past what is selected", backwards is "before it", which is what
         // makes pressing one and then the other come back to where it started.
@@ -647,8 +663,15 @@ impl AppState {
             self.set_status("read-only");
             return;
         }
+        if self.waits_for_matches(view, &search, shelf::Waiting::ReplaceAll, w) {
+            return;
+        }
+        let (Some(editor), Some(doc)) = (self.views.get(&view), self.doc_of(view)) else {
+            return;
+        };
         let (doc_id, version) = (editor.doc, doc.version);
-        let mut found = search.replacements(&doc.text, &search.pattern.replacement(&replacement, preserve));
+        let known = self.find_matches(view).filter(|found| !found.truncated).map(|found| found.at.as_slice());
+        let mut found = search.replacements(&doc.text, known, &search.pattern.replacement(&replacement, preserve));
         // In a tab of results, only the lines of files are anybody's to change.
         if let Some(linked) = doc.linked.as_deref() {
             found.retain(|(at, _)| linked.holds(*at));
@@ -879,11 +902,13 @@ impl AppState {
                 }
                 self.report_matches(view);
                 let waiting = self.shelves.get_mut(&view).and_then(|shelf| match &mut shelf.kind {
-                    shelf::Kind::Buffer(buffer) => buffer.stepping.take(),
+                    shelf::Kind::Buffer(buffer) => buffer.waiting.take(),
                     _ => None,
                 });
-                if let Some(forward) = waiting {
-                    self.find_step(view, forward, w);
+                match waiting {
+                    Some(shelf::Waiting::Step { forward }) => self.find_step(view, forward, w),
+                    Some(shelf::Waiting::ReplaceAll) => self.replace_in_file(view, w),
+                    None => {}
                 }
     }
 
@@ -963,6 +988,25 @@ mod tests {
         state.apply(Action::Edit { tab: view, op: EditOp::Insert("!".into()) }, &w);
         state.apply(Action::DismissShelf { view }, &w);
         assert_eq!(state.views[&view].primary().range(), (8, 8));
+    }
+
+    /// How long a pattern takes over a line is not found out on this thread:
+    /// each of these would try every way there is to split a run of letters.
+    #[test]
+    fn a_slow_pattern_does_not_hold_the_window() {
+        let line = format!("{}\n", "a".repeat(60));
+        for action in [
+            |view| Action::FindStep { view, forward: true },
+            |view| Action::FindStep { view, forward: false },
+            |view| Action::ReplaceAll { view },
+        ] {
+            let (mut state, w, view) = over(&format!("ab\n{line}"), vec![Caret::at(3)]);
+            state.apply(Action::ToggleRegex { view }, &w);
+            state.apply(Action::SetShelfQuery { view, text: "(a|a|a)+b".into() }, &w);
+            let before = std::time::Instant::now();
+            state.apply(action(view), &w);
+            assert!(before.elapsed().as_millis() < 100, "{:?}", before.elapsed());
+        }
     }
 
     /// A step is the same step however many carets take it at once.

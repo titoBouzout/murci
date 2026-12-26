@@ -115,9 +115,9 @@ pub struct Buffer {
     /// of the find worker (`AppState::seek`), cleared by its answer or by the
     /// search being taken up on purpose.
     pub seeking: bool,
-    /// A step waiting for the worker's list, forwards or back: finding the
-    /// match beside a caret in an enormous line is reading all of the line.
-    pub stepping: Option<bool>,
+    /// What waits for the worker's list: how long a pattern takes over a line
+    /// cannot be known before it is asked, and the window does not wait for it.
+    pub waiting: Option<Waiting>,
     /// The places searched, when it is what was selected and not the file.
     /// Offsets into the text, carried along with it (`AppState::origins_follow`).
     pub within: Option<crate::state::needle::Ranges>,
@@ -125,6 +125,13 @@ pub struct Buffer {
     /// flight. One that is no longer the question is asked over, and the
     /// worker gives it up.
     pub asked: Option<Asked>,
+}
+
+/// What was asked of a search before its matches were known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waiting {
+    Step { forward: bool },
+    ReplaceAll,
 }
 
 /// A question the find worker has: which text, what of it, and where a look
@@ -596,7 +603,7 @@ mod tests {
             preserve: false,
             origin: None,
             seeking: false,
-            stepping: None,
+            waiting: None,
             within: None,
             asked: None,
         }));

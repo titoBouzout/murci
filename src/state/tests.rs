@@ -18381,6 +18381,7 @@ fn main(el: DOMElement)
         state.apply(Action::SetShelfQuery { view: tab, text: ",".into() }, &w);
         state.apply(Action::SetShelfReplacement { view: tab, text: r"\n".into() }, &w);
         state.apply(Action::ReplaceAll { view: tab }, &w);
+        settle_find(&mut state, &w, &rx, tab);
         assert_eq!(state.docs[state.views[&tab].doc].text.to_string(), "a\r\nb\r\nc\r\n");
 
         state.apply(Action::ToggleWholeWord { view: tab }, &w);

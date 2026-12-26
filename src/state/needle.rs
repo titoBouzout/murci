@@ -799,22 +799,23 @@ impl Pattern {
         let row = text.char_to_line(start.min(text.len_chars()));
         let line_start = text.line_to_char(row);
         let line = row_text(text, row);
-        let (mut byte, mut chars) = (0, 0);
-        let mut to_chars = |at: usize| {
-            chars += line[byte..at].chars().count();
-            byte = at;
-            chars
-        };
-        let hit = self
-            .hits(&line)
-            .into_iter()
-            .find(|hit| (line_start + to_chars(hit.start), line_start + to_chars(hit.end)) == (start, end))?;
+        // Nothing past where it would start is read.
+        let (from, to) = (byte_of(&line, start - line_start), byte_of(&line, end.saturating_sub(line_start)));
+        let mut hit = None;
+        self.walk(&line, 0, |start, end, region| {
+            if (start, end) == (from, to) {
+                hit = Some(Hit { start, end, region: region.cloned() });
+            }
+            start < from
+        });
+        let hit = hit?;
         Some(replacement.of(&line, &hit))
     }
 
     /// Every match inside `from..to` with what it becomes: what Replace All
-    /// writes, one line's matches found once.
-    fn replacements(&self, text: &Rope, (from, to): (usize, usize), replacement: &Replacement) -> Vec<((usize, usize), String)> {
+    /// writes, one line's matches found once. Only the lines of the `known`
+    /// matches are read, when all of them are.
+    fn replacements(&self, text: &Rope, (from, to): (usize, usize), known: Option<&[(usize, usize)]>, replacement: &Replacement) -> Vec<((usize, usize), String)> {
         let to = to.min(text.len_chars());
         if from > to {
             return Vec::new();
@@ -832,7 +833,12 @@ impl Pattern {
                 .collect();
         }
         let mut out = Vec::new();
-        for row in text.char_to_line(from)..=text.char_to_line(to) {
+        let mut rows: Vec<usize> = match known {
+            Some(known) => known.iter().filter(|(s, e)| *s >= from && *e <= to).map(|(s, _)| text.char_to_line(*s)).collect(),
+            None => (text.char_to_line(from)..=text.char_to_line(to)).collect(),
+        };
+        rows.dedup();
+        for row in rows {
             let line = row_text(text, row);
             let line_start = text.line_to_char(row);
             let hits = self.hits(&line);
@@ -929,9 +935,10 @@ impl Search {
             .then(|| self.pattern.replacement_at(text, start, end, replacement))?
     }
 
-    /// Every match with what it becomes.
-    pub fn replacements(&self, text: &Rope, replacement: &Replacement) -> Vec<((usize, usize), String)> {
-        self.places(text).iter().flat_map(|&place| self.pattern.replacements(text, place, replacement)).collect()
+    /// Every match with what it becomes. `known` is where they are, when that
+    /// has been found already.
+    pub fn replacements(&self, text: &Rope, known: Option<&[(usize, usize)]>, replacement: &Replacement) -> Vec<((usize, usize), String)> {
+        self.places(text).iter().flat_map(|&place| self.pattern.replacements(text, place, known, replacement)).collect()
     }
 }
 
@@ -1035,7 +1042,7 @@ mod tests {
         assert_eq!(pair.replacement_at(&text, 4, 8, &pair.replacement("$2:$1", false)).as_deref(), Some("22:y"));
         assert_eq!(pair.replacement_at(&text, 4, 7, &pair.replacement("$2:$1", false)), None, "not the whole match");
         assert_eq!(
-            pair.replacements(&text, (0, text.len_chars()), &pair.replacement("<$0>", false)),
+            pair.replacements(&text, (0, text.len_chars()), None, &pair.replacement("<$0>", false)),
             [((0, 3), "<x=1>".to_string()), ((4, 8), "<y=22>".to_string())]
         );
     }
@@ -1173,8 +1180,10 @@ mod tests {
                 assert_eq!(search.previous(&text, from), step_among(&found, from, false), "before {from}");
             }
             let bar = search.pattern.replacement("bar", false);
-            let replaced: Vec<_> = search.replacements(&text, &bar).into_iter().map(|(at, _)| at).collect();
-            assert_eq!(replaced, found);
+            for known in [None, Some(found.as_slice())] {
+                let replaced: Vec<_> = search.replacements(&text, known, &bar).into_iter().map(|(at, _)| at).collect();
+                assert_eq!(replaced, found);
+            }
             for at in every {
                 assert_eq!(search.replacement_at(&text, at.0, at.1, &bar).is_some(), found.contains(&at));
             }
@@ -1183,7 +1192,7 @@ mod tests {
             assert_eq!(gone.every(&text, usize::MAX, &go), []);
             assert_eq!(gone.next(&text, 1, &go), None);
             assert_eq!(gone.previous(&text, 95), None);
-            assert!(gone.replacements(&text, &bar).is_empty());
+            assert!(gone.replacements(&text, None, &bar).is_empty());
         }
     }
 
@@ -1270,7 +1279,7 @@ mod tests {
         for (query, regex) in [("foo", false), ("f(o+)", true)] {
             let pattern = Query { text: query.into(), regex, ..Default::default() }.pattern(" \n").unwrap();
             let bar = pattern.replacement("bar", true);
-            let all = pattern.replacements(&text, (0, text.len_chars()), &bar);
+            let all = pattern.replacements(&text, (0, text.len_chars()), None, &bar);
             assert_eq!(all.iter().map(|(at, _)| *at).collect::<Vec<_>>(), pattern.find_in(&text, 0, text.len_chars(), usize::MAX));
             for ((start, end), becomes) in all {
                 assert_eq!(pattern.replacement_at(&text, start, end, &bar), Some(becomes));
