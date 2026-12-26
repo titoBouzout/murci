@@ -376,7 +376,7 @@ struct DocCache {
     /// when it was resolved. An `Arc` so that sending it with every window of
     /// colours is a refcount rather than six strings.
     rules: std::sync::Arc<crate::syntax::SyntaxRules>,
-    /// What opens and closes its blocks: the `folds` of `rules`.
+    /// What opens and closes its blocks, whatever language they are in.
     marker: Marker,
     /// Ascending by line, and the first is always line zero. Laid a
     /// [`STRIDE`] or more apart, at the first line past that where no branch
@@ -441,18 +441,11 @@ impl DocCache {
         syntax: &syntect::parsing::SyntaxReference,
         embeds: &Embeds,
     ) -> &'d mut DocCache {
-        let read = || {
-            let rules = syntaxes.rules_for(syntax);
-            let marker = Marker::new(&rules.folds);
-            (std::sync::Arc::new(rules), marker)
-        };
-        let cache = docs.entry(doc).or_insert_with(|| {
-            let (rules, marker) = read();
-            DocCache {
+        let cache = docs.entry(doc).or_insert_with(|| DocCache {
             syntax: syntax.name.clone(),
             embeds: embeds.clone(),
-            rules,
-            marker,
+            rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
+            marker: Marker::new(syntaxes.folds()),
             checkpoints: vec![Checkpoint::top(syntax)],
             candidates: Vec::new(),
             uses: Vec::new(),
@@ -462,7 +455,6 @@ impl DocCache {
             shown_with: Default::default(),
             mid: None,
             heads: Vec::new(),
-        }
         });
         if cache.embeds != *embeds {
             cache.embeds = embeds.clone();
@@ -475,7 +467,7 @@ impl DocCache {
         }
         if cache.syntax != syntax.name {
             cache.syntax = syntax.name.clone();
-            (cache.rules, cache.marker) = read();
+            cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
             cache.checkpoints = vec![Checkpoint::top(syntax)];
             cache.candidates.clear();
             cache.shown.clear();
@@ -3992,6 +3984,21 @@ mod tests {
         assert_eq!(folding(script, Language::JavaScript, &[0, 2, 3]), (vec![0, 2], vec![Some((0, 4)), Some((2, 3)), Some((2, 3))]));
         let toml = "[a]\nb = 1\n\n[c]\nd = 2\n";
         assert_eq!(folding(toml, Language::Toml, &[0, 4]), (vec![0, 3], vec![Some((0, 1)), Some((3, 4))]));
+    }
+
+    /// By its own language's rules, in a page, a fence or a template.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn what_is_embedded_folds_as_its_language_does() {
+        let page = "<p>\n<script>\nf(() => {\na();\n});\n</script>\n<style>\na {\ncolor: red;\n}\n</style>\n</p>\n";
+        let (heads, found) = folding(page, Language::Html, &[2, 3, 7, 8]);
+        assert!([2, 7].iter().all(|line| heads.contains(line)), "{heads:?}");
+        assert_eq!(found, [Some((2, 3)), Some((2, 3)), Some((7, 8)), Some((7, 8))]);
+
+        let fenced = "# One\n\n```js\nif (a) {\nb();\n}\n```\n\n```python\nx = '''\none\n'''\n```\n# Two\nend\n";
+        let (heads, found) = folding(fenced, Language::Markdown, &[3, 4, 5, 9, 1]);
+        assert_eq!(heads, [0, 2, 3, 8, 9, 13]);
+        assert_eq!(found, [Some((3, 4)), Some((3, 4)), Some((2, 5)), Some((9, 10)), Some((0, 12))]);
     }
 
     /// What draws a line sees none of what is kept to fold it.

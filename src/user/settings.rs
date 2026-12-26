@@ -641,7 +641,7 @@ impl Default for Settings {
             completion_icons: true,
             binary_files: BinaryFiles::Desktop,
             browser: String::new(),
-            tools: vec![Tool::make_zip()],
+            tools: [Platform::Linux, Platform::MacOs, Platform::Windows].map(Tool::make_zip).into(),
             auto_close_tags: true,
             rename_tags: true,
             paste_indents: false,
@@ -1023,7 +1023,7 @@ impl AutoEdits {
 impl Settings {
     /// The tools there are on this system.
     pub fn tools_here(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(|tool| !tool.is_for_elsewhere())
+        self.tools.iter().filter(|tool| tool.platform.is_none_or(|platform| platform == Platform::HERE))
     }
 
     /// What the colourer reads as embedded code.
@@ -1294,19 +1294,33 @@ impl Settings {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl Platform {
+    pub const HERE: Platform = if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else {
+        Platform::Linux
+    };
+}
+
 /// A program run on a file: what to call it, and its command line.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tool {
     pub name: String,
     pub argv: Vec<String>,
-    /// The command line where it is another one on that system.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub argv_linux: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub argv_macos: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub argv_windows: Vec<String>,
+    /// The system it is for, and the only one it is offered on. All, unsaid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
 }
 
 /// What starts the placeholder of a file the tool makes, its extension after it.
@@ -1314,35 +1328,18 @@ const NEW: &str = "{new.";
 
 impl Tool {
     /// Into a new file beside what is zipped, links kept as links.
-    fn make_zip() -> Tool {
-        let argv = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
-        Tool {
-            name: "Make Zip".into(),
-            argv: argv(&["zip", "-q", "-r", "-y", "{new.zip}", "--", "{name}"]),
+    fn make_zip(platform: Platform) -> Tool {
+        let argv: &[&str] = match platform {
+            Platform::Linux | Platform::MacOs => &["zip", "-q", "-r", "-y", "{new.zip}", "--", "{name}"],
             // In full: another `tar` ahead of it on the `PATH` makes no zip.
-            argv_windows: argv(&["C:\\Windows\\System32\\tar.exe", "-a", "-c", "-f", "{new.zip}", "--", "{name}"]),
-            ..Tool::default()
-        }
-    }
-
-    /// The command line as written for this system.
-    fn argv_here(&self) -> &[String] {
-        let own = match std::env::consts::OS {
-            "macos" => &self.argv_macos,
-            "windows" => &self.argv_windows,
-            _ => &self.argv_linux,
+            Platform::Windows => &["C:\\Windows\\System32\\tar.exe", "-a", "-c", "-f", "{new.zip}", "--", "{name}"],
         };
-        if own.is_empty() { &self.argv } else { own }
-    }
-
-    /// Whether it says how to run it on other systems and not on this one.
-    fn is_for_elsewhere(&self) -> bool {
-        self.argv_here().is_empty() && [&self.argv_linux, &self.argv_macos, &self.argv_windows].iter().any(|argv| !argv.is_empty())
+        Tool { name: "Make Zip".into(), argv: argv.iter().map(|word| word.to_string()).collect(), platform: Some(platform) }
     }
 
     /// The extension of the file it makes, where it asks for a name for one.
     pub fn makes(&self) -> Option<&str> {
-        self.argv_here().iter().find_map(|arg| arg.split_once(NEW)?.1.split_once('}')).map(|(extension, _)| extension)
+        self.argv.iter().find_map(|arg| arg.split_once(NEW)?.1.split_once('}')).map(|(extension, _)| extension)
     }
 
     /// The command line for one file, each placeholder replaced as a whole
@@ -1355,12 +1352,11 @@ impl Tool {
             ("{name}".into(), path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
             ("{url}".into(), crate::state::paths::file_url(path)),
         ];
-        let here = self.argv_here();
-        let mut placed = here.iter().any(|arg| fill.iter().any(|(key, _)| arg.contains(key.as_str())));
+        let mut placed = self.argv.iter().any(|arg| fill.iter().any(|(key, _)| arg.contains(key.as_str())));
         if let (Some(extension), Some(made)) = (self.makes(), made) {
             fill.push((format!("{NEW}{extension}}}"), made.display().to_string()));
         }
-        let mut argv: Vec<String> = here.iter().map(|arg| filled(arg, &fill)).collect();
+        let mut argv: Vec<String> = self.argv.iter().map(|arg| filled(arg, &fill)).collect();
         placed |= argv.is_empty();
         if !placed {
             argv.push(path.display().to_string());
@@ -1433,7 +1429,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("web_search", "Address used by Search the Web, opened in the browser. {query} is replaced with the selected words, escaped for a URL."),
     ("binary_files", "What happens when you open a file that is not text: \"desktop\" opens it with the system's default application, \"open\" shows its bytes here, \"refuse\" only says so."),
     ("browser", "Program used by Open in Browser, such as \"firefox\" or \"chromium\". Empty uses the system's default."),
-    ("tools", "Programs to run on a file or folder, offered by name under Run Tool…: [{\"name\": \"Lint\", \"argv\": [\"eslint\", \"{path}\"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. {new.zip} is a name for a file to make: beside it, with that extension, and never one that is taken. It runs in the file's folder. argv_linux, argv_macos and argv_windows are the command line for one system, in place of argv. Bound by name with run_tool and {\"name\": \"Lint\"}."),
+    ("tools", "Programs to run on a file or folder, offered by name under Run Tool…: [{\"name\": \"Lint\", \"argv\": [\"eslint\", \"{path}\"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. {new.zip} is a name for a file to make: beside it, with that extension, and never one that is taken. It runs in the file's folder. A tool with a \"platform\", \"linux\", \"macos\" or \"windows\", is offered on that one only, so one name can be a tool of its own on each. Bound by name with run_tool and {\"name\": \"Lint\"}."),
     ("window_decorations", "Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor."),
     ("display_server", "Display server to use, on Linux only: \"wayland\", \"x11\", or null for the session's own. Only needed when a compositor misbehaves; \"x11\" on a Wayland session runs through XWayland, with its scaling. Changing it restarts the editor."),
 ];
@@ -1594,23 +1590,15 @@ mod tests {
         assert_eq!(tool(&["cat", "{name}"]).argv_for(std::path::Path::new("/p/{dir}"), None), ["cat", "{dir}"]);
     }
 
-    /// A tool says what to run on each system, and one with nothing for this
-    /// one is not offered.
+    /// A tool for another system is not there, and one name can be a tool on each.
     #[test]
-    fn a_tool_is_another_command_line_on_another_system() {
-        let words = |word: &str| vec![word.to_string(), "{path}".to_string()];
-        let mut tool = Tool { name: "t".into(), argv: words("any"), argv_linux: words("linux"), argv_macos: words("macos"), argv_windows: words("windows") };
-        let run = |tool: &Tool| tool.argv_for(std::path::Path::new("/a"), None)[0].clone();
-        assert_eq!(run(&tool), std::env::consts::OS);
-        match std::env::consts::OS {
-            "macos" => tool.argv_macos.clear(),
-            "windows" => tool.argv_windows.clear(),
-            _ => tool.argv_linux.clear(),
-        }
-        assert_eq!(run(&tool), "any");
-        tool.argv.clear();
-        let settings = Settings { tools: vec![tool, Tool::make_zip()], ..Settings::default() };
-        assert_eq!(settings.tools_here().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["Make Zip"]);
+    fn a_tool_is_offered_on_its_own_system() {
+        let named = |platform: &str| format!(r#"{{ "name": "t", "argv": ["{platform}"], "platform": "{platform}" }}"#);
+        let text = format!(r#"{{ "tools": [{}, {}, {}, {{ "name": "all" }}] }}"#, named("linux"), named("macos"), named("windows"));
+        let settings: Settings = serde_json::from_str(&text).unwrap();
+        let here: Vec<_> = settings.tools_here().map(|tool| (tool.name.as_str(), tool.argv.first().map(String::as_str))).collect();
+        assert_eq!(here, [("t", Some(std::env::consts::OS)), ("all", None)]);
+        assert_eq!(Settings::default().tools_here().count(), 1);
     }
 
     /// Everything is on, and a language is named only to lose something. The

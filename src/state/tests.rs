@@ -260,7 +260,6 @@
             indent_square_brackets: true,
             preserve_indent: false,
             indent_on_paste: None,
-            folds: Vec::new(),
         }
     }
 

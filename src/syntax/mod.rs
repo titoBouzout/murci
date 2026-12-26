@@ -783,8 +783,6 @@ pub struct SyntaxRules {
     /// block shifted to where the caret is and nothing else recomputed, which
     /// is what a language whose indentation is its syntax wants.
     pub indent_on_paste: Option<String>,
-    /// What opens and closes a block that folds however it is indented.
-    pub folds: Vec<blocks::Pair>,
 }
 
 /// The two lines the indent of a new line is worked out from.
