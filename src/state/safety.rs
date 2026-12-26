@@ -1419,3 +1419,52 @@ fn no_order_of_windows_tabs_and_files_loses_what_was_typed() {
         }
     }
 }
+
+/// No answer in a hand-edited file, however wild, stops a window being drawn.
+#[test]
+fn any_number_in_the_settings_and_the_theme_can_be_drawn_with() {
+    let map = |value: serde_json::Value| value.as_object().unwrap().clone();
+    let settings = map(serde_json::to_value(crate::user::settings::Settings::default()).unwrap());
+    let metrics = map(serde_json::to_value(crate::user::theme::Metrics::default()).unwrap());
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let doc = state.docs.insert(Document::new(None, Rope::from_str(&"fn main() {\n\tlet x = (1, 2);\n}\n".repeat(40))));
+    state.open_doc_tab(doc);
+    let tab = state.active_tab_id().unwrap();
+    state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 3, ..Caret::at(40) }, Caret::at(400)]);
+    state.apply(Action::FindInFile { view: tab, pick: false }, &w);
+    let ctx = egui::Context::default();
+    let mut draw = |state: &mut AppState, what: &str| {
+        for size in [egui::vec2(900.0, 600.0), egui::vec2(50.0, 30.0)] {
+            state.sync_folds();
+            state.sync_tree_rows();
+            state.sync_tab_labels();
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+            }));
+            assert!(drawn.is_ok(), "{what} at {size:?}");
+        }
+    };
+    let wild = [serde_json::json!(-1), serde_json::json!(0), serde_json::json!(1e9)];
+    for value in wild {
+        for name in settings.keys() {
+            let mut answers = settings.clone();
+            answers.insert(name.clone(), value.clone());
+            state.apply_settings(crate::user::salvage::<crate::user::settings::Settings>(answers).clamped());
+            draw(&mut state, &format!("{name}: {value}"));
+        }
+        state.apply_settings(Default::default());
+        for name in metrics.keys() {
+            let mut answers = metrics.clone();
+            answers.insert(name.clone(), value.clone());
+            *state.metrics_mut() = crate::user::salvage::<crate::user::theme::Metrics>(answers).clamped();
+            draw(&mut state, &format!("{name}: {value}"));
+        }
+        *state.metrics_mut() = Default::default();
+    }
+}
