@@ -73,13 +73,19 @@ const SCOPES: &str = "text, source comment, source string.quoted";
 ///   again, exactly as it would be in a file of its own.
 /// - `string source` — the other direction: SQL, HTML or a regex embedded in a
 ///   string literal is not the sentence the string clause was looking for.
+///
+/// The last are what other formats call code and what no person wrote: git's
+/// own lines in a commit message, and the headers of a mail but its subject.
 const SKIP_SCOPES: &str = "text source - comment - string.quoted, string source, \
                            markup.raw, markup.underline.link, meta.tag, \
                            meta.mapping.key, meta.preprocessor.include, \
                            comment.block.preprocessor, \
                            comment.block.documentation.directive, \
                            string.quoted.other, punctuation, constant, \
-                           entity.name.tag, keyword, storage, support, variable";
+                           entity.name.tag, keyword, storage, support, variable, \
+                           comment.line.git, string.other.literal, \
+                           meta.block.source, meta.block.base64, \
+                           meta.block.header - entity.name.class";
 
 /// Which syntaxes are checked at all, by the name the definition gives itself
 /// — the name the status bar shows and the syntax menu picks from.
@@ -103,7 +109,19 @@ const SKIP_SCOPES: &str = "text source - comment - string.quoted, string source,
 /// off is adding or removing a line. Checking code comments is naming the
 /// languages whose comments you want checked — "Rust", "Python" — which is the
 /// same act as naming Markdown.
-const SYNTAXES: &[&str] = &["Plain Text", "Markdown", "MultiMarkdown"];
+///
+/// reStructuredText is not among them: its definition does not tell the code
+/// under a `code-block` from the words under a `note`.
+const SYNTAXES: &[&str] = &[
+    "Plain Text",
+    "Markdown",
+    "MultiMarkdown",
+    "Git Commit",
+    "AsciiDoc (Asciidoctor)",
+    "Textile",
+    "orgmode",
+    "Email",
+];
 
 /// The rules that are about *prose on a page* and are wrong about a file of
 /// code, off from the start rather than switched off one report at a time.
@@ -225,9 +243,9 @@ pub struct LanguageTool {
     /// Whether prose is checked at all. The editor's menu toggles this, and
     /// the toggle writes the file: a checker turned off in a hurry stays off.
     pub enabled: bool,
-    /// The server. Nothing is installed and nothing is started: the default is
-    /// the port the usual container publishes. Never a public one, which would
-    /// be sent somebody's text without their having said so.
+    /// The server's address, or nothing for the one Murci installs and runs.
+    /// Never a public one unasked, which would be sent somebody's text without
+    /// their having said so.
     pub server: String,
     /// What language the prose is in, or `"auto"` to let the server work it
     /// out sentence by sentence.
@@ -333,7 +351,7 @@ impl Default for LanguageTool {
     fn default() -> Self {
         LanguageTool {
             enabled: true,
-            server: "http://localhost:8010".to_string(),
+            server: String::new(),
             language: "auto".to_string(),
             preferred_variants: [
                 "en-US", "de-DE", "pt-BR", "ca-ES", "es-ES", "fr-FR", "nl-NL", "it-IT",
@@ -434,11 +452,6 @@ impl LanguageTool {
         self
     }
 
-    /// The URL a check is posted to.
-    pub fn check_url(&self) -> String {
-        format!("{}/v2/check", self.server)
-    }
-
     /// Is this word one the user said to leave alone? Case-insensitively: a
     /// word ignored at the start of a sentence is the same word.
     pub fn ignores_word(&self, word: &str) -> bool {
@@ -510,6 +523,11 @@ impl LanguageTool {
         syntax.is_none_or(|syntax| names_syntax(&self.syntaxes, syntax))
     }
 
+    /// Whether this file is one to check, by what it is and by its name.
+    pub fn checks(&self, path: Option<&std::path::Path>, syntax: Option<&str>) -> bool {
+        self.enabled && !self.checks_nothing() && self.checks_syntax(syntax) && !path.is_some_and(|path| self.skips_file(path))
+    }
+
     /// Stop checking files of this syntax, or start again: the one entry
     /// toggles, because the one menu row does.
     pub fn toggle_syntax(&mut self, syntax: &str) {
@@ -551,7 +569,7 @@ impl LanguageTool {
 /// setting nobody will touch.
 pub const DOCS: &[(&str, &str)] = &[
     ("enabled", "Check spelling and grammar. The editor's context menu switches this too."),
-    ("server", "Address of the LanguageTool server to use. The editor does not install or start one. \"http://localhost:8010\" is the usual container's port; the standalone jar uses 8081. A public server such as \"https://api.languagetool.org\" also works, but your text is sent to it, and it limits how often it answers."),
+    ("server", "Address of a LanguageTool server to use instead of the one Install LanguageTool downloads, which runs on this computer while Murci does. Empty uses that one. \"http://localhost:8010\" is the usual container's port. A public server such as \"https://api.languagetool.org\" also works, but your text is sent to it, and it limits how often it answers."),
     ("language", "Language of the text: \"auto\", or a code such as \"en-US\", \"en-GB\", \"de-DE\", \"es\", \"fr\", \"pt-BR\", \"it\", \"nl\", \"pl\", \"ru\", \"uk\", \"ca-ES\", \"sv\", \"da\", \"ja-JP\" or \"zh-CN\"."),
     ("preferred_variants", "Variant to assume for each language that has several, when language is \"auto\". Name only one per language: \"en-US\", \"en-GB\", \"en-AU\", \"en-CA\", \"en-NZ\", \"en-ZA\", \"de-DE\", \"de-AT\", \"de-CH\", \"pt-BR\", \"pt-PT\", \"pt-AO\", \"pt-MZ\", \"ca-ES\", \"ca-ES-valencia\", \"nl-NL\", \"nl-BE\"."),
     ("mother_tongue", "Your first language, such as \"es\", \"de\" or \"fr\", to also catch mistakes its speakers often make. Empty checks for none."),
@@ -569,7 +587,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("api_key", "API key for that account. Empty if you have none."),
     ("delay_ms", "How long to wait after you stop typing before checking, in milliseconds."),
     ("max_chars", "Most characters sent in one check. Longer text is cut where a passage ends."),
-    ("timeout_ms", "How long to wait for the server before giving up on a check, in milliseconds."),
+    ("timeout_ms", "How long to wait for the server named in server before giving up on a check, in milliseconds."),
 ];
 
 /// Where the settings window puts a heading in this file. See
@@ -665,10 +683,8 @@ mod tests {
         // written down twice.
         config.toggle_syntax("markdown");
         assert!(!config.checks_syntax(Some("Markdown")));
-        assert_eq!(
-            config.syntaxes,
-            vec!["Plain Text".to_string(), "MultiMarkdown".to_string()]
-        );
+        assert!(!config.syntaxes.iter().any(|name| name == "Markdown"));
+        assert!(config.checks_syntax(Some("Plain Text")));
     }
 
     #[test]
@@ -798,6 +814,6 @@ mod tests {
             ..LanguageTool::default()
         }
         .clamped();
-        assert_eq!(config.check_url(), "http://localhost:8010/v2/check");
+        assert_eq!(config.clamped().server, "http://localhost:8010");
     }
 }

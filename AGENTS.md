@@ -437,6 +437,9 @@ answers, and every colour function, are measured from Sublime
 - **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
   globally or as root. `MURCI_LSP_<LANG>` overrides (empty disables).
+- **LanguageTool** (`src/workers/languagetool/`) installs the same way, with a Java
+  of its own: downloaded by the user from who makes them, never shipped by us.
+  It starts at the first text to check and stays until Murci ends.
 - **A preference**: a field on `Settings` and a line in `APP_DOCS` or
   `EDITOR_DOCS`, then `MURCI_REGEN=1 cargo test`. Likewise the `DOCS` of the
   other files; gaps go on `Metrics`/`theme::DOCS`, colours on `Colors`. Never a

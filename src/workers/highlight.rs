@@ -3093,6 +3093,8 @@ mod tests {
     /// A worker kept alive across requests, so a test can watch what the
     /// second request does with what the first one left behind.
     pub(super) struct Worker {
+        /// Picked by name, over what the language would be.
+        syntax: Option<std::sync::Arc<str>>,
         syntaxes: Syntaxes,
         docs: HashMap<DocId, DocCache>,
         doc: DocId,
@@ -3109,6 +3111,7 @@ mod tests {
             let mut keys = slotmap::SlotMap::<DocId, ()>::with_key();
             let doc = keys.insert(());
             Worker {
+                syntax: None,
                 syntaxes: Syntaxes::load(),
                 docs: HashMap::new(),
                 doc,
@@ -3181,6 +3184,7 @@ mod tests {
             skip_scopes: &str,
         ) -> (HighlightMap, usize) {
             let mut req = self.request(source, language, window);
+            req.syntax_choice = self.syntax.clone();
             let mut dirty = Dirty::CLEAN;
             dirty.everything_from(dirty_from);
             arrived(&mut self.docs, &mut [], self.doc, req.version, &req.text, &dirty);
@@ -4124,6 +4128,57 @@ mod tests {
         let start = inside.iter().map(|s| s.start).min().expect("a string span");
         let end = inside.iter().map(|s| s.end).max().expect("a string span");
         assert_eq!((start, end), (8, 15), "{:?}", runs(&map, 0));
+    }
+
+    /// The formats that are prose by default are named as their definitions
+    /// name themselves, and their code and markers are not handed over.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn every_format_checked_by_default_gives_its_prose_and_not_its_code() {
+        let config = crate::user::language_tool::LanguageTool::default();
+        for (name, source, wanted) in [
+            (
+                "Git Commit",
+                "Fix the wording\n\nSome words here.\n# Please enter the message\n#\tmodified:   src/onpath.rs\n",
+                &["Fix the wording", "Some words here."][..],
+            ),
+            (
+                "AsciiDoc (Asciidoctor)",
+                "= Heading\n\nSome words with `codeword` here.\n\n----\ncodeword = 1\n----\n\nMore words.\n",
+                &["Heading", "Some words with", "here.", "More words."],
+            ),
+            (
+                "Textile",
+                "h1. Heading\n\nSome words with @codeword@ here.\n\nbc. codeword = 1\n\nMore words.\n",
+                &["Heading", "Some words with", "here.", "More words."],
+            ),
+            (
+                "orgmode",
+                "* Heading\n\nSome words with ~codeword~ here.\n\n#+BEGIN_SRC emacs-lisp\n(codeword)\n#+END_SRC\n\nMore words.\n",
+                &["Heading", "Some words with", "here.", "More words."],
+            ),
+            (
+                "Email",
+                "From: Codeword <a@codeword.org>\nMessage-ID: <codeword@x>\nX-Mailer: codeword\nSubject: A subject\n\nSome words here.\n",
+                &["A subject", "Some words here."],
+            ),
+        ] {
+            assert!(config.checks_syntax(Some(name)), "{name}");
+            let mut worker = Worker::new();
+            let text = Rope::from_str(source);
+            worker.syntax = Some(name.into());
+            let map = worker.ask_prose(source, Language::PlainText, (0, text.len_lines()), 0, &config.scopes, &config.skip_scopes);
+            let found: Vec<String> = map
+                .prose
+                .iter()
+                .map(|run| {
+                    let start = text.line_to_char(run.line);
+                    text.slice(start + run.start as usize..start + run.end as usize).to_string().trim().to_string()
+                })
+                .filter(|run| !run.is_empty())
+                .collect();
+            assert_eq!(found, wanted, "{name}");
+        }
     }
 
     /// What the shipped `scopes` and `skip_scopes` actually pick out of a file.

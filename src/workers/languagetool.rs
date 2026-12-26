@@ -8,10 +8,13 @@
 //! the *prose* inside it, with everything else held apart as markup so the
 //! offsets that come back still mean something.
 //!
-//! The server is not ours to start. It is a thing the user runs — a container,
-//! a jar, a public instance — and `language-tool.json` says where. When it is not
-//! there the editor says so once and carries on: a checker that cannot be
-//! reached costs the squiggles and nothing else.
+//! The server is the one installed here ([`server`]), unless `language-tool.json`
+//! names another: a container, a jar, a public instance. When there is none
+//! the status line offers to install it, and one that cannot be reached is
+//! said once: it costs the squiggles and nothing else.
+
+pub mod install;
+mod server;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -52,6 +55,11 @@ pub struct Check {
 enum Message {
     Check(Box<Check>),
     Drop(DocId),
+    /// End the server that was started here, until another text needs it.
+    Stop,
+    /// The same, and start none until the other end of `until` is dropped.
+    Release { stopped: Sender<()>, until: Receiver<()> },
+    Uninstall,
 }
 
 #[derive(Clone)]
@@ -67,6 +75,26 @@ impl ProseHandle {
     /// A document closed: forget anything waiting for it.
     pub fn drop_doc(&self, doc: DocId) {
         let _ = self.tx.send(Message::Drop(doc));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(Message::Stop);
+    }
+
+    /// Wait for the server started here to end. None is started until what
+    /// this returns is dropped.
+    pub fn release(&self) -> Sender<()> {
+        let (stopped, gone) = crossbeam_channel::bounded(1);
+        let (held, until) = crossbeam_channel::bounded(1);
+        let _ = self.tx.send(Message::Release { stopped, until });
+        // Nothing is ever sent: it ends when the worker lets go of its end.
+        let _ = gone.recv();
+        held
+    }
+
+    /// Delete what was installed.
+    pub fn uninstall(&self) {
+        let _ = self.tx.send(Message::Uninstall);
     }
 }
 
@@ -86,6 +114,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // What the server last failed with, so a server that is not running is
     // reported once rather than every time the user scrolls.
     let mut reported: Option<String> = None;
+    let mut local = server::Local::at(server::folder());
+    // Said when it changes: the status line offers to install it.
+    let mut missing = false;
+    let mut look = |local: &server::Local| {
+        let found = !local.is_installed();
+        if std::mem::replace(&mut missing, found) != found {
+            let _ = actions.send(Action::LanguageToolMissing(found));
+        }
+        found
+    };
 
     loop {
         // Until the soonest check comes due, and no longer than a tick so a
@@ -108,6 +146,28 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Ok(Message::Drop(doc)) => {
                 waiting.remove(&doc);
             }
+            Ok(Message::Stop) => {
+                // Or what waits would start it again.
+                waiting.clear();
+                local.stop();
+                look(&local);
+                reported = None;
+            }
+            Ok(Message::Release { stopped, until }) => {
+                local.stop();
+                drop(stopped);
+                let _ = until.recv();
+            }
+            Ok(Message::Uninstall) => {
+                let mut task = crate::state::progress::Work::new("Removing LanguageTool").start(&actions);
+                match local.uninstall() {
+                    Ok(()) => {
+                        let _ = actions.send(Action::Status("removed LanguageTool".into()));
+                    }
+                    Err(why) => task.fail(why),
+                }
+                look(&local);
+            }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
         }
@@ -125,8 +185,15 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 continue;
             };
             let version = check.version;
+            let server = check.config.server.as_str();
+            if server.is_empty() && look(&local) {
+                continue;
+            }
             let mut task = crate::state::progress::Work::new("Checking spelling and grammar").passing().start(&actions);
-            let answer = ask(&check);
+            let answer = match server.is_empty() {
+                true => local.ask(&actions, |server, wait| ask(&check, server, wait)),
+                false => ask(&check, server, Duration::from_millis(check.config.timeout_ms)),
+            };
             if let Err(why) = &answer {
                 task.failed(why.clone());
             }
@@ -165,9 +232,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     }
 }
 
-/// One round trip. Everything about it — the URL, the language, the rules —
+/// One round trip to the LanguageTool at `server`. The language and the rules
 /// came out of `language-tool.json`; nothing is decided here.
-fn ask(check: &Check) -> Result<Vec<Correction>, String> {
+fn ask(check: &Check, server: &str, wait: Duration) -> Result<Vec<Correction>, String> {
     let config = &check.config;
     let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
     if text.trim().is_empty() {
@@ -214,7 +281,7 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
         .map(|(name, value)| format!("{name}={}", url_encode(value)))
         .collect::<Vec<_>>()
         .join("&");
-    let answer = post(&config.check_url(), &body, config.timeout_ms)?;
+    let answer = post(&format!("{server}/v2/check"), &body, wait)?;
     let body: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
 
     Ok(convert(check, &text, &body))
@@ -223,10 +290,13 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
 /// A form POST through `curl`, which every desktop ships, rather than an HTTP
 /// stack and a TLS library linked in for one request. The body goes on stdin,
 /// so the text being checked never appears in an argument list.
-fn post(url: &str, body: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
+fn post(url: &str, body: &str, wait: Duration) -> Result<Vec<u8>, String> {
+    // A proxy is never the way to this machine itself.
+    let here = ["http://127.0.0.1", "http://localhost"].iter().any(|here| url.starts_with(here));
     let mut child = crate::workers::program::quiet("curl")
         .args(["--disable", "--silent", "--show-error", "--fail"])
-        .args(["--max-time", &format!("{:.3}", timeout_ms as f64 / 1000.0)])
+        .args(["--max-time", &format!("{:.3}", wait.as_secs_f64())])
+        .args(if here { &["--noproxy", "*"][..] } else { &[] })
         .args(["--header", "Accept: application/json", "--data-binary", "@-"])
         .args(["--url", url])
         .stdin(Stdio::piped())
@@ -807,14 +877,8 @@ mod tests {
         assert_eq!(sent[1]["markup"], json!("\n- "));
     }
 
-    /// The one test that needs the thing this module talks to. Ignored by
-    /// default — a suite that fails because a server is not answering is a
-    /// suite nobody trusts — and run by hand with
-    /// `cargo test -- --ignored a_live_server` against the server
-    /// `language-tool.json` names.
-    #[test]
-    #[ignore = "needs a LanguageTool server"]
-    fn a_live_server_finds_the_mistake_in_a_comment() {
+    /// What a LanguageTool that answers makes of a comment.
+    pub(super) fn assert_it_finds_the_mistakes(ask: impl FnOnce(&Check) -> Result<Vec<Correction>, String>) {
         let check = check(vec![markup("// "), prose("This is a a test of teh anotated  text.")]);
         let out = ask(&check).expect("the server answered");
         let messages: Vec<&str> = out.iter().map(|c| c.message.as_str()).collect();

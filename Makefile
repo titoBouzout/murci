@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows x11 administrator app open-with bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test desktop-windows x11 administrator app open-with servers bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -143,6 +143,11 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 
 open-with: app ## Finder's Open With, the Dock and the dialogs' menu, on a Mac — opens a window; close other Murcis first
 	$(BUDGET) $(CLIPBOARD_BUDGET) "open-with" $(CARGO) test -- --ignored --test-threads=1 finder_opens_files the_edit_menu_is
+
+# In a folder of their own, so that what is installed here is left alone.
+servers: ## installs a server of each kind from the network and talks to it
+	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "servers" $(CARGO) test -- --ignored --nocapture what_is_installed_answers; \
+	  ended=$$?; rm -rf "$$at"; exit $$ended
 
 # Asked of the X server there is, with a window that is never shown.
 x11: ## the virtual desktops as X11 has them — needs an X server, draws nothing
@@ -279,7 +284,7 @@ syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
-	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files --skip the_edit_menu_is $(SYNTAX_ALSO_SKIP)
+	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files --skip the_edit_menu_is --skip what_is_installed_answers $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.

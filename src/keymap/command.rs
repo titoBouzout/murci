@@ -691,6 +691,9 @@ pub enum Command {
     /// What the language server has written lately, in a tab.
     ShowLanguageServerLog,
     UpdateSyntaxes,
+    /// Download LanguageTool, for spelling and grammar, or delete it.
+    InstallLanguageTool,
+    UninstallLanguageTool,
     /// Run what the shelf under the tab bar is offering — the install it is
     /// showing the plan for, the fetch it has just finished. A command rather
     /// than a press on that button alone, so it is bindable and findable by
@@ -1123,6 +1126,8 @@ impl Command {
             ("Show Scope Name".into(), Command::ShowScope),
             ("Pick Scope Color…".into(), Command::PickScopeColor),
             ("Language Tool".into(), Command::ToggleLanguageTool),
+            ("Install LanguageTool".into(), Command::InstallLanguageTool),
+            ("Uninstall LanguageTool".into(), Command::UninstallLanguageTool),
             ("Pick Color…".into(), Command::PickColor),
             ("Spelling and Grammar Report".into(), Command::ShowReport),
             (
@@ -1904,6 +1909,8 @@ impl Command {
             "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
                 Command::ToggleLanguageTool
             }
+            "install_language_tool" => Command::InstallLanguageTool,
+            "uninstall_language_tool" => Command::UninstallLanguageTool,
             "pick_color" | "color_picker" => Command::PickColor,
             "show_report" | "correction_report" | "spelling_report" => Command::ShowReport,
             "apply_correction" | "apply_suggestion" | "fix_spelling" => Command::ApplyCorrection {
@@ -3054,6 +3061,8 @@ impl Command {
                 },
             },
             Command::UpdateSyntaxes => Action::UpdateSyntaxes,
+            Command::InstallLanguageTool => Action::InstallLanguageTool,
+            Command::UninstallLanguageTool => Action::UninstallLanguageTool,
             // The shelf is the tab's, so these mean the tab pointed at and
             // fall back to the active one — never the view the keyboard is in,
             // which may be a popup over it.

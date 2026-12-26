@@ -769,6 +769,11 @@ pub enum Action {
     /// Fetch the current Sublime syntax definitions into the user's folder and
     /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,
+    /// Download LanguageTool and the Java it runs on, or delete them.
+    InstallLanguageTool,
+    UninstallLanguageTool,
+    /// Whether text to check found no LanguageTool installed.
+    LanguageToolMissing(bool),
     /// Run what the shelf on this view is offering — the install whose plan is
     /// on the screen above it, the fetch it is reporting. What runs is what the
     /// shelf holds, so it is what was read first.

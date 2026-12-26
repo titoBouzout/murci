@@ -445,6 +445,8 @@ pub enum Job {
     Server(Language),
     /// Refreshing the user's folder of Sublime syntax definitions.
     Syntaxes,
+    /// Downloading LanguageTool, which has no tab.
+    LanguageTool,
 }
 
 /// How a [`Button`] is drawn. Two looks, because a row of things that can be

@@ -27,7 +27,7 @@ pub struct Plan {
 }
 
 /// What the archive of a release is called, beside what was in it.
-const ARCHIVE: &str = "download";
+pub const ARCHIVE: &str = "download";
 
 /// Where a release is put together: beside its folder, so that what is found
 /// there is only ever whole.
