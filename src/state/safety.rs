@@ -1267,3 +1267,42 @@ fn enter_makes_a_line_wherever_the_breaks_are_mixed() {
         assert_eq!(state.docs[doc].text.to_string(), text);
     }
 }
+
+/// Several carets deleting take exactly what each of them would by itself.
+#[test]
+fn carets_delete_what_each_of_them_would_alone() {
+    let mut roll = crate::testing::dice(43);
+    let (w, _rx) = Workers::new();
+    let bits = ["a", "b", " ", " ", "_", ".", "\n", "\r\n", "é", "e\u{301}", "梨"];
+    for _ in 0..1500 {
+        let text: String = (0..roll(24)).map(|_| bits[roll(bits.len())]).collect();
+        let rope = Rope::from_str(&text);
+        let len = rope.len_chars();
+        let mut at: Vec<usize> = (0..1 + roll(5)).map(|_| grapheme_step(&rope, roll(len + 1), false)).collect();
+        at.sort_unstable();
+        at.dedup();
+        let op = match roll(6) {
+            0 => EditOp::Delete,
+            1 => EditOp::Backspace,
+            2 | 3 => EditOp::DeleteWord { forward: roll(2) == 0 },
+            _ => EditOp::DeleteToLine { end: roll(2) == 0 },
+        };
+        let after = |carets: &[usize]| {
+            let mut state = AppState::default();
+            let doc = state.docs.insert(Document::new(None, rope.clone()));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            state.views.get_mut(&tab).unwrap().set_carets(carets.iter().map(|at| Caret::at(*at)).collect());
+            state.apply(Action::Edit { tab, op: op.clone() }, &w);
+            let left: Vec<char> = state.docs[doc].text.chars().collect();
+            (left, state.views[&tab].cursor())
+        };
+        let mut is_left = vec![true; len];
+        for caret in &at {
+            let (left, cursor) = after(&[*caret]);
+            is_left[cursor..cursor + len - left.len()].fill(false);
+        }
+        let expected: String = rope.chars().zip(is_left).filter(|(_, is_left)| *is_left).map(|(c, _)| c).collect();
+        assert_eq!(after(&at).0.into_iter().collect::<String>(), expected, "{op:?} at {at:?} of {text:?}");
+    }
+}

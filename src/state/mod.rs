@@ -8750,16 +8750,50 @@ fn apply_at_carets(
         return Some((edits, after));
     }
 
+    // Each caret takes what it would alone, asked of the text before any of it
+    // is gone: what one takes may be where the next one stands.
+    if matches!(op, EditOp::Backspace | EditOp::Delete | EditOp::DeleteWord { .. } | EditOp::DeleteToLine { .. }) {
+        let mut taken: Vec<std::ops::Range<usize>> = targets
+            .iter()
+            .filter_map(|caret| build_edits(doc, caret, op, prefs))
+            .flat_map(|(edits, _)| edits)
+            .map(|edit| edit.start..edit.start + edit.removed.chars().count())
+            .collect();
+        taken.sort_unstable_by_key(|range| range.start);
+        taken.dedup_by(|next, last| {
+            let meets = next.start <= last.end;
+            if meets {
+                last.end = last.end.max(next.end);
+            }
+            meets
+        });
+        let mut gone = 0;
+        let edits: Vec<Edit> = taken
+            .into_iter()
+            .map(|range| {
+                let edit = Edit { start: range.start - gone, removed: doc.text.slice(range.clone()).to_string(), inserted: String::new() };
+                gone += range.len();
+                edit
+            })
+            .collect();
+        if edits.is_empty() {
+            return None;
+        }
+        let moved = document::Moved::by(&edits);
+        doc.apply_edits(&edits);
+        let after = targets
+            .iter()
+            .map(|c| Caret { anchor: moved.map(c.anchor), cursor: moved.map(c.cursor), goal_col: None, ..*c })
+            .collect();
+        return Some((edits, after));
+    }
+
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
-    // What reaches past a caret may reach the next one: how far the last edit
-    // did, in the text as it was, and the shift there was before it.
-    let reaches = matches!(
-        op,
-        EditOp::Backspace | EditOp::Delete | EditOp::DeleteWord { .. } | EditOp::DeleteToLine { .. } | EditOp::Case(_) | EditOp::Transform(_)
-    );
-    let forward = matches!(op, EditOp::Delete | EditOp::DeleteWord { forward: true } | EditOp::DeleteToLine { end: true });
+    // The word a caret is in may be the next one's too: how far the last edit
+    // went, in the text as it was, and the shift there was before it.
+    let reaches = matches!(op, EditOp::Case(_) | EditOp::Transform(_));
     let (mut reached, mut before) = (0, 0);
     let asked = op;
     for (index, caret) in targets.iter().enumerate() {
@@ -8771,12 +8805,7 @@ fn apply_at_carets(
         }
         let mut caret = *caret;
         if reaches && reached > 0 {
-            let (start, end) = caret.range();
-            let is_done = match caret.has_selection() {
-                true => end <= reached,
-                false => start < reached || (start == reached && !forward),
-            };
-            if is_done {
+            if caret.range().1 <= reached {
                 let end = reached.saturating_add_signed(delta);
                 let place = |pos: usize| pos.saturating_add_signed(before).min(end);
                 after.push(Caret { anchor: place(caret.anchor), cursor: place(caret.cursor), goal_col: None, ..caret });
