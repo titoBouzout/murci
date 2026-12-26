@@ -3283,6 +3283,32 @@
         }
     }
 
+    /// To watch one more, a Mac begins all of its watching again.
+    #[test]
+    fn what_happens_as_another_folder_opens_is_seen() {
+        for how in EITHER {
+            let folders: Vec<String> = (0..12).map(|n| format!("b{n:02}")).collect();
+            let mut shown = ShownFolder::followed(how, "tree-opening", &folders.iter().map(String::as_str).chain(["a"]).collect::<Vec<_>>());
+            shown.toggle("a");
+            shown.until_rows(&std::iter::once("a").chain(folders.iter().map(String::as_str)).collect::<Vec<_>>());
+            for (n, folder) in folders.iter().enumerate() {
+                let file = shown.root.join(format!("a/{n:02}"));
+                match n % 2 {
+                    0 => {
+                        std::fs::write(file, "").unwrap();
+                        shown.toggle(folder);
+                    }
+                    _ => {
+                        shown.toggle(folder);
+                        std::fs::write(file, "").unwrap();
+                    }
+                }
+            }
+            let files: Vec<String> = (0..folders.len()).map(|n| format!("a/{n:02}")).collect();
+            shown.until_rows(&std::iter::once("a").chain(files.iter().map(String::as_str)).chain(folders.iter().map(String::as_str)).collect::<Vec<_>>());
+        }
+    }
+
     /// A link in the sidebar that is made to lead elsewhere shows what is there.
     #[test]
     fn a_link_that_leads_elsewhere_is_followed() {

@@ -105,4 +105,50 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1, "and nowhere else");
     }
+
+    /// Every release there is for this machine, and one of each kind of package:
+    /// what they bring starts here, and knows the protocol.
+    #[test]
+    #[ignore = "downloads servers; run by `make servers`"]
+    fn what_is_installed_answers() {
+        use std::io::{Read, Write};
+        use crate::workers::lsp::{candidates, install_plans};
+        const PACKAGES: [&str; 2] = ["pyright-langserver", "jedi-language-server"];
+        let (actions, _heard) = crossbeam_channel::unbounded();
+        let mut silent = Vec::new();
+        for language in [Language::Python, Language::Cpp, Language::Lua, Language::Markdown, Language::Java] {
+            for plan in install_plans(language).into_iter().filter(|plan| plan.folder.is_some() || PACKAGES.contains(&plan.command.as_str())) {
+                println!("{}", plan.command);
+                if let Err(why) = plan.carry_out(|| (), || steps(&actions, language, &plan, &AtomicBool::new(false))) {
+                    silent.push(format!("{}: {why}", plan.command));
+                    continue;
+                }
+                let known = candidates(language).iter().find(|known| known.command == plan.command).unwrap();
+                let program = crate::user::server_bin_dirs().iter().find_map(|dir| program::executable_in(dir, known.command, program::ENDINGS)).unwrap();
+                let workspace = crate::testing::temp_path("workspace");
+                let mut command = program::quiet(program);
+                command.args(known.args.iter().map(|arg| arg.replace("{workspace}", &workspace.to_string_lossy())));
+                let mut server = program::Running::start(command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())).unwrap();
+                let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#;
+                write!(server.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{hello}", hello.len()).unwrap();
+                let mut out = server.stdout.take().unwrap();
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let (mut said, mut part) = (Vec::new(), [0; 4096]);
+                    while let Ok(read @ 1..) = out.read(&mut part) {
+                        said.extend_from_slice(&part[..read]);
+                        if memchr::memmem::find(&said, b"\"capabilities\"").is_some() {
+                            return tx.send(()).unwrap();
+                        }
+                    }
+                });
+                if rx.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
+                    silent.push(format!("{}: no answer", plan.command));
+                }
+                server.kill_all();
+                server.wait().unwrap();
+            }
+        }
+        assert!(silent.is_empty(), "{silent:#?}");
+    }
 }

@@ -36,6 +36,8 @@ jobs:
         run: make clipboard
       - if: '!cancelled()'
         run: make mac
+      - if: '!cancelled()'
+        run: make servers
 
   probe:
     if: inputs.probe || github.ref == 'refs/heads/macos'

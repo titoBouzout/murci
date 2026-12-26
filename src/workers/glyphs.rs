@@ -251,4 +251,19 @@ mod tests {
         let posted = rx.try_recv().unwrap();
         assert_eq!((posted.cluster.as_str(), posted.family), ("🫠", FontFamily::Monospace));
     }
+
+    /// What the text's own font lacks, the system has, in a font that draws it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_has_a_font_for_what_people_write() {
+        use skrifa::MetadataProvider as _;
+        let provider = egui_system_font_provider::SystemFontProvider::new();
+        for cluster in ["文", "あ", "한", "ع", "ש", "ก", "∮", "😀"] {
+            let request = Request { cluster: cluster.into(), family: FontFamily::Monospace };
+            let font = find(&request, &|asked| provider.font_for(asked)).unwrap_or_else(|| panic!("no font for {cluster}"));
+            let c = cluster.chars().next().unwrap();
+            let has = skrifa::FontRef::from_index((*font.data.font).as_ref(), font.data.index).unwrap().charmap().map(c).is_some();
+            assert!(has, "{} does not have {cluster}", font.name);
+        }
+    }
 }
