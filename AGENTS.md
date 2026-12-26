@@ -173,6 +173,7 @@ Never take a screenshot, synthesise input (`xdotool`, `ydotool`, `wtype`,
 the tests and reading the code; reason about layout at the widget, in a
 comment. Report what you could not check ("built, installed, not looked at").
 `make run` is fine when the user asks for it.
+`make desktop-windows` moves a mouse and types, on another machine and never here.
 
 ## The tenth hard rule: Enter never destroys anything
 
@@ -329,7 +330,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in

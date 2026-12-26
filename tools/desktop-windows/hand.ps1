@@ -1,0 +1,119 @@
+# The mouse and keyboard of this desktop, and what is on it. Nothing is clicked
+# or typed unless what is under the pointer, or in front, is what was meant.
+Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public struct Box { public int Left, Top, Right, Bottom; public int Width { get { return Right - Left; } } public int Height { get { return Bottom - Top; } } public override string ToString() { return Left + "," + Top + " " + Width + "x" + Height; } }
+public struct Spot { public int X, Y; }
+public static class Desk {
+  delegate bool Each(IntPtr window, IntPtr with);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr with);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int which);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Spot at);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint which);
+  [DllImport("user32.dll")] static extern void mouse_event(uint what, int x, int y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint what, UIntPtr extra);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint how);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int which, out Box box, int size);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint what, uint a, out Box box, uint b);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint how);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadKeyboardLayout(string id, uint how);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+  // Real pixels, whatever the scale of the screen.
+  public static void InPixels() { SetThreadDpiAwarenessContext((IntPtr)(-4)); }
+  public static string Title(IntPtr window) { var text = new StringBuilder(300); GetWindowText(window, text, 300); return text.ToString(); }
+  public static int Owner(IntPtr window) { uint process; GetWindowThreadProcessId(window, out process); return (int)process; }
+  public static IntPtr[] Windows(int process) {
+    var found = new List<IntPtr>();
+    EnumWindows((window, with) => { if (IsWindowVisible(window) && Owner(window) == process && Title(window) != "") found.Add(window); return true; }, IntPtr.Zero);
+    return found.ToArray();
+  }
+  public static IntPtr Under(int x, int y) { return GetAncestor(WindowFromPoint(new Spot { X = x, Y = y }), 2); }
+  // As it is seen: Windows counts an invisible border in.
+  public static Box Seen(IntPtr window) { Box box; DwmGetWindowAttribute(window, 9, out box, 16); return box; }
+  public static Box Room() { Box box; SystemParametersInfo(0x30, 0, out box, 0); return box; }
+  // Above all else, for what else is open not to cover it.
+  public static void Place(IntPtr window, int x, int y, int width, int height) { SetWindowPos(window, (IntPtr)(-1), x, y, width, height, 0x10); }
+  public static void PointAt(double x, double y) { mouse_event(0x8001, (int)((x + .5) * 65536 / GetSystemMetrics(0)), (int)((y + .5) * 65536 / GetSystemMetrics(1)), 0, UIntPtr.Zero); }
+  public static void Button(bool down) { mouse_event(down ? 2u : 4u, 0, 0, 0, UIntPtr.Zero); }
+  public static void Key(byte key, bool down) {
+    bool far = key >= 0x21 && key <= 0x2E || key == 0x5B || key == 0xA5;
+    keybd_event(key, (byte)MapVirtualKey(key, 0), (down ? 0u : 2u) | (far ? 1u : 0u), UIntPtr.Zero);
+  }
+  public static void Layout(IntPtr window, string id) { PostMessage(window, 0x50, IntPtr.Zero, LoadKeyboardLayout(id, 1)); }
+  // What Windows sends when the user logs off: may it end, and it ends.
+  public static bool LogOff(IntPtr[] windows) {
+    foreach (var window in windows) if (SendMessage(window, 0x11, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero) return false;
+    foreach (var window in windows) SendMessage(window, 0x16, (IntPtr)1, IntPtr.Zero);
+    return true;
+  }
+}
+'@
+[Desk]::InPixels()
+
+$Named = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; altgr = 0xA5; win = 0x5B; enter = 13; escape = 27; space = 32; delete = 0x2E; left = 0x25; up = 0x26; right = 0x27; down = 0x28
+  f6 = 0x75; f7 = 0x76; f8 = 0x77; hangul = 0x15; plus = 0xBB }
+
+function Until([scriptblock]$is, [string]$what, [double]$seconds = 8) {
+  $end = (Get-Date).AddSeconds($seconds)
+  while ($true) {
+    $found = & $is
+    if ($found) { return $found }
+    if ((Get-Date) -gt $end) { throw "waited for $what" }
+    Start-Sleep -Milliseconds 60
+  }
+}
+function Same($is, $meant, [string]$what) { if ("$is" -cne "$meant") { throw "$what is '$is' and not '$meant'" } }
+function Near([double]$is, [double]$meant, [string]$what) { if ([Math]::Abs($is - $meant) -gt 3) { throw "$what is $is and not $meant" } }
+
+# One key or several held together: `ctrl+c`, or a virtual key's number. `$window` has to be in front.
+function Press([IntPtr]$window, [string[]]$chords) {
+  foreach ($chord in $chords) {
+    Until { [Desk]::GetForegroundWindow() -eq $window } "'$([Desk]::Title($window))' to be in front, where '$([Desk]::Title([Desk]::GetForegroundWindow()))' was" 3 | Out-Null
+    $keys = @($chord -split '\+' | ForEach-Object { if ($Named.ContainsKey($_)) { $Named[$_] } elseif ($_.Length -eq 1) { [int][char]$_.ToUpper() } else { [int]$_ } })
+    foreach ($key in $keys) { [Desk]::Key($key, $true); Start-Sleep -Milliseconds 20 }
+    [array]::Reverse($keys)
+    foreach ($key in $keys) { [Desk]::Key($key, $false); Start-Sleep -Milliseconds 20 }
+  }
+}
+
+function At([IntPtr]$window, $at) {
+  $under = [Desk]::Under($at[0], $at[1])
+  if ($under -ne $window) { throw "'$([Desk]::Title($under))' is over '$([Desk]::Title($window))' at $($at -join ',')" }
+}
+function Click([IntPtr]$window, $at) {
+  At $window $at
+  [Desk]::PointAt($at[0], $at[1]); Start-Sleep -Milliseconds 60
+  [Desk]::Button($true); Start-Sleep -Milliseconds 40; [Desk]::Button($false); Start-Sleep -Milliseconds 80
+}
+# From a place in a window, through the others; `-Holding` a key from the moment it moves. `-Then` runs before it is let go of.
+function Drag([IntPtr]$window, $from, [object[]]$through, [string]$Holding, [scriptblock]$Then) {
+  At $window $from
+  $x, $y = $from
+  [Desk]::PointAt($x, $y); Start-Sleep -Milliseconds 80
+  try {
+    [Desk]::Button($true); Start-Sleep -Milliseconds 80
+    [Desk]::PointAt($x + 14, $y + 10); Start-Sleep -Milliseconds 80
+    if ($Holding) { [Desk]::Key($Named[$Holding], $true) }
+    foreach ($to in $through) {
+      foreach ($step in 1..15) { [Desk]::PointAt($x + ($to[0] - $x) * $step / 15, $y + ($to[1] - $y) * $step / 15); Start-Sleep -Milliseconds 16 }
+      $x, $y = $to
+      # What is entered is told of it, and answers, before the pointer goes on.
+      Start-Sleep -Milliseconds 350
+    }
+    if ($Then) { & $Then }
+  } finally {
+    [Desk]::Button($false)
+    if ($Holding) { Start-Sleep -Milliseconds 150; [Desk]::Key($Named[$Holding], $false) }
+  }
+}
+
+function Clipboard-Files { @([Windows.Forms.Clipboard]::GetFileDropList()) | ForEach-Object { $_ } }

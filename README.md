@@ -134,6 +134,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
 | `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
 | `MURCI_BENCH_FILES` | the files `make bench-memory` and `make bench-open` open, separated by commas; otherwise one of the editor's own sources |
+| `MURCI_WINDOWS_SSH` | what `ssh` is given to reach the Windows machine `make desktop-windows` checks on, as an administrator who is also logged into its desktop; otherwise nothing is run |
 | `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
 
 ## Working on it
