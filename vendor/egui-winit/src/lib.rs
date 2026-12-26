@@ -148,6 +148,9 @@ pub struct State {
     /// for details.
     #[cfg(target_os = "windows")]
     pressed_processed_physical_keys: HashSet<winit::keyboard::PhysicalKey>,
+
+    /// MURCI PATCH: whether the left button went down with Control, on a Mac.
+    control_click: bool,
 }
 
 impl State {
@@ -204,6 +207,7 @@ impl State {
             scroll_momentum_monitor: macos_scroll_momentum::ScrollMomentumMonitor::install(),
             #[cfg(target_os = "windows")]
             pressed_processed_physical_keys: HashSet::new(),
+            control_click: false,
         };
 
         slf.egui_input
@@ -890,6 +894,17 @@ impl State {
             && let Some(button) = translate_mouse_button(button)
         {
             let pressed = state == winit::event::ElementState::Pressed;
+
+            // MURCI PATCH: a Mac's Control-click is the right button, until it
+            // is let go, whatever became of Control meanwhile.
+            let button = if cfg!(target_os = "macos") && button == egui::PointerButton::Primary {
+                if pressed {
+                    self.control_click = self.modifiers.ctrl;
+                }
+                if self.control_click { egui::PointerButton::Secondary } else { button }
+            } else {
+                button
+            };
 
             self.egui_input.events.push(egui::Event::PointerButton {
                 pos,

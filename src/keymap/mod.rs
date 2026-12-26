@@ -799,11 +799,13 @@ impl Keymap {
     /// ignored, so a binding for `ctrl+d` swallows `ctrl+shift+d` and the chord
     /// that adds a modifier never gets to run.
     ///
-    /// `physical` asks about where the key sits rather than what it typed, and
-    /// only for a shifted press whose typed key this map binds to nothing:
-    /// Shift is what made it type something else. Without Shift a different
-    /// key is a different layout (Dvorak's Ctrl+U sits where Ctrl+F does), and
-    /// it keeps its own meaning.
+    /// Shift that only served to type the character is no part of the chord:
+    /// a German Ctrl+/ is Ctrl+Shift+7. See `typed_with`.
+    ///
+    /// `physical` is the second reading of a shifted press this map binds to
+    /// nothing by what it typed: by where the key sits, since Shift made it
+    /// type something else, or with that Shift counted. Never by where a
+    /// letter sits, which is a different layout and keeps its own meaning.
     fn pressed(&self, event: &egui::Event, modifiers: Modifiers, key: Key, physical: bool) -> bool {
         let egui::Event::Key {
             key: typed,
@@ -815,22 +817,49 @@ impl Keymap {
         else {
             return false;
         };
-        if *held != modifiers {
-            return false;
+        let meant = typed_with(*held, *typed, *physical_key);
+        if !physical {
+            return *typed == key && meant == modifiers;
         }
-        match physical {
-            false => *typed == key,
-            true => {
-                held.shift
-                    && *physical_key == Some(key)
-                    && *typed != key
-                    && !self
-                        .bindings
-                        .iter()
-                        .any(|b| b.trigger == Trigger::Key(*typed) && *held == b.modifiers)
-            }
-        }
+        let otherwise = match *typed == key {
+            true => meant != *held,
+            false => *physical_key == Some(key) && !is_letter(key) && !is_letter(*typed),
+        };
+        held.shift
+            && *held == modifiers
+            && otherwise
+            && !self
+                .bindings
+                .iter()
+                .any(|b| b.trigger == Trigger::Key(*typed) && meant == b.modifiers)
     }
+}
+
+/// The modifiers a press means: without the Shift a layout needs to type a
+/// character that takes none where chords are written for.
+fn typed_with(held: Modifiers, typed: Key, physical: Option<Key>) -> Modifiers {
+    let digit = |key: Key| matches!(key.name().as_bytes(), [b'0'..=b'9']);
+    let bare = digit(typed)
+        || matches!(
+            typed,
+            Key::Slash
+                | Key::Backslash
+                | Key::OpenBracket
+                | Key::CloseBracket
+                | Key::Semicolon
+                | Key::Quote
+                | Key::Comma
+                | Key::Period
+                | Key::Minus
+                | Key::Equals
+                | Key::Backtick
+        );
+    let by_shift = held.shift && bare && physical.is_some_and(|physical| physical != typed);
+    Modifiers { shift: held.shift && !by_shift, ..held }
+}
+
+fn is_letter(key: Key) -> bool {
+    matches!(key.name().as_bytes(), [b'A'..=b'Z'])
 }
 
 /// Whether a focused text field reads this chord as typing: a key with no
@@ -1108,6 +1137,10 @@ mod tests {
             vendored.contains("self.modifiers.mac_cmd = super_;"),
             "the patch is not in force: Super is dropped off a Mac, and `super+` \
              chords never fire — see vendor/PATCH.md"
+        );
+        assert!(
+            vendored.contains("if self.control_click { egui::PointerButton::Secondary }"),
+            "the patch is not in force: a Mac's Control-click is a left click — see vendor/PATCH.md"
         );
     }
 
@@ -1571,6 +1604,46 @@ mod tests {
         keymap.extend_from_json(r#"[{ "keys": "primary+shift+?", "command": "toggle_fullscreen" }]"#, "test");
         let (fired, _) = fire(&keymap, &AppState::default(), press, &command::Target::None, false);
         assert!(matches!(fired.as_slice(), [Action::ToggleFullscreen(_)]), "{}", fired.len());
+    }
+
+    /// Where a character takes Shift, the chord is the character's, and one
+    /// written with Shift as well is left for a map without the plain one.
+    #[test]
+    fn a_chord_is_its_character_on_any_layout() {
+        let ctrl_shift = PRIMARY.plus(Modifiers::SHIFT);
+        let state = AppState::default();
+        let map = |json: &str| {
+            let mut keymap = Keymap::default();
+            keymap.extend_from_json(json, "test");
+            assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
+            keymap
+        };
+        let runs = |keymap: &Keymap, event| fire(keymap, &state, vec![event], &command::Target::None, false).0;
+        let both = map(
+            r#"[{ "keys": "primary+/", "command": "toggle_sidebar" },
+                { "keys": "primary+shift+/", "command": "toggle_fullscreen" }]"#,
+        );
+        // German: / is Shift+7, and the key where a US keyboard has it is -.
+        let german = key(Key::Slash, Key::Num7, ctrl_shift);
+        assert!(matches!(runs(&both, german.clone()).as_slice(), [Action::ToggleSidebar]));
+        assert!(matches!(runs(&both, key(Key::Slash, Key::Slash, ctrl_shift)).as_slice(), [Action::ToggleFullscreen(_)]));
+        let shifted = map(
+            r#"[{ "keys": "primary+/", "command": "none" },
+                { "keys": "primary+shift+/", "command": "toggle_fullscreen" }]"#,
+        );
+        assert!(matches!(runs(&shifted, german).as_slice(), [Action::ToggleFullscreen(_)]));
+
+        // French: the digits take Shift, on the keys that have them.
+        let digit = map(r#"[{ "keys": "primary+shift+1", "command": "toggle_sidebar" }]"#);
+        assert!(matches!(runs(&digit, key(Key::Num1, Key::Num1, ctrl_shift)).as_slice(), [Action::ToggleSidebar]));
+
+        // A letter is the one typed, never the one a US keyboard has there.
+        let letter = map(
+            r#"[{ "keys": "primary+shift+u", "command": "none" },
+                { "keys": "primary+shift+f", "command": "toggle_sidebar" }]"#,
+        );
+        assert!(runs(&letter, key(Key::U, Key::F, ctrl_shift)).is_empty());
+        assert_eq!(runs(&letter, key(Key::F, Key::Y, ctrl_shift)).len(), 1);
     }
 
     /// Every default chord with Shift and a key whose shifted character egui

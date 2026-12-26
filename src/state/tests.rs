@@ -4067,7 +4067,7 @@ delete::file(&a.join("one")).unwrap();
         // What the session restore does: the buffer is the text that was never
         // saved, and the disk is not read into it.
         state.restoring.insert(path.clone(), "mine, unsaved\n".into());
-        state.apply(Action::PathClaimed { path: path.clone(), elsewhere: false }, &w);
+        state.apply(Action::PathFound { asked: path.clone(), path: path.clone(), folder: false, elsewhere: false }, &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
                 state
@@ -16912,8 +16912,10 @@ fn main(el: DOMElement)
         // Claimed like any other open — and then answered from the session
         // rather than from the disk.
         back.apply(
-            Action::PathClaimed {
+            Action::PathFound {
+                asked: path.clone(),
                 path: path.clone(),
+                folder: false,
                 elsewhere: false,
             },
             &w,

@@ -3593,7 +3593,13 @@ impl AppState {
                     self.list_dir(path, w);
                 }
             }
-            Action::PathClaimed { path, elsewhere } => self.path_claimed(path, elsewhere, w),
+            Action::PathClaimed { path, elsewhere } => {
+                // Claimed for a buffer that has its text, which may be closed
+                // by now. Only the lines of a result are read on this answer.
+                if elsewhere || self.linking.contains(&path) {
+                    self.path_claimed(path, elsewhere, w);
+                }
+            }
             Action::PathFound { asked, path, folder, elsewhere } => {
                 self.path_found(asked, path, folder, elsewhere, w)
             }

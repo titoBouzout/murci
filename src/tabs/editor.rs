@@ -416,7 +416,7 @@ fn draw(
     // The editing area is the scheme's to colour; the window around it is the theme's.
     let scheme = state.scheme();
     let g = scheme.globals();
-    let mut actions: Vec<Action> = Vec::new();
+    let mut actions: Vec<Action> = settle(ui, tab).into_iter().collect();
     // How *this* view draws, which is what it has said for itself and the
     // settings everywhere it has not. Read once: it is asked for all over the
     // layout, and a view that never toggled anything must follow a default
@@ -6451,9 +6451,37 @@ fn copied_lines(view: &EditorView, doc: &Document) -> Copied {
     Copied { parts, lines: true }
 }
 
+/// What an input method is composing into a view.
+#[derive(Clone, Default)]
+struct Composing {
+    text: String,
+    /// The part being converted, in characters.
+    active: Option<std::ops::Range<usize>>,
+    /// Typed already, by a press: the input method may still hand it over.
+    settled: Option<String>,
+}
+
 /// Where a view keeps what an input method is composing into it.
 fn composition(tab: TabId) -> egui::Id {
     egui::Id::unique(("composition", tab))
+}
+
+/// A press anywhere ends what is being composed, which stays where it was
+/// being typed: asked before the press moves the carets.
+fn settle(ui: &egui::Ui, tab: TabId) -> Option<Action> {
+    if !ui.input(|i| i.pointer.any_pressed()) {
+        return None;
+    }
+    let composing: Composing = ui.data(|d| d.get_temp(composition(tab)))?;
+    if composing.text.is_empty() {
+        return None;
+    }
+    let text = composing.text;
+    ui.data_mut(|d| {
+        d.insert_temp(composition(tab), Composing { settled: Some(text.clone()), ..Composing::default() });
+    });
+    ui.memory_mut(|mem| mem.interrupt_ime());
+    Some(Action::Edit { tab, op: EditOp::Insert(text) })
 }
 
 /// The text an input method is putting together, drawn over the line it will
@@ -6469,15 +6497,21 @@ fn compose(
     font: &egui::FontId,
     g: &crate::user::color_scheme::Globals,
 ) {
-    let text = ui.data(|d| d.get_temp::<String>(composition(tab))).unwrap_or_default();
+    let Composing { text, active, .. } = ui.data(|d| d.get_temp(composition(tab))).unwrap_or_default();
     let mut end = at;
     if !text.is_empty() {
         let galley = painter.layout_no_wrap(text, font.clone(), g.foreground);
         let over = Rect::from_min_size(at.min, Vec2::new(galley.size().x, at.height()));
+        let x_of = |index| over.left() + galley.pos_from_cursor(egui::text::CCursor::new(index)).left();
+        let part = active.map(|part| (x_of(part.start), x_of(part.end)));
         painter.rect_filled(over, 0.0, g.background);
         painter.galley(over.min, galley, g.foreground);
         painter.line_segment([over.left_bottom(), over.right_bottom()], Stroke::new(1.0, g.caret));
-        end = at.translate(Vec2::new(over.width(), 0.0));
+        // The part being converted is what the candidates are for.
+        if let Some((from, to)) = part.filter(|(from, to)| to > from) {
+            painter.line_segment([Pos2::new(from, over.bottom()), Pos2::new(to, over.bottom())], Stroke::new(3.0, g.caret));
+        }
+        end = at.translate(Vec2::new(part.map_or(over.width(), |(from, _)| from - over.left()), 0.0));
     }
     ui.output_mut(|out| {
         out.ime = Some(egui::output::IMEOutput {
@@ -6502,7 +6536,7 @@ fn typed(
     // Let real egui widgets (the search box, a menu) keep the keyboard: the
     // keys are ours only while the text area is what holds the focus.
     if ui.memory(|mem| mem.focused()) != Some(id) {
-        ui.data_mut(|d| d.remove_temp::<String>(composition(tab)));
+        ui.data_mut(|d| d.remove_temp::<Composing>(composition(tab)));
         return Vec::new();
     }
 
@@ -6515,6 +6549,10 @@ fn typed(
     };
 
     for event in events {
+        // The next key is past whatever the input method still had to say.
+        if matches!(event, egui::Event::Key { pressed: true, .. }) {
+            ui.data_mut(|d| d.get_temp_mut_or_default::<Composing>(composition(tab)).settled = None);
+        }
         match event {
             egui::Event::Text(text) if !text.is_empty() => {
                 actions.push(Action::Edit {
@@ -6522,12 +6560,17 @@ fn typed(
                     op: EditOp::Insert(text),
                 });
             }
-            egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                ui.data_mut(|d| d.insert_temp(composition(tab), text));
+            egui::Event::Ime(egui::ImeEvent::Preedit { text, active_range_chars: active }) => {
+                ui.data_mut(|d| {
+                    let kept: &mut Composing = d.get_temp_mut_or_default(composition(tab));
+                    // An empty one is also how it says it was interrupted.
+                    let settled = kept.settled.take().filter(|_| text.is_empty());
+                    *kept = Composing { text, active, settled };
+                });
             }
             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
-                ui.data_mut(|d| d.remove_temp::<String>(composition(tab)));
-                if !text.is_empty() {
+                let was: Option<Composing> = ui.data_mut(|d| d.remove_temp(composition(tab)));
+                if !text.is_empty() && was.and_then(|was| was.settled).as_ref() != Some(&text) {
                     actions.push(Action::Edit { tab, op: EditOp::Insert(text) });
                 }
             }

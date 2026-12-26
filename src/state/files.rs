@@ -1093,12 +1093,6 @@ impl AppState {
 
     pub(super) fn path_claimed(&mut self, path: PathBuf, elsewhere: bool, w: &Workers) {
                 if !elsewhere {
-                    // Claimed for a buffer that moved here, not to be opened:
-                    // it has its text, and follows the file as it did.
-                    let is_asked = self.opening.contains_key(&path) || self.linking.contains(&path);
-                    if !is_asked && self.doc_by_path(&path).is_some() {
-                        return;
-                    }
                     // A session's unsaved buffer is newer than its file, so
                     // the text it came back with is what the document says —
                     // the disk is not read at all, and it opens unsaved.

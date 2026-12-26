@@ -472,6 +472,34 @@ fn an_input_method_types_into_the_view() {
     assert_eq!(state.doc_of(tab).unwrap().text, "日本");
     let after = frame(&mut state, Vec::new()).unwrap();
     assert!(after.cursor_rect.width() <= 1.0);
+
+    // The candidates stand at the part being converted.
+    let part = |active| egui::Event::Ime(egui::ImeEvent::Preedit { text: "かんじ".into(), active_range_chars: active });
+    frame(&mut state, vec![part(Some(1..3))]);
+    let converting = frame(&mut state, Vec::new()).unwrap().cursor_rect.left();
+    frame(&mut state, vec![part(None)]);
+    let whole = frame(&mut state, Vec::new()).unwrap().cursor_rect.left();
+    assert!(after.cursor_rect.left() < converting && converting < whole);
+
+    // A press ends it where it was typed, whether or not the input method
+    // hands it over too.
+    let pos = after.cursor_rect.left_center() - egui::vec2(200.0, 0.0);
+    let pos = egui::pos2(pos.x.max(after.cursor_rect.left() - 20.0), pos.y);
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let pressed = frame(&mut state, vec![egui::Event::PointerMoved(pos), press(true)]).unwrap();
+    assert!(pressed.should_interrupt_composition);
+    assert_eq!(state.doc_of(tab).unwrap().text, "日本かんじ");
+    frame(&mut state, vec![egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None })]);
+    frame(&mut state, vec![egui::Event::Ime(egui::ImeEvent::Commit("かんじ".into())), press(false)]);
+    assert_eq!(state.doc_of(tab).unwrap().text, "日本かんじ");
+    assert!(state.views[&tab].cursor() < 5, "the press moved the caret");
+    frame(&mut state, vec![egui::Event::Ime(egui::ImeEvent::Commit("字".into()))]);
+    assert_eq!(state.doc_of(tab).unwrap().len_chars(), 6);
 }
 
 /// A run of typing, of Backspace or of Delete is kept as one edit, and undoing
@@ -738,6 +766,24 @@ fn text_kept_for_a_file_outlives_a_folder_taking_its_name() {
 }
 
 /// Something that is let go of when the files it waits for are closed.
+/// A file closed right after it moved or was made stays closed, whatever is
+/// still to be said about its new name.
+#[test]
+fn a_file_closed_as_it_moves_stays_closed() {
+    let (mut state, w, rx, paths) = opened(&[("stays.txt", b"fig\n"), ("moves.txt", b"plum\n")]);
+    let moved = paths[1].with_file_name("moved.txt");
+    crate::testing::rename(&paths[1], &moved).unwrap();
+    state.apply(Action::PathMoved { from: paths[1].clone(), to: moved.clone() }, &w);
+    state.apply(Action::CloseTab(1), &w);
+    let made = moved.with_file_name("made.txt");
+    state.apply(Action::Launched { launch: Box::new(crate::launch::Launch { named: vec![crate::launch::Named::of(made.clone())], ..Default::default() }), held: None }, &w);
+    std::fs::write(&made, "pear\n").unwrap();
+    state.apply(Action::CloseTab(1), &w);
+    settle(&mut state, &w, &rx);
+    assert_eq!(state.win().tabs.len(), 1);
+    assert!(state.doc_by_path(&moved).is_none() && state.doc_by_path(&made).is_none());
+}
+
 fn waiter() -> (action::Waiter, std::sync::Weak<()>) {
     let stream = std::sync::Arc::new(());
     let is_held = std::sync::Arc::downgrade(&stream);

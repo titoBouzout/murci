@@ -308,8 +308,8 @@ before.
 
 # vendor/egui-winit
 
-A copy of the `egui-winit` crate with **two changes, a few lines each**: the
-paste chord below, and the Super key (further down). Everything else is
+A copy of the `egui-winit` crate with **a few small changes**: the
+paste chord below, the Super key and a Mac's Control-click (further down). Everything else is
 upstream byte for byte.
 
 `Cargo.toml` points at it with
@@ -411,6 +411,14 @@ Windows could not bind Super at all. In `State::on_event`, at
 `command` is left alone, so Ctrl is still the shortcut key off a Mac. Super
 held now also keeps a key from typing, as Ctrl does (`is_cmd` in
 `on_keyboard_input` reads `mac_cmd`).
+
+## Control-click on a Mac
+
+On a Mac a click with Control held is the right button, and AppKit leaves it to
+the program to say so: upstream passes it on as a left click. In
+`State::on_mouse_button_input`, marked `MURCI PATCH:`, the left button pressed
+with Control is `Secondary`, and so is its release, which `control_click`
+remembers.
 
 ## Updating to a new egui version
 

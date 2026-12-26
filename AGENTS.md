@@ -35,7 +35,8 @@ cite them, so they stay, and nothing new gets one.
 - **On Windows nothing is watched**: a watch there keeps its folder open, and
   nobody could rename what is above it. The same folders and the open files are
   looked at every so often instead (`src/workers/check.rs`), with nothing left
-  open in between. What is new in one way of following is tested in both
+  open in between. So is, on any system, a disk other machines write on
+  (`disks::is_remote`), and everything once the system has no more watches. What is new in one way of following is tested in both
   (`Follow` in `src/state/tests.rs`).
 
 What enforces it:
@@ -304,8 +305,8 @@ holder.
    `make test`, and the syntax tests when relevant. **No test may touch the
    clipboard** outside `make clipboard`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
-   files on the clipboard), `vendor/winit` (Wayland `wl_data_device` both
-   ways, `xdg-session-management-v1`) and
+   files on the clipboard, Super, a Mac's Control-click), `vendor/winit` (Wayland `wl_data_device` both
+   ways, `xdg-session-management-v1`, the activation token) and
    `vendor/ferroni` (our open PR to it, byte for byte)
    are upstream plus changes marked
    `MURCI PATCH`; `vendor/syntect` is upstream master plus merged PRs plus ours
@@ -336,7 +337,8 @@ build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites pattern
                 compiles the set in
 src/
   disk.rs       the one name a file has (`real`), and replacing its contents
-  main.rs       bootstrap, CLI args
+  main.rs       bootstrap
+  launch.rs     what a launch asks for: the command line, a pipe, the folder it was made in
   hygiene.rs    repository self-checks: no machine-specific paths, every make
                 target on `make help`, every MURCI_* in the README
   testing.rs    the one folder the tests may write in
