@@ -604,7 +604,7 @@ impl Default for Settings {
             font: String::new(),
             font_weight: 400,
             font_fallback: String::new(),
-            appearance: Appearance::Dark,
+            appearance: Appearance::default(),
             color_scheme_light: "OneHalfLight".to_string(),
             rulers: Vec::new(),
             background_tasks: Background::Slow,
@@ -844,10 +844,10 @@ pub enum Background {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
-    #[default]
     Dark,
     Light,
     /// The desktop's own, as it changes.
+    #[default]
     System,
 }
 

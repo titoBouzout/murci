@@ -6,7 +6,7 @@
   "background_tasks": "slow",
 
   // Look of the window and the code: "dark", "light", or "system" to follow the desktop. The dark one uses colors.json and color_scheme, the light one colors-light.json and color_scheme_light.
-  "appearance": "dark",
+  "appearance": "system",
 
   // Side of the window the sidebar is on: "left" or "right".
   "sidebar_side": "right",
