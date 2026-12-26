@@ -1587,7 +1587,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
                             let made = new.then(|| Action::PathsCreated(vec![path.clone()]));
-                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk) });
+                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk), made: new });
                             if let Some(made) = made {
                                 let _ = actions.send(made);
                             }

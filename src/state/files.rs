@@ -1732,8 +1732,17 @@ impl AppState {
         true
     }
 
-    pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, w: &Workers) {
+    pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, made: bool, w: &Workers) {
                 let saved = self.saving.remove(&save);
+                // Another program renamed it as it was being written: what was
+                // made is a file of the old name, and its own has the old text.
+                if made
+                    && let Some(now) = saved.as_ref().map(|saved| &saved.path).filter(|now| **now != path)
+                    && let Some(doc) = self.doc_by_path(now)
+                {
+                    self.write_doc(doc, None, w);
+                    return;
+                }
                 // Under the name it has now, which a rename may have changed
                 // while the write was out.
                 let path = saved.as_ref().map_or(path, |saved| saved.path.clone());

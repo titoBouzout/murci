@@ -1582,7 +1582,7 @@ impl AppState {
     }
 
     /// The same for a document, whose asking view may have closed since.
-    fn write_doc(&mut self, doc_id: DocId, tab: Option<TabId>, w: &Workers) {
+    pub(super) fn write_doc(&mut self, doc_id: DocId, tab: Option<TabId>, w: &Workers) {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
             return;
         };

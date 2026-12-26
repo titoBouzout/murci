@@ -3664,7 +3664,7 @@ impl AppState {
                 self.user_marks.insert(path, mark);
             }
             Action::FileDiffers { path, disk } => self.file_differs(path, disk, w),
-            Action::FileSaved { save, path, disk } => self.file_saved(save, path, disk, w),
+            Action::FileSaved { save, path, disk, made } => self.file_saved(save, path, disk, made, w),
             Action::SaveFailed { save, path, error } => {
                 let path = self.saving.remove(&save).map_or(path, |saved| saved.path);
                 // Nothing was written, so nothing that was waiting for it may

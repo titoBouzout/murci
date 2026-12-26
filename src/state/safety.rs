@@ -1306,3 +1306,116 @@ fn carets_delete_what_each_of_them_would_alone() {
         assert_eq!(after(&at).0.into_iter().collect::<String>(), expected, "{op:?} at {at:?} of {text:?}");
     }
 }
+
+/// Another program renames a file as it is saved: the text is in the file, by
+/// whatever name, and not only in a new one of the old name.
+#[test]
+fn a_save_that_a_rename_overtakes_is_in_the_file_that_was_renamed() {
+    let (mut state, w, rx, paths) = opened(&[("overtaken.txt", b"was here\n"), ("beside.txt", b"")]);
+    let to = temp_path("overtaken-moved.txt");
+    let tab = view_of(&state, &paths[0]);
+    type_in(&mut state, &w, tab, "typed ");
+    crate::testing::rename(&paths[0], &to).unwrap();
+    state.apply(Action::CloseTab(0), &w);
+    let save = state.win().dialog.as_ref().unwrap().buttons.iter().position(|button| button.caption.starts_with("Save")).unwrap();
+    state.apply(Action::AnswerDialog(save), &w);
+    state.apply(Action::PathMoved { from: paths[0].clone(), to: to.clone() }, &w);
+    settle(&mut state, &w, &rx);
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "typed was here\n");
+    assert!(state.doc_by_path(&to).is_none(), "and its tab went once it was written");
+}
+
+/// Tabs, windows and files opened, cloned, moved, renamed, saved and closed in
+/// any order, with the safe answer to whatever is asked: each file is one
+/// buffer, each tab has its view, and nothing typed is anywhere lost.
+#[test]
+fn no_order_of_windows_tabs_and_files_loses_what_was_typed() {
+    let mut roll = crate::testing::dice(47);
+    let mut fresh = 0;
+    for round in 0..8 {
+        let names: Vec<String> = (0..4).map(|n| format!("order-{round}-{n}.txt")).collect();
+        let texts: Vec<(&str, &[u8])> = names[..2].iter().map(|name| (name.as_str(), b"was here\n".as_slice())).collect();
+        let (mut state, w, rx, mut paths) = opened(&texts);
+        let folder = paths[0].parent().unwrap().to_path_buf();
+        for name in &names[2..] {
+            std::fs::write(folder.join(name), "was here\n").unwrap();
+            paths.push(folder.join(name));
+        }
+        let mut typed: Vec<String> = Vec::new();
+        let mut did: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            let window = state.windows()[roll(state.windows().len())].id;
+            let tabs = state.win().tabs.len();
+            let action = match roll(16) {
+                0 | 1 => Action::OpenPath(paths[roll(paths.len())].clone()),
+                2 => Action::NewFile,
+                3 => Action::NewWindow,
+                4 => Action::FocusWindow(window),
+                5 if state.windows().len() > 1 => Action::CloseWindow(window),
+                6 if tabs > 0 => Action::CloneTab(roll(tabs)),
+                7 if tabs > 0 => Action::TabToNewWindow(roll(tabs)),
+                8 if tabs > 0 => Action::CloseTab(roll(tabs)),
+                9 if tabs > 0 => Action::SelectTab(roll(tabs)),
+                10 if tabs > 1 => Action::MoveTab { from: roll(tabs), to: roll(tabs) },
+                11 => {
+                    // Another program, to a name nothing has had.
+                    let at = roll(paths.len());
+                    fresh += 1;
+                    let to = folder.join(format!("order-moved-{fresh}.txt"));
+                    crate::testing::rename(&paths[at], &to).unwrap();
+                    Action::PathMoved { from: std::mem::replace(&mut paths[at], to.clone()), to }
+                }
+                12 => match state.active_doc().is_some_and(|doc| doc.path.is_some()) {
+                    true => Action::SaveTab { index: state.win().active_tab.unwrap(), format: false },
+                    false => Action::ReopenClosedTab,
+                },
+                13 => Action::CloseAllTabs,
+                _ => match state.active_tab_id().filter(|tab| state.doc_of(*tab).is_some()) {
+                    Some(tab) => {
+                        let text = format!("<{round}.{}>", typed.len());
+                        typed.push(text.clone());
+                        Action::Edit { tab, op: EditOp::Insert(text) }
+                    }
+                    None => Action::NewFile,
+                },
+            };
+            state.apply(action, &w);
+            did.push(format!("{} windows, {} tabs, {} docs", state.windows().len(), state.win().tabs.len(), state.docs.len()));
+            for n in 0..state.windows().len() {
+                state.window = state.windows()[n].id;
+                if let Some(dialog) = &state.win().dialog {
+                    let safe = dialog.default;
+                    state.apply(Action::AnswerDialog(safe), &w);
+                }
+            }
+            if roll(3) > 0 {
+                while let Ok(action) = rx.recv_timeout(Duration::from_millis(3)) {
+                    state.apply(action, &w);
+                }
+            }
+            if state.should_quit {
+                break;
+            }
+            let mut seen = HashSet::new();
+            for win in state.windows() {
+                assert!(win.active_tab.map_or(win.tabs.is_empty(), |at| at < win.tabs.len()), "{did:#?}");
+                for tab in &win.tabs {
+                    assert!(seen.insert(tab.id), "a tab in two places: {did:#?}");
+                    let view = state.views.get(&tab.id).unwrap_or_else(|| panic!("a tab without a view: {did:#?}"));
+                    assert!(state.docs.contains_key(view.doc), "a view without a document: {did:#?}");
+                }
+            }
+            let mut open = HashSet::new();
+            for (id, doc) in &state.docs {
+                assert!(doc.path.as_ref().is_none_or(|path| open.insert(path.clone())), "a file open twice: {did:#?}");
+                assert!(state.views.values().any(|view| view.doc == id), "a document nobody shows: {did:#?}");
+            }
+        }
+        settle(&mut state, &w, &rx);
+        let on_disk: String = paths.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect();
+        for text in &typed {
+            let is_open = state.docs.values().any(|doc| doc.text.to_string().contains(text.as_str()));
+            assert!(is_open || on_disk.contains(text.as_str()), "round {round}: {text} is lost: {did:#?}");
+        }
+    }
+}
