@@ -837,9 +837,8 @@ impl Palette {
     }
 
     /// The user's tools by name, each to run on `paths`.
-    pub fn tools(tools: &[crate::user::settings::Tool], paths: Vec<std::path::PathBuf>) -> Palette {
+    pub fn tools<'a>(tools: impl Iterator<Item = &'a crate::user::settings::Tool>, paths: Vec<std::path::PathBuf>) -> Palette {
         let rows = tools
-            .iter()
             .map(|tool| Row::plain(tool.name.clone(), Value::Tool { name: tool.name.clone(), paths: paths.clone() }))
             .collect();
         Palette::new(Kind::Tools { paths }, rows, String::new(), 0, None)

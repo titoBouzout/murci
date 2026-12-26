@@ -552,6 +552,7 @@ mod tests {
         ).expect("a whole menu");
         let file = std::path::PathBuf::from("/p/a.rs");
         let (row, text) = (Target::Paths(vec![file.clone()]), Target::Char { view, pos: 0 });
+        state.settings.tools.clear();
         assert!(resolve(&state, &entries[..1], &row).is_empty());
         assert!(resolve(&state, &entries[1..], &text).is_empty());
 

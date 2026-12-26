@@ -24,6 +24,8 @@ use syntect::parsing::ScopeStack;
 
 use rustc_hash::FxHashMap;
 
+use super::blocks::AllRules;
+
 use super::Language;
 
 /// The whole syntax set, compiled into the binary by `build.rs`: Sublime's own
@@ -204,9 +206,15 @@ pub struct Syntaxes {
     identity: Option<u64>,
     /// What is wrong with the user's own definitions.
     warnings: Vec<String>,
+    /// What folds in each language, by its scopes.
+    folds: std::sync::Arc<AllRules>,
 }
 
 impl Syntaxes {
+    pub fn folds(&self) -> std::sync::Arc<AllRules> {
+        self.folds.clone()
+    }
+
     /// Built once, on the worker.
     ///
     /// One dump, read rather than compiled — around ten milliseconds for the
@@ -247,7 +255,8 @@ impl Syntaxes {
             .map(|user| user.join("syntaxes"))
             .filter(|dir| has_definitions(dir))
         else {
-            return Syntaxes { set, user_from, identity: identity(None), warnings: Vec::new() };
+            let folds = AllRules::of(set.metadata()).into();
+            return Syntaxes { set, user_from, identity: identity(None), warnings: Vec::new(), folds };
         };
 
         let mut builder = set.into_builder();
@@ -267,7 +276,8 @@ impl Syntaxes {
             // layered on.
             Err(e) => (compiled(), vec![format!("syntaxes in {}: {e}", dir.display())]),
         };
-        Syntaxes { set, user_from, identity: identity(Some(dir.as_path())), warnings }
+        let folds = AllRules::of(set.metadata()).into();
+        Syntaxes { set, user_from, identity: identity(Some(dir.as_path())), warnings, folds }
     }
 
     /// Whether colours this set produced can stand for colours it would

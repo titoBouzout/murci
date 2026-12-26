@@ -30,6 +30,7 @@ use syntect::parsing::{LineOps, PackedLineOutput, ParseState, ScopeStack, ScopeS
 use crate::state::action::Action;
 use crate::state::progress::{Reporter, Work};
 use crate::state::document::{DocId, BYTE_ORDER_MARK};
+use crate::syntax::blocks::{self, Blocks, Marker, Marks, Open};
 use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
 use crate::syntax::{Colored, HighlightMap, Inline, Language, Prose, Segment, SyntaxRules, Span};
@@ -237,6 +238,7 @@ pub struct ScopeRequest {
 enum Message {
     Request(Box<HighlightRequest>),
     Scope(Box<ScopeRequest>),
+    Fold(Box<FoldRequest>),
     Drop(DocId),
     /// The definitions on disk changed. Rebuild the set and forget every
     /// checkpoint: they were produced by syntaxes that may no longer exist.
@@ -255,6 +257,9 @@ impl HighlightHandle {
     }
     pub fn scope(&self, req: ScopeRequest) {
         let _ = self.tx.send(Message::Scope(Box::new(req)));
+    }
+    pub fn fold(&self, req: FoldRequest) {
+        let _ = self.tx.send(Message::Fold(Box::new(req)));
     }
     pub fn drop_doc(&self, doc: DocId) {
         let _ = self.tx.send(Message::Drop(doc));
@@ -371,6 +376,8 @@ struct DocCache {
     /// when it was resolved. An `Arc` so that sending it with every window of
     /// colours is a refcount rather than six strings.
     rules: std::sync::Arc<crate::syntax::SyntaxRules>,
+    /// What opens and closes its blocks, whatever language they are in.
+    marker: Marker,
     /// Ascending by line, and the first is always line zero. Laid a
     /// [`STRIDE`] or more apart, at the first line past that where no branch
     /// is open, since a `fail` can re-read any line after an open one.
@@ -438,6 +445,7 @@ impl DocCache {
             syntax: syntax.name.clone(),
             embeds: embeds.clone(),
             rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
+            marker: Marker::new(syntaxes.folds()),
             checkpoints: vec![Checkpoint::top(syntax)],
             candidates: Vec::new(),
             uses: Vec::new(),
@@ -683,6 +691,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // whichever arrived first: ten files landing at once must not put the
     // window the user is looking at tenth.
     let mut jobs: Vec<Job> = Vec::new();
+    // Blocks being looked for, a slice between one slice of colours and the next.
+    let mut folding: Vec<FoldJob> = Vec::new();
     // Where each document on screen is. Empty until the state layer has said,
     // and then nothing runs: everything it asks for is on screen, and it says
     // so in the same frame.
@@ -692,7 +702,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         // Block only when there is nothing to do, and work only once the
         // channel has run dry, so no choice is ever made with a message still
         // unread.
-        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc)) || !kept.cold.is_empty();
+        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc)) || !folding.is_empty() || !kept.cold.is_empty();
         let msg = match runnable {
             false => match rx.recv() {
                 Ok(msg) => Some(msg),
@@ -705,9 +715,24 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             },
         };
         let Some(msg) = msg else {
+            if let Some(mut job) = folding.pop() {
+                let deadline = std::time::Instant::now() + SLICE;
+                let is_over = job.step(&syntaxes, &mut docs, &mut || std::time::Instant::now() >= deadline);
+                if job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    job.task.finish(crate::state::progress::Ended::Stopped);
+                } else if is_over {
+                    let text = &job.req.text;
+                    let found = Action::BlocksFound { doc: text.doc, version: text.version, view: job.req.view, blocks: job.found };
+                    if actions.send(found).is_err() {
+                        return;
+                    }
+                } else {
+                    folding.push(job);
+                }
+            }
             let Some(Job { req, walk, task }) = next_job(&mut jobs, &shown) else {
                 // Nothing on screen waiting: the time to warm what is kept.
-                if let Some(index) = kept.cold.pop() {
+                if folding.is_empty() && let Some(index) = kept.cold.pop() {
                     syntaxes.warm(&[index]);
                 }
                 continue;
@@ -748,6 +773,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // Its checkpoints are gone, so a walk into it would start from
                 // the top of a document nobody is showing.
                 jobs.retain(|job| job.req.doc != doc);
+                folding.retain(|job| job.req.text.doc != doc);
                 // And its languages go with it, unless another document is
                 // read through them or they are among the `KEPT_CLOSED` most
                 // recently closed: a definition unpacked is a megabyte or
@@ -765,6 +791,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 let _task = Work::new("Loading syntax definitions").passing().start(&actions);
                 syntaxes = Syntaxes::load();
                 docs.clear();
+                folding.clear();
                 recently_closed.clear();
                 // A rebuilt set has its own indices, and nothing warm in it.
                 kept.resolve(&syntaxes);
@@ -803,8 +830,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // One no longer named is a language like any other again.
                 forget_unused(&mut syntaxes, &docs, &[], &mut recently_closed, KEPT_CLOSED, &kept.indices);
             }
+            Message::Fold(req) => {
+                let text = &req.text;
+                arrived(&mut docs, &mut jobs, text.doc, text.version, &text.text, &text.dirty);
+                // One at a time in a document, and none for text that is gone.
+                folding.retain(|job| job.req.text.doc != text.doc);
+                folding.push(FoldJob::new(*req, &actions));
+            }
             Message::Scope(req) => {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
+                folding.retain(|job| job.req.text.doc != req.doc || job.req.text.version == req.version);
                 let (doc, version, view, at, ask) =
                     (req.doc, req.version, req.view, req.at, req.ask);
                 let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req);
@@ -825,6 +860,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             Message::Request(req) => {
                 arrived(&mut docs, &mut jobs, req.doc, req.version, &req.text, &req.dirty);
+                folding.retain(|job| job.req.text.doc != req.doc || job.req.text.version == req.version);
                 if req.drawn && req.segments.is_empty() {
                     let resolved = resolve(&syntaxes, &req);
                     let rules = DocCache::of(&mut docs, req.doc, &syntaxes, resolved.syntax, &req.embeds).rules.clone();
@@ -1077,7 +1113,12 @@ fn highlight(
     );
     let again = req.clone();
     match window(syntaxes, docs, req, walk, lines, out_of_time) {
+        Pass::Preview { mut map, syntax, rules, req, walk } => {
+            mark_heads(docs, &again, &mut map);
+            Pass::Preview { map, syntax, rules, req, walk }
+        }
         Pass::Done(mut map, Some(syntax), Some(rules)) => {
+            mark_heads(docs, &again, &mut map);
             match pin(syntaxes, docs, &again, &mut map, out_of_time) {
                 true => Pass::Done(map, Some(syntax), Some(rules)),
                 // The window is kept line by line: the next pass takes it as it is.
@@ -1085,6 +1126,18 @@ fn highlight(
             }
         }
         pass => pass,
+    }
+}
+
+/// Say which lines of the window open a block, and take the line breaks that
+/// were kept for it (`runs_of`) out of what is drawn.
+fn mark_heads(docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: &mut HighlightMap) {
+    let Some(cache) = docs.get_mut(&req.doc) else { return };
+    map.heads = blocks::heads(&mut cache.marker, map.first, &map.lines, &map.stacks, &req.text);
+    for line in &mut map.lines {
+        if let [visible @ .., last] = &line[..] && last.start == last.end {
+            *line = visible.into();
+        }
     }
 }
 
@@ -1134,6 +1187,156 @@ fn pin(
     whole
 }
 
+/// `req` for other lines of its text, and for their scopes alone.
+fn bare(req: &HighlightRequest, window: (usize, usize)) -> Box<HighlightRequest> {
+    Box::new(HighlightRequest {
+        dirty: Dirty::CLEAN,
+        window,
+        prose_scopes: String::new(),
+        skip_scopes: String::new(),
+        color_scopes: String::new(),
+        ..req.clone()
+    })
+}
+
+/// [`window`], leaving what the document's own window left for its next pass.
+fn aside(
+    syntaxes: &Syntaxes,
+    docs: &mut HashMap<DocId, DocCache>,
+    req: Box<HighlightRequest>,
+    walk: Option<Box<Walk>>,
+    lines: (usize, usize),
+    out_of_time: &mut dyn FnMut() -> bool,
+) -> Pass {
+    let doc = req.doc;
+    let shown = docs.get_mut(&doc).map(|cache| {
+        (
+            std::mem::take(&mut cache.shown),
+            std::mem::take(&mut cache.shown_table),
+            std::mem::take(&mut cache.shown_with),
+            cache.mid.take(),
+        )
+    });
+    let pass = window(syntaxes, docs, req, walk, lines, out_of_time);
+    if let Some(cache) = docs.get_mut(&doc) {
+        (cache.shown, cache.shown_table, cache.shown_with, cache.mid) = shown.unwrap_or_default();
+    }
+    pass
+}
+
+/// Which block each of these lines is in, by the scopes around it: a colour
+/// request for the text and how it is read, whose window is not looked at.
+pub struct FoldRequest {
+    pub view: crate::state::tab::TabId,
+    pub lines: Vec<usize>,
+    pub text: Box<HighlightRequest>,
+}
+
+/// How far above a line its block is looked for.
+const ABOVE: usize = 4096;
+
+/// A [`FoldRequest`] on its way, a run of lines at a time.
+struct FoldJob {
+    req: FoldRequest,
+    found: Vec<(usize, usize)>,
+    seek: Option<Seek>,
+    /// The run being read, when time ran out inside it.
+    run: Option<(Box<HighlightRequest>, Option<Box<Walk>>)>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    task: Reporter,
+}
+
+/// Where the search for one line's block has got to.
+enum Seek {
+    /// Up from the line, for what opens the block; with what was read since `top`.
+    Up { line: usize, top: usize, read: Vec<(usize, Marks)> },
+    /// Down from what opens it, for what closes it; read to `next`.
+    Down { head: Open, next: usize, blocks: Blocks },
+}
+
+impl FoldJob {
+    fn new(req: FoldRequest, actions: &Sender<Action>) -> FoldJob {
+        let cancel = std::sync::Arc::default();
+        let task = Work::new("Finding the block to fold").stopped_at(&cancel).start(actions);
+        FoldJob { req, found: Vec::new(), seek: None, run: None, cancel, task }
+    }
+
+    /// Read on until `out_of_time` says so. `true` once every line has its answer.
+    fn step(&mut self, syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, out_of_time: &mut dyn FnMut() -> bool) -> bool {
+        let text = self.req.text.text.clone();
+        loop {
+            let seek = match self.seek.take() {
+                Some(seek) => seek,
+                None => match self.req.lines.pop() {
+                    Some(line) => {
+                        let line = line.min(text.len_lines() - 1);
+                        Seek::Up { line, top: line + 1, read: Vec::new() }
+                    }
+                    None => return true,
+                },
+            };
+            let lines = match &seek {
+                Seek::Up { top, .. } => (top.saturating_sub(STRIDE), *top),
+                Seek::Down { next, .. } => (*next, (next + STRIDE).min(text.len_lines())),
+            };
+            let (req, walk) = self.run.take().unwrap_or_else(|| (bare(&self.req.text, lines), None));
+            match aside(syntaxes, docs, req, walk, lines, out_of_time) {
+                Pass::More(req, walk) => self.run = Some((req, Some(walk))),
+                Pass::Preview { req, walk, .. } => self.run = Some((req, walk)),
+                Pass::Done(map, ..) => {
+                    let Some(cache) = docs.get_mut(&self.req.text.doc) else { return true };
+                    let read = cache.marker.read(map.first, &map.lines, &map.stacks);
+                    self.seek = self.went(seek, lines, read, &text);
+                    if out_of_time() {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            self.seek = Some(seek);
+            if out_of_time() {
+                return false;
+            }
+        }
+    }
+
+    /// Go on with what a run of lines came to, or be done with this block.
+    fn went(&mut self, seek: Seek, (first, last): (usize, usize), mut tokens: Vec<(usize, Marks)>, text: &Rope) -> Option<Seek> {
+        match seek {
+            Seek::Up { line, read, .. } => {
+                tokens.extend(read);
+                let mut blocks = Blocks::default();
+                tokens.iter().for_each(|(line, marks)| blocks.read(*line, *marks, |_| {}));
+                match blocks.innermost() {
+                    Some(head) => Some(Seek::Down { head, next: head.line, blocks: Blocks::default() }),
+                    None if first == 0 || line - first > ABOVE => None,
+                    None => Some(Seek::Up { line, top: first, read: tokens }),
+                }
+            }
+            Seek::Down { head, mut blocks, .. } => {
+                let mut end = None;
+                for (line, marks) in tokens {
+                    blocks.read(line, marks, |open| {
+                        if open == head {
+                            end = Some(line);
+                        }
+                    });
+                    if end.is_some() {
+                        break;
+                    }
+                }
+                if end.is_none() && last < text.len_lines() {
+                    return Some(Seek::Down { head, next: last, blocks });
+                }
+                // One nothing closes goes to the end, as in Sublime Text.
+                let last = blocks::last_line(text, head.line, end.unwrap_or(last));
+                self.found.extend(last.map(|last| (head.line, last)));
+                None
+            }
+        }
+    }
+}
+
 /// Colour one line above the window as a window of its own, with the lines
 /// under it that may still settle how it reads.
 fn head(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, line: usize) -> Head {
@@ -1144,34 +1347,16 @@ fn head(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &Highligh
     if text.line_to_byte(line) - text.line_to_byte(cache.resume(line).line) > HEAD_BYTES {
         return plain;
     }
-    // What the document's own window left, which this one is not to replace.
-    let shown = (
-        std::mem::take(&mut cache.shown),
-        std::mem::take(&mut cache.shown_table),
-        std::mem::take(&mut cache.shown_with),
-        cache.mid.take(),
-    );
-    let mut asked = Box::new(HighlightRequest {
-        dirty: Dirty::CLEAN,
-        window: (line, line + 1),
-        prose_scopes: String::new(),
-        skip_scopes: String::new(),
-        color_scopes: String::new(),
-        ..req.clone()
-    });
-    let mut walk = None;
+    let (mut asked, mut walk) = (bare(req, (line, line + 1)), None);
     let map = loop {
-        match window(syntaxes, docs, asked, walk, (line, until), &mut || false) {
+        match aside(syntaxes, docs, asked, walk, (line, until), &mut || false) {
             Pass::Done(map, ..) => break map,
             Pass::More(req, more) => (asked, walk) = (req, Some(more)),
             Pass::Preview { req, walk: more, .. } => (asked, walk) = (req, more),
         }
     };
-    if let Some(cache) = docs.get_mut(&req.doc) {
-        (cache.shown, cache.shown_table, cache.shown_with, cache.mid) = shown;
-    }
     let mut stacks: Vec<Box<[Scope]>> = Vec::new();
-    let mut spans: Box<[Span]> = map.line(line).into();
+    let mut spans: Box<[Span]> = map.line(line).iter().filter(|span| span.start < span.end).copied().collect();
     for span in spans.iter_mut() {
         let stack = &map.stacks[span.scope as usize];
         let at = stacks.iter().position(|known| known == stack).unwrap_or_else(|| {
@@ -1421,6 +1606,7 @@ fn window(
                         let mut extras = Extras {
                             prose: (!proser.is_empty()).then_some(ProseSink { proser: &mut *proser, line, out: &mut *prose }),
                             color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut *colors }),
+                            marker: None,
                         };
                         lines.push(runs_of(Some(&mut *scopes), &mut under, text, ops.into_iter(), &mut extras));
                         *cut = Some(text.chars().count());
@@ -1437,6 +1623,7 @@ fn window(
                     let mut extras = Extras {
                         prose: (!proser.is_empty()).then_some(ProseSink { proser: &mut *proser, line, out: &mut prose }),
                         color: (!colorer.is_empty()).then_some(ColorSink { colorer: &mut *colorer, line, out: &mut colors }),
+                        marker: None,
                     };
                     let mut lines = lines.clone();
                     lines.push(runs_of(Some(&mut scopes), &mut under, text, ops.into_iter(), &mut extras));
@@ -1491,6 +1678,7 @@ fn window(
                 stack,
                 proser,
                 colorer,
+                Some(&mut cache.marker),
                 first,
                 *shift,
             );
@@ -1519,6 +1707,7 @@ fn window(
                 line,
                 out: &mut *colors,
             }),
+            marker: keep.then_some(&mut cache.marker),
         };
         // What this line starts under, kept only while it can still be revised;
         // asked after the parse, since the line a branch opens on is the first
@@ -1807,6 +1996,8 @@ struct ColorSink<'a> {
 struct Extras<'a> {
     prose: Option<ProseSink<'a>>,
     color: Option<ColorSink<'a>>,
+    /// Asked about the line break, which no span shows.
+    marker: Option<&'a mut Marker>,
 }
 
 /// A colour run being built up: the columns it covers, and the bytes of the
@@ -1867,6 +2058,7 @@ fn correct(
     stack: &mut ScopeStack,
     proser: &mut Proser,
     colorer: &mut Colorer,
+    mut marker: Option<&mut Marker>,
     first: usize,
     shift: isize,
 ) -> Option<usize> {
@@ -1903,6 +2095,7 @@ fn correct(
                 line: held.line,
                 out: colors,
             }),
+            marker: marker.as_deref_mut().filter(|_| keep),
         };
         held.stack = stack.clone();
         let spans = runs_of(
@@ -1939,6 +2132,7 @@ fn correct_stack(
         stack,
         &mut Proser::new("", ""),
         &mut Colorer::new(""),
+        None,
         usize::MAX,
         shift,
     )
@@ -2164,7 +2358,7 @@ fn runs_of(
     ops: impl Iterator<Item = (usize, ScopeStackOp)> + Clone,
     extras: &mut Extras<'_>,
 ) -> Box<[Span]> {
-    let Extras { prose, color } = extras;
+    let Extras { prose, color, marker } = extras;
 
     // Byte offsets come back ascending, so one walk of the line converts all
     // of them: a line costs its own length, not its length times its tokens.
@@ -2249,7 +2443,12 @@ fn runs_of(
         }
     };
 
+    let mut line_break: Option<Vec<Scope>> = None;
+    let has_break = visible < line.len();
     for (offset, op) in ops {
+        if offset > visible && has_break && line_break.is_none() && marker.is_some() {
+            line_break = Some(stack.as_slice().to_vec());
+        }
         let offset = offset.min(visible);
         if offset > run_start {
             let from = column_at(run_start);
@@ -2292,7 +2491,7 @@ fn runs_of(
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
-        if let Some(scopes) = scopes {
+        if let Some(scopes) = scopes.as_deref_mut() {
             push(from, to, scopes.intern(stack.as_slice()), &mut spans);
         }
         if let Some(sink) = prose.as_mut() {
@@ -2308,6 +2507,14 @@ fn runs_of(
             if !push_color(run, is_color, &mut pending) {
                 flush_color(&mut pending, line, sink);
             }
+        }
+    }
+    // Only one that opens or closes a block, as a run of nothing at the end.
+    if let (true, Some(marker), Some(scopes)) = (has_break, marker.as_deref_mut(), scopes) {
+        let stack = line_break.as_deref().unwrap_or(stack.as_slice());
+        if marker.marks(stack) {
+            let end = line[..visible].chars().count() as u32;
+            spans.push(Span { start: end, end, scope: scopes.intern(stack) });
         }
     }
     // The line ends the last run, whatever it was inside of.
@@ -3730,6 +3937,76 @@ mod tests {
         let source = "a { color: #f80; }\n";
         let map = Worker::new().ask(source, Language::Css, (0, 1), 0);
         assert!(map.colors.is_empty());
+    }
+
+    /// The lines of `source` that open a block by their scopes, and the block
+    /// each line is found to be in.
+    fn folding(source: &str, language: Language, at: &[usize]) -> (Vec<usize>, Vec<Option<(usize, usize)>>) {
+        let mut worker = Worker::new();
+        let heads = worker.ask(source, language, (0, 40), 0).heads;
+        let (actions, _kept) = crossbeam_channel::unbounded();
+        let found = at.iter().map(|&line| {
+            let req = FoldRequest { view: crate::state::tab::TabId(0), lines: vec![line], text: worker.request(source, language, (0, 40)) };
+            let mut job = FoldJob::new(req, &actions);
+            // Out of time at every turn, as under a long walk.
+            let steps = (0..10_000).take_while(|_| !job.step(&worker.syntaxes, &mut worker.docs, &mut || true)).count();
+            assert!(steps < 10_000, "line {line} is never found");
+            job.found.first().copied()
+        });
+        let found = found.collect();
+        (heads, found)
+    }
+
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_heading_folds_what_is_under_it() {
+        let source = "# One\n\ntext\n\n## Two\n\nmore\n\n### Three\n## Four\n\n```sh\n# no\n```\n\nTitle\n=====\nend\n";
+        let (heads, found) = folding(source, Language::Markdown, &[0, 2, 4, 8, 9, 11, 16]);
+        assert_eq!(heads, [0, 4, 9, 11, 16]);
+        assert_eq!(found, [Some((0, 13)), Some((0, 13)), Some((4, 8)), None, Some((9, 13)), Some((11, 12)), Some((16, 17))]);
+    }
+
+    /// Past the window and the run of lines read at a time, both ways.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_long_section_is_found_from_inside_it() {
+        let source = format!("# One\n{}# Two\nend\n", "line\n\n".repeat(400));
+        assert_eq!(folding(&source, Language::Markdown, &[0, 700]), (vec![0], vec![Some((0, 799)); 2]));
+    }
+
+    /// What the text of a string or the inside of a bracket is indented by says nothing.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_block_folds_whatever_its_indentation() {
+        let python = "x = '''\none\n\ntwo\n'''\ny = 1\n";
+        assert_eq!(folding(python, Language::Python, &[0, 5]), (vec![0], vec![Some((0, 3)), None]));
+        let script = "f(() => {\na();\nif (b) {\nc();\n}\n});\n";
+        assert_eq!(folding(script, Language::JavaScript, &[0, 2, 3]), (vec![0, 2], vec![Some((0, 4)), Some((2, 3)), Some((2, 3))]));
+        let toml = "[a]\nb = 1\n\n[c]\nd = 2\n";
+        assert_eq!(folding(toml, Language::Toml, &[0, 4]), (vec![0, 3], vec![Some((0, 1)), Some((3, 4))]));
+    }
+
+    /// By its own language's rules, in a page, a fence or a template.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn what_is_embedded_folds_as_its_language_does() {
+        let page = "<p>\n<script>\nf(() => {\na();\n});\n</script>\n<style>\na {\ncolor: red;\n}\n</style>\n</p>\n";
+        let (heads, found) = folding(page, Language::Html, &[2, 3, 7, 8]);
+        assert!([2, 7].iter().all(|line| heads.contains(line)), "{heads:?}");
+        assert_eq!(found, [Some((2, 3)), Some((2, 3)), Some((7, 8)), Some((7, 8))]);
+
+        let fenced = "# One\n\n```js\nif (a) {\nb();\n}\n```\n\n```python\nx = '''\none\n'''\n```\n# Two\nend\n";
+        let (heads, found) = folding(fenced, Language::Markdown, &[3, 4, 5, 9, 1]);
+        assert_eq!(heads, [0, 2, 3, 8, 9, 13]);
+        assert_eq!(found, [Some((3, 4)), Some((3, 4)), Some((2, 5)), Some((9, 10)), Some((0, 12))]);
+    }
+
+    /// What draws a line sees none of what is kept to fold it.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_line_break_is_no_run_of_colour() {
+        let map = map_of("# One\n\ntext\n", Language::Markdown, (0, 3));
+        assert!(map.lines.iter().flatten().all(|span| span.start < span.end), "{:?}", map.lines);
     }
 
     /// The scope stack is what every colour is decided from, so asking for it

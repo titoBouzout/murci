@@ -10,13 +10,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
 
-use crate::state::progress::{Reporter, Work};
+use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
+use crate::user::settings::Tool;
+use crate::workers::program::{self, Running};
 
 pub mod administrator;
 #[cfg(target_os = "linux")]
@@ -116,21 +120,61 @@ fn hand_over(task: &mut Reporter, target: impl AsRef<std::ffi::OsStr>, what: &st
     }
 }
 
-/// Run one of the user's tools, detached, and reap it when it ends. A tool
-/// that fails says so; what it printed is its own.
-pub fn run_tool(actions: &Sender<Action>, argv: Vec<String>, what: String) {
+/// Hand an address to a program of the user's, detached, and reap it when it
+/// ends. One that fails says so; what it printed is its own.
+pub fn hand_to(actions: &Sender<Action>, program: String, url: String) {
     let actions = actions.clone();
     std::thread::spawn(move || {
-        let Some((program, args)) = argv.split_first() else { return };
-        let mut command = Command::new(program);
-        command.args(args);
-        let error = match detached(&mut command).spawn().and_then(|mut child| child.wait()) {
+        let error = match detached(Command::new(&program).arg(url)).spawn().and_then(|mut child| child.wait()) {
             Ok(status) if status.success() => return,
-            Ok(status) => format!("{what}: {status}"),
-            Err(err) => format!("{what}: {err}"),
+            Ok(status) => format!("{program}: {status}"),
+            Err(err) => format!("{program}: {err}"),
         };
         let _ = actions.send(Action::Error(error));
     });
+}
+
+/// Run one of the user's tools on a file, in the folder it is in. What it
+/// printed is its own; what it was making when it failed or was stopped goes.
+pub fn run_tool(actions: &Sender<Action>, tool: Tool, path: PathBuf) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    let mut task = Work::new(format!("{}: {name}", tool.name)).stopped_at(&cancel).start(actions);
+    std::thread::spawn(move || match use_tool(&tool, &path, &cancel) {
+        Ok(()) => {}
+        Err(_) if cancel.load(Ordering::Relaxed) => task.finish(Ended::Stopped),
+        Err(why) => task.fail(format!("{}: {why}", tool.name)),
+    });
+}
+
+fn use_tool(tool: &Tool, path: &Path, cancel: &AtomicBool) -> Result<(), String> {
+    let taken = |path: &Path| path.symlink_metadata().is_ok();
+    let made = tool.makes().map(|extension| {
+        let mut made = path.as_os_str().to_owned();
+        made.push(format!(".{extension}"));
+        let made = PathBuf::from(made);
+        if taken(&made) { free_name(&made, taken) } else { made }
+    });
+    let argv = tool.argv_for(path, made.as_deref());
+    let (program, args) = argv.split_first().ok_or("its argv is empty")?;
+    let mut command = program::quiet(program::on_path(program).unwrap_or_else(|| program.into()));
+    detached(&mut command).args(args);
+    if let Some(folder) = path.parent() {
+        command.current_dir(folder);
+    }
+    let mut child = Running::start(&mut command).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} is not installed"),
+        _ => err.to_string(),
+    })?;
+    match program::wait(&mut child, cancel) {
+        Ok(status) if status.success() => Ok(()),
+        ended => {
+            if let Some(made) = made.filter(|made| taken(made)) {
+                super::delete::file(&made).map_err(|err| format!("{} was left half made: {err}", made.display()))?;
+            }
+            Err(ended.map_or_else(|err| err.to_string(), |status| status.to_string()))
+        }
+    }
 }
 
 /// Show paths in the desktop's file manager: the containing folder for a file,
@@ -1058,6 +1102,37 @@ fn free_name(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file made goes beside the one it is of, under a name nothing has, and
+    /// a tool that fails takes back what it had made of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_makes_a_file_of_its_own() {
+        let dir = crate::testing::temp_path("tool");
+        let source = dir.join("-a b");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("f"), "x").unwrap();
+        let tool = |script: &str| Tool { name: "t".into(), argv: ["sh", "-c", script, "sh", "{new.out}", "{name}"].map(String::from).to_vec(), ..Tool::default() };
+        let run = |tool: &Tool| use_tool(tool, &source, &AtomicBool::new(false));
+
+        let lists = tool("ls -- \"$2\" > \"$1\"");
+        assert_eq!((run(&lists), run(&lists)), (Ok(()), Ok(())));
+        for made in ["-a b.out", "-a b copy.out"] {
+            assert_eq!(std::fs::read_to_string(dir.join(made)).unwrap(), "f\n", "{made}");
+        }
+        assert!(run(&tool("echo > \"$1\"; exit 3")).unwrap_err().contains('3'));
+        assert!(run(&Tool { argv: vec!["no-such-program".into()], ..Tool::default() }).unwrap_err().contains("not installed"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+
+        let settings = crate::user::settings::Settings::default();
+        let zips = settings.tools_here().find(|tool| tool.name == "Make Zip").unwrap();
+        // Where there is one: a Linux may come without.
+        if program::on_path("zip").is_some() {
+            assert_eq!(run(zips), Ok(()));
+            assert!(std::fs::read(dir.join("-a b.zip")).unwrap().starts_with(b"PK"));
+        }
+        crate::workers::delete::dir_all(&dir).unwrap();
+    }
 
     /// The folder is named, not merely inherited: a terminal that hands the
     /// request to one already running forks the shell over there, where our

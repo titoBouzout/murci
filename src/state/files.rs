@@ -1061,23 +1061,18 @@ impl AppState {
                     let url = paths::file_url(&path);
                     match browser.is_empty() {
                         true => crate::workers::os::open_url(&w.actions, url),
-                        false => crate::workers::os::run_tool(&w.actions, vec![browser.clone(), url], browser.clone()),
+                        false => crate::workers::os::hand_to(&w.actions, browser.clone(), url),
                     }
                 }
     }
 
     pub(super) fn run_tool(&mut self, name: String, paths: Vec<PathBuf>, w: &Workers) {
-                let Some(tool) = self.settings().tools.iter().find(|t| t.name == name).cloned() else {
+                let Some(tool) = self.settings().tools_here().find(|t| t.name == name).cloned() else {
                     self.set_status(format!("no tool named {name} in settings.json"));
                     return;
                 };
                 for path in paths {
-                    let argv = tool.argv_for(&path);
-                    if argv.is_empty() {
-                        self.set_status(format!("{name}: its argv is empty"));
-                        return;
-                    }
-                    crate::workers::os::run_tool(&w.actions, argv, name.clone());
+                    crate::workers::os::run_tool(&w.actions, tool.clone(), path);
                 }
     }
 

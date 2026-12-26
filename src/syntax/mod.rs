@@ -9,6 +9,7 @@
 /// Upstream's own syntax tests, which are the only thing that says what these
 /// definitions are *supposed* to produce. Tests only — the corpus is not
 /// compiled into anything and the editor never reads it.
+pub mod blocks;
 #[cfg(test)]
 pub mod conformance;
 pub mod color;
@@ -178,6 +179,8 @@ pub struct HighlightMap {
     /// The lines above `first` that head a block going on into the window,
     /// ascending: a view pins them over its top (`fold::heads`).
     pub above: Vec<(usize, Box<[Span]>)>,
+    /// The lines of the window that open a block by their scopes, ascending.
+    pub heads: Vec<usize>,
 }
 
 /// A run of characters inside a single line that was written for a person to

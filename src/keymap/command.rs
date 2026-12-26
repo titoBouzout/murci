@@ -2296,7 +2296,7 @@ impl Command {
             Command::RunTool { name } => match name {
                 Some(name) => Action::RunTool { name: name.clone(), paths: some_paths()? },
                 // No row in a menu for tools there are none of; the palette's says where they go.
-                None if state.settings().tools.is_empty() && matches!(target, Target::Paths(_) | Target::Row(_)) => return None,
+                None if state.settings().tools_here().next().is_none() && matches!(target, Target::Paths(_) | Target::Row(_)) => return None,
                 None => Action::OpenPalette(crate::state::palette::Kind::Tools { paths: some_paths()? }),
             },
             // Two, exactly: a diff has two sides, so the entry is there to

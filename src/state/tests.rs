@@ -13746,6 +13746,15 @@ fn main(el: DOMElement)
         assert_eq!(found.ranges, vec![(3, 8), (27, 32)]);
         assert_eq!(&text[27..32], "total", "the second use, in offsets");
 
+        // TypeScript names a whole template around the caret, lines and all.
+        let request = state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Occurrences, tab, inside, doc, version) });
+        let spans = vec![
+            crate::workers::lsp::Span { line: 0, character: 0, end_line: 1, end_character: 4 },
+            crate::workers::lsp::Span { line: 0, character: 3, end_line: 0, end_character: 8 },
+        ];
+        state.apply(Action::LspReply { request, reply: LspReply::Ranges(spans) }, &workers);
+        assert_eq!(state.caret_occurrences(tab).unwrap().ranges, vec![(3, 8)]);
+
         // Somewhere else in the line: the same buffer, a different name, and
         // there is nothing to draw until that one has been asked about.
         state.views.get_mut(&tab).unwrap().set_cursor(1, false);
@@ -19521,6 +19530,30 @@ fn main(el: DOMElement)
         caret(&mut state, 12);
         state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Toggle }, &w);
         assert_eq!(state.views[&tab].folds.fold_at(1), Some(3));
+    }
+
+    /// A block only its scopes know, as under a heading, folds once the colourer
+    /// has said where it ends, unless the text has changed meanwhile.
+    #[test]
+    fn a_block_known_by_its_scopes_folds_when_its_end_is_found() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        state.apply(Action::SelectAll { tab }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("# a\n\ntext\n\n# b\n".into()) }, &w);
+        let version = state.docs[doc].version;
+        use crate::syntax::HighlightMap;
+        let map = HighlightMap { lines: vec![Box::from([]); 6], heads: vec![0], ..HighlightMap::default() };
+        state.apply(Action::Highlights { doc, version, syntax: None, rules: None, map, done: true }, &w);
+        assert!(state.docs[doc].heads_block(0) && !state.docs[doc].heads_block(4));
+
+        state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Toggle }, &w);
+        assert_eq!(state.views[&tab].folds.fold_at(0), None, "asked for");
+        let found = |version| Action::BlocksFound { doc, version, view: tab, blocks: vec![(0, 2)] };
+        state.apply(found(version - 1), &w);
+        assert_eq!(state.views[&tab].folds.fold_at(0), None);
+        state.apply(found(version), &w);
+        assert_eq!(state.views[&tab].folds.fold_at(0), Some(2));
+        state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Toggle }, &w);
+        assert_eq!(state.views[&tab].folds.fold_at(0), None);
     }
 
     /// The row rested on is asked about once, and what is said is kept with

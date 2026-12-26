@@ -2346,8 +2346,11 @@ impl AppState {
         };
         let doc = document;
         let word = word_at(&doc.text, anchor, &self.settings().word_separators);
+        // TypeScript answers a caret in a template with the whole of it, and
+        // no name is on more than one line.
         let ranges = spans
             .iter()
+            .filter(|span| span.line == span.end_line)
             .map(|span| {
                 let start = doc.char_of_lsp(span.line, span.character);
                 (start, doc.char_of_lsp(span.end_line, span.end_character).max(start))

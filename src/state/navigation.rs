@@ -790,11 +790,11 @@ impl AppState {
                     palette::Kind::Rename { view, at } => {
                         palette::Palette::rename(view, at, String::new())
                     }
-                    palette::Kind::Tools { .. } if self.settings().tools.is_empty() => {
+                    palette::Kind::Tools { .. } if self.settings().tools_here().next().is_none() => {
                         self.set_status("no tools yet: they are listed under tools in settings.json");
                         return;
                     }
-                    palette::Kind::Tools { paths } => palette::Palette::tools(&self.settings().tools, paths),
+                    palette::Kind::Tools { paths } => palette::Palette::tools(self.settings().tools_here(), paths),
                     palette::Kind::Encoding { view, reopen } => {
                         let current = self.doc_of(view).map_or(encoding::Enc::UTF_8, |d| d.written_in());
                         palette::Palette::encodings(view, reopen, current)
