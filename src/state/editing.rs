@@ -415,10 +415,10 @@ impl AppState {
         let len = doc.text.len_chars();
         let mut budget = LINES;
         let mut shape: Option<CommentShape> = None;
-        for caret in &carets {
+        for (caret, _) in &carets {
             let (start, end) = caret.range();
             let first = doc.text.char_to_line(start.min(len));
-            let last = doc.text.char_to_line(end.min(len));
+            let last = last_line_of(&doc.text, start.min(len), end.min(len));
             if last - first >= budget {
                 return None;
             }

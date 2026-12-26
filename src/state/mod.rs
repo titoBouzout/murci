@@ -8054,7 +8054,7 @@ fn block_comment(
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
     let first = text.char_to_line(sel_start.min(text.len_chars()));
-    let last = text.char_to_line(sel_end.min(text.len_chars()));
+    let last = last_line_of(text, sel_start.min(text.len_chars()), sel_end.min(text.len_chars()));
     let (open, close) = (open.trim(), close.trim());
 
     // The other kind of comment, when the language has one. Lines already
@@ -8198,7 +8198,7 @@ fn enclosing_comment(
     let margin = rules.line_comment_at_margin;
     let len = doc.text.len_chars();
     let first = doc.text.char_to_line(start.min(len));
-    let last = doc.text.char_to_line(end.min(len));
+    let last = last_line_of(&doc.text, start.min(len), end.min(len));
     // Lines that are already a comment of some kind answer for themselves.
     let here = comment_shape(doc, first, last, prefix, Some((open, close)), margin, usize::MAX)?;
     if here != CommentShape::Plain {
@@ -8617,7 +8617,7 @@ fn apply_at_carets(
     // it straight back in. They are fused into one first.
     // Moving lines is the one case where neighbouring blocks also fuse:
     // shifted independently, the first would land on top of the second.
-    let targets = line_blocks(
+    let blocks = line_blocks(
         doc,
         folds,
         carets,
@@ -8625,6 +8625,7 @@ fn apply_at_carets(
         matches!(op, EditOp::MoveLines { .. }),
         tags.scan,
     );
+    let targets: Vec<Caret> = blocks.iter().map(|(caret, _)| *caret).collect();
 
     // Selections at every one of several carets swap places: each takes the
     // text of the one before it, and the first the last's.
@@ -8695,6 +8696,7 @@ fn apply_at_carets(
             continue;
         }
         let caret = caret.shifted(delta);
+        let held = carets[blocks[index].1.clone()].iter().map(|held| held.shifted(delta));
         let own;
         // A `Paste`, not an `Insert`: a part is text arriving, never a key
         // typed, so a `(` that lands on a selection replaces it, not wraps it.
@@ -8705,14 +8707,13 @@ fn apply_at_carets(
             }
             None => op,
         };
-        // Shifting a block of lines leaves it selected, so Tab can be pressed
-        // again — and shift+Tab can take back the level it just added. Asked
-        // before the edits land, of the document they were built against, and
-        // per caret: `line_scoped` is what separates a selection that shifts
-        // its lines from one a tab stop simply replaces.
-        let keep_selection = caret.has_selection()
-            && matches!(op, EditOp::Indent | EditOp::Outdent)
-            && line_scoped(op, doc, &caret);
+        // Whole lines stay selected, so the same key can be pressed again.
+        // Asked before the edits land, of the document they were built against,
+        // and per caret: `line_scoped` is what separates a selection that
+        // shifts its lines from one a tab stop simply replaces. Not for what
+        // leaves no such place: lines deleted, joined, sorted or dragged past.
+        let keeps = line_scoped(op, doc, &caret)
+            && !matches!(op, EditOp::DeleteLines | EditOp::JoinLines | EditOp::SortLines | EditOp::Transpose(_));
         // A selection typed over with a bracket or quote is wrapped, and stays
         // selected inside the pair, so a second one wraps it again.
         let wraps = caret.has_selection()
@@ -8722,9 +8723,20 @@ fn apply_at_carets(
             build_edits(doc, &caret, op, prefs)
         else {
             // Nothing to do at this caret — the others still act.
-            after.push(caret);
+            after.extend(held);
             continue;
         };
+        if keeps {
+            let moves = matches!(op, EditOp::MoveLines { .. } | EditOp::DuplicateLines);
+            let follow = |pos: usize| match moves {
+                true => (pos + cursor).saturating_sub(caret.cursor),
+                false => built
+                    .iter()
+                    .map(|e| caret_shift(pos, e.start, e.removed.chars().count(), e.inserted.chars().count()))
+                    .fold(pos, usize::saturating_add_signed),
+            };
+            after.extend(held.map(|c| Caret { anchor: follow(c.anchor), cursor: follow(c.cursor), goal_col: None, ..c }));
+        }
         delta += built
             .iter()
             .map(|e| e.inserted.chars().count() as isize - e.removed.chars().count() as isize)
@@ -8754,18 +8766,9 @@ fn apply_at_carets(
                 };
                 Caret { anchor, cursor, goal_col: None, primary: caret.primary }
             }
-            _ if keep_selection => {
-                // The same span, where the indentation left it. A selection
-                // pinned to the start of a line stays there — `map_position`
-                // leaves a position that an insertion begins at alone — so the
-                // block still covers whole lines however many times it moves.
-                let (start, end) = caret.range();
-                Caret {
-                    anchor: document::map_position(start, &built),
-                    cursor: document::map_position(end, &built),
-                    goal_col: None,
-                    primary: caret.primary,
-                }
+            // What was selected is in another order now, so all of it is.
+            (EditOp::SortLines, Some(edit)) if caret.has_selection() => {
+                Caret { anchor: edit.start, cursor, goal_col: None, primary: caret.primary }
             }
             _ => Caret {
                 cursor,
@@ -8781,7 +8784,7 @@ fn apply_at_carets(
             let at = close.start + open.inserted.chars().count() + 2;
             after.push(Caret { anchor: open.start + 1, cursor: open.start + 1 + name, goal_col: None, primary: caret.primary });
             after.push(Caret { anchor: at, cursor: at + name, goal_col: None, primary: false });
-        } else {
+        } else if !keeps {
             after.push(next);
         }
         edits.extend(built);
@@ -8790,7 +8793,7 @@ fn apply_at_carets(
     // No text changed. The carets may still have moved — sliding a line past
     // an identical one is a move with nothing to splice — so the answer is
     // "nothing happened" only when they did not.
-    if edits.is_empty() && after == targets {
+    if edits.is_empty() && after == carets {
         return None;
     }
     let len = doc.len_chars();
@@ -8850,6 +8853,8 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
 /// Carets the operation is *not* line-scoped for pass through untouched: two
 /// bare carets on one line each type their own tab, and fusing them would turn
 /// the text between them into a selection nobody made.
+///
+/// Each comes with which of `carets` it was made of.
 fn line_blocks(
     doc: &Document,
     folds: &fold::Folds,
@@ -8857,15 +8862,16 @@ fn line_blocks(
     op: &EditOp,
     adjacent: bool,
     scan: usize,
-) -> Vec<Caret> {
+) -> Vec<(Caret, std::ops::Range<usize>)> {
     let len = doc.len_chars();
     let line_of = |pos: usize| doc.text.char_to_line(pos.min(len));
+    let last_of = |(start, end): (usize, usize)| last_line_of(&doc.text, start.min(len), end.min(len));
     let reach = usize::from(adjacent);
-    let mut out: Vec<Caret> = Vec::with_capacity(carets.len());
+    let mut out: Vec<(Caret, std::ops::Range<usize>)> = Vec::with_capacity(carets.len());
     let mut fusable = false;
-    for caret in carets {
+    for (index, caret) in carets.iter().enumerate() {
         if !line_scoped(op, doc, caret) {
-            out.push(*caret);
+            out.push((*caret, index..index + 1));
             fusable = false;
             continue;
         }
@@ -8877,7 +8883,7 @@ fn line_blocks(
         // To the *end of* the last hidden line, not the start of the one after
         // it: a block here is the lines its caret's range touches, so a range
         // ending where the next line begins would take that line too.
-        let end = match folds.fold_at(line_of(end)) {
+        let end = match folds.fold_at(last_of((start, end))) {
             Some(last) => doc.line_range(last).1,
             None => end,
         };
@@ -8891,21 +8897,33 @@ fn line_blocks(
             None => (start, end),
         };
         match out.last_mut() {
-            Some(prev) if fusable && line_of(prev.range().1) + reach >= line_of(start) => {
+            Some((prev, held)) if fusable && last_of(prev.range()) + reach >= line_of(start) => {
+                held.end = index + 1;
+                // Past the end of the last line of the two, so that the line of
+                // a caret standing at its start is one of the block's.
+                let last = last_of(prev.range()).max(last_of((start, end)));
                 prev.anchor = prev.range().0;
-                prev.cursor = prev.range().1.max(end);
+                prev.cursor = if last + 1 < doc.text.len_lines() { doc.text.line_to_char(last + 1) } else { len };
                 prev.primary |= caret.primary;
             }
-            _ => out.push(Caret {
-                anchor: start,
-                cursor: end,
-                goal_col: None,
-                primary: caret.primary,
-            }),
+            _ => {
+                let block = Caret { anchor: start, cursor: end, goal_col: None, primary: caret.primary };
+                out.push((block, index..index + 1));
+            }
         }
         fusable = true;
     }
     out
+}
+
+/// The last line a range takes: a selection that ends where a line starts has
+/// only reached that line.
+fn last_line_of(text: &Rope, start: usize, end: usize) -> usize {
+    let line = text.char_to_line(end);
+    match end > start && text.line_to_char(line) == end {
+        true => line - 1,
+        false => line,
+    }
 }
 
 /// The closer of a bracket or quote that pairs as it is typed.
@@ -9368,8 +9386,8 @@ fn build_edits(
 
         EditOp::Indent => {
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
-            if !has_sel || first == last {
+            let last = last_line_of(text, sel_start, sel_end);
+            if !has_sel || first == text.char_to_line(sel_end) {
                 // Tab to the next tab stop — or one tab, in a file that
                 // indents with tabs.
                 let line_start = text.line_to_char(first);
@@ -9415,7 +9433,7 @@ fn build_edits(
 
         EditOp::Outdent => {
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
+            let last = last_line_of(text, sel_start, sel_end);
             let mut edits = Vec::new();
             let mut removed_at_cursor = 0;
             for line in (first..=last).rev() {
@@ -9514,7 +9532,7 @@ fn build_edits(
         // three whole-line operations below rewrite.
         EditOp::DuplicateLines | EditOp::DeleteLines | EditOp::MoveLines { .. } => {
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
+            let last = last_line_of(text, sel_start, sel_end);
             // A line's span *with* its terminator: `line_range` trims it, and
             // whole-line work needs it to keep the line count right.
             let full = |line: usize| -> (usize, usize) {
@@ -9678,7 +9696,7 @@ fn build_edits(
             // the caret is; this one is the exception, and it is the whole
             // point of the gesture — F9 on a file of names sorts the names.
             let (first, last) = if has_sel {
-                (text.char_to_line(sel_start), text.char_to_line(sel_end))
+                (text.char_to_line(sel_start), last_line_of(text, sel_start, sel_end))
             } else {
                 (0, text.len_lines().saturating_sub(1))
             };
@@ -9707,13 +9725,15 @@ fn build_edits(
             if removed == inserted {
                 return None;
             }
+            let sorted = inserted.chars().count();
             (
                 vec![Edit {
                     start,
                     removed,
                     inserted,
                 }],
-                start,
+                // Its last terminator only when that was selected as well.
+                start + sorted - if has_sel && text.line_to_char(text.char_to_line(sel_end)) < sel_end { term.chars().count() } else { 0 },
             )
         }
 
@@ -9753,7 +9773,7 @@ fn build_edits(
             // both: `"//  "` on every toggle would walk the text right.
             let prefix = prefix.trim_end();
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
+            let last = last_line_of(text, sel_start, sel_end);
 
             // Uncomment only if every non-blank line is already commented.
             // Fixed-form Fortran's marker is a `C` in column one and is nothing
@@ -9856,7 +9876,7 @@ fn build_edits(
             // stay valid as they are applied. Bounded by the selection, and a
             // line with nothing to swap is not an edit.
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
+            let last = last_line_of(text, sel_start, sel_end);
             let mut edits = Vec::new();
             for line in (first..=last).rev() {
                 let (start, end) = doc.line_range(line);
@@ -9954,7 +9974,7 @@ fn build_edits(
             // The line above goes below the caret's lines, and the caret to the
             // start of the line after it, so pressing again drags it on down.
             let first = text.char_to_line(sel_start);
-            let last = text.char_to_line(sel_end);
+            let last = last_line_of(text, sel_start, sel_end);
             if first == 0 {
                 return None;
             }
@@ -9979,7 +9999,7 @@ fn build_edits(
             // A bare caret, or a selection on one line, pulls the next line up.
             let first = text.char_to_line(sel_start);
             let final_line = text.len_lines() - 1;
-            let mut last = text.char_to_line(sel_end).max(first + 1).min(final_line);
+            let mut last = last_line_of(text, sel_start, sel_end).max(first + 1).min(final_line);
             // The empty line after a final terminator is not a line: joining
             // it would only take the file's last newline away.
             if last == final_line && doc.line_range(last).0 == len {

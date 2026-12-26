@@ -491,7 +491,7 @@
             Some(rules.clone()),
         );
         assert_eq!(text, "# a\n\n# b\n");
-        assert_eq!(carets, [(9, 9)], "past both markers, not past neither");
+        assert_eq!(carets, [(0, 9)], "past both markers, not past neither");
 
         // And the caret at column 0 of an indented line is not moved at all:
         // the marker goes in after it.
@@ -1487,6 +1487,39 @@
         assert_eq!(text, "aa\naa\nbb\nbb\n");
     }
 
+    /// Select Line leaves the selection at the start of the next line, which is
+    /// not one of the lines it chose.
+    #[test]
+    fn a_line_only_reached_by_the_selection_is_not_taken() {
+        let one = |op| at_carets("b\na\nc\n", &[(0, 2)], op).0;
+        assert_eq!(one(EditOp::DeleteLines), "a\nc\n");
+        assert_eq!(one(EditOp::DuplicateLines), "b\nb\na\nc\n");
+        assert_eq!(one(EditOp::MoveLines { down: true }), "a\nb\nc\n");
+        assert_eq!(one(EditOp::Indent), "    b\na\nc\n");
+        assert_eq!(at_carets("  b\n  a\n", &[(0, 4)], EditOp::Outdent).0, "b\n  a\n");
+        assert_eq!(at_carets("c\nb\na\n", &[(0, 4)], EditOp::SortLines).0, "b\nc\na\n");
+        assert_eq!(at_carets("c\nb\na\n", &[(2, 4)], EditOp::Transpose(Transpose::Lines)).0, "b\nc\na\n");
+        assert_eq!(at_carets("a\nb\nc\n", &[(0, 4)], EditOp::JoinLines).0, "a b\nc\n");
+        assert_eq!(at_carets("'a'\n'b'\n", &[(0, 4)], EditOp::SwapQuotes).0, "\"a\"\n'b'\n");
+        assert_eq!(at_carets_of("a\nb\n", &[(0, 2)], EditOp::ToggleComment, Some(c_rules())).0, "// a\nb\n");
+        assert_eq!(at_carets_of("a\nb\n", &[(0, 2)], EditOp::ToggleBlockComment, Some(c_rules())).0, "/* a */\nb\n");
+    }
+
+    /// So that the same key pressed again acts on the same lines.
+    #[test]
+    fn whole_line_commands_keep_every_selection_and_caret() {
+        let down = || EditOp::MoveLines { down: true };
+        assert_eq!(at_carets("a\nb\nc\nd\n", &[(0, 3)], down()), ("c\na\nb\nd\n".into(), vec![(2, 5)]));
+        assert_eq!(at_carets("a\nb\nc", &[(0, 4)], down()), ("c\na\nb".into(), vec![(2, 5)]), "to the end of a file with no last newline");
+        assert_eq!(at_carets("aa\nbb\nc\n", &[(1, 1), (4, 4)], down()), ("c\naa\nbb\n".into(), vec![(3, 3), (6, 6)]));
+        assert_eq!(at_carets("a\nb\nc\n", &[(0, 3)], EditOp::DuplicateLines), ("a\nb\na\nb\nc\n".into(), vec![(4, 7)]));
+        assert_eq!(at_carets("aa\n", &[(0, 0), (1, 1)], EditOp::DuplicateLines).1, vec![(3, 3), (4, 4)]);
+        assert_eq!(at_carets_of("a\nb\n", &[(0, 3)], EditOp::ToggleComment, Some(c_rules())), ("// a\n// b\n".into(), vec![(0, 9)]));
+        assert_eq!(at_carets("c\nb\na\n", &[(0, 3)], EditOp::SortLines), ("b\nc\na\n".into(), vec![(0, 3)]));
+        // Nothing above to move past: the carets are left as they were.
+        assert_eq!(at_carets("a\nb\nc\nd\n", &[(0, 0), (6, 6)], EditOp::MoveLines { down: false }).1, vec![(0, 0), (4, 4)]);
+    }
+
     /// Neighbouring blocks moved down would otherwise land on top of each
     /// other; they are fused into one block first.
     #[test]
@@ -1594,14 +1627,14 @@
     /// shifts the same block again and shift+Tab takes the level back.
     #[test]
     fn indenting_a_block_keeps_it_selected() {
-        let (text, carets) = at_carets("ab\ncd\nef\n", &[(0, 6)], EditOp::Indent);
+        let (text, carets) = at_carets("ab\ncd\nef\n", &[(0, 8)], EditOp::Indent);
         assert_eq!(text, "    ab\n    cd\n    ef\n");
         // Still the same lines: the start of a line stays at the start of it,
         // and the end moved by what went in above it.
-        assert_eq!(carets, [(0, 14)]);
-        let (text, carets) = at_carets("    ab\n    cd\n    ef\n", &[(0, 14)], EditOp::Outdent);
+        assert_eq!(carets, [(0, 20)]);
+        let (text, carets) = at_carets("    ab\n    cd\n    ef\n", &[(0, 20)], EditOp::Outdent);
         assert_eq!(text, "ab\ncd\nef\n");
-        assert_eq!(carets, [(0, 6)]);
+        assert_eq!(carets, [(0, 8)]);
         // A selection inside one line is a block too, for outdent: it keeps
         // its columns, less what came off the front.
         let (text, carets) = at_carets("    abcd\n", &[(6, 8)], EditOp::Outdent);
