@@ -2,9 +2,6 @@ name: check
 
 on:
   push:
-    # Until the work there is ready to merge. Naming branches leaves tags out.
-    branches-ignore: [macos]
-    tags: ['**']
   pull_request:
 
 permissions:
