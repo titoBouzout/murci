@@ -26,11 +26,10 @@ fn main() -> eframe::Result<()> {
         let is_done = pid.to_str().and_then(|pid| pid.parse().ok()).is_some_and(workers::program::windows::interrupt_console_of);
         std::process::exit(if is_done { 0 } else { 1 });
     }
-    #[cfg(windows)]
     if let [_, asked, text, path] = std::env::args_os().collect::<Vec<_>>().as_slice()
-        && asked == workers::os::windows::WRITE
+        && asked == workers::os::administrator::WRITE
     {
-        std::process::exit(workers::os::windows::write_for(text.as_ref(), path.as_ref()));
+        std::process::exit(workers::os::administrator::write_for(text.as_ref(), path.as_ref()));
     }
     #[cfg(windows)]
     if let Some(folder) = user::dir() {
@@ -161,7 +160,7 @@ fn piped() -> String {
 /// the failure is the ordinary one — the editor has exited, having saved
 /// everything, and the user starts it again themselves.
 fn restart() {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = launch::program() else {
         return;
     };
     let mut command = std::process::Command::new(exe);

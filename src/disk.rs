@@ -167,7 +167,6 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
 
 /// The whole text in a file of its own, for another process to put in its
 /// place. Whoever asks for it takes it away again, with [`discard`].
-#[cfg(windows)]
 pub fn aside(write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<PathBuf> {
     let (path, file) = create_in(&std::env::temp_dir(), true)?;
     filled(&path, file, &write).map(|()| path)

@@ -18,6 +18,7 @@ use crossbeam_channel::Sender;
 use crate::state::progress::{Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
 
+pub mod administrator;
 #[cfg(target_os = "linux")]
 pub mod dialogs;
 #[cfg(windows)]

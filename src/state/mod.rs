@@ -3633,7 +3633,7 @@ impl AppState {
                     let named = path.display().to_string();
                     let save = dialog::Button::new("Save as Administrator", Action::SaveAsAdministrator { path, close });
                     self.ask(
-                        dialog::Dialog::confirm("Save as administrator", "This file was not saved: Windows does not let you write it. An administrator can.", save).about([named]),
+                        dialog::Dialog::confirm("Save as administrator", "This file was not saved: the system does not let you write it. An administrator can.", save).about([named]),
                     );
                 }
             }

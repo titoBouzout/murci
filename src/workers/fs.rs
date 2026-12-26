@@ -1654,40 +1654,31 @@ fn saved(
     }
 }
 
-/// Whether it is only the rights of this user that a write was refused for: a
-/// file marked read-only is refused to anybody.
-#[cfg(windows)]
+/// Whether it is only the rights of this user that a write was refused for. On
+/// Windows a file marked read-only is refused to anybody.
 fn may_administrator_write(path: &Path, why: &std::io::Error) -> bool {
     why.kind() == std::io::ErrorKind::PermissionDenied
-        && !crate::workers::os::windows::is_administrator()
-        && !path.metadata().is_ok_and(|held| held.is_dir() || held.permissions().readonly())
-}
-
-#[cfg(not(windows))]
-fn may_administrator_write(_path: &Path, _why: &std::io::Error) -> bool {
-    false
+        && !path.metadata().is_ok_and(|held| held.is_dir() || cfg!(windows) && held.permissions().readonly())
+        && crate::workers::os::administrator::can_be_asked()
 }
 
 /// A save by a process of ours that an administrator lets run. On a thread of
-/// its own: Windows asks for that first, and no other save may wait for it.
+/// its own: the system asks for that first, and no other save may wait for it.
 pub fn write_as_administrator(actions: &Sender<Action>, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
     let actions = actions.clone();
     std::thread::spawn(move || {
         let is_new = !path.exists();
-        #[cfg(windows)]
         let written = encoded(&text, encoding).and_then(|bytes| {
             let staged = crate::disk::aside(|out| match &bytes {
                 None => text.chunks().try_for_each(|chunk| out.write_all(chunk.as_bytes())),
                 Some(bytes) => out.write_all(bytes),
             })?;
-            let written = crate::workers::os::windows::write_as_administrator(&staged, &path, || {
+            let written = crate::workers::os::administrator::write(&staged, &path, || {
                 Work::new(format!("Saving {}", path.display())).start(&actions)
             });
             crate::disk::discard(&staged);
             written
         });
-        #[cfg(not(windows))]
-        let written = encoded(&text, encoding).and(Err(std::io::ErrorKind::Unsupported.into()));
         // The folders it is in are not told apart from those there were.
         let _ = saved(&actions, save, path, mark_rope(&text), is_new.then(Vec::new), written, |_, _| false);
     });

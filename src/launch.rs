@@ -92,6 +92,17 @@ fn makeable(path: &Path) -> bool {
     path.file_name().is_some() && folder.is_none_or(|folder| folder.is_dir())
 }
 
+/// This program's file, to run it again: the one in its place by now, when it
+/// was installed over since, which Linux says of the old one in its name.
+pub fn program() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(in_place)
+}
+
+fn in_place(exe: PathBuf) -> PathBuf {
+    let replaced = exe.to_str().and_then(|exe| exe.strip_suffix(" (deleted)")).map(PathBuf::from);
+    replaced.filter(|now| !exe.exists() && now.exists()).unwrap_or(exe)
+}
+
 impl Launch {
     /// `piped` reads what is on the other end of `-`. Windows leaves a pattern
     /// for the program to expand, which `patterns` says.
@@ -198,6 +209,18 @@ pub fn leave_folder() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_installed_over_is_the_new_one() {
+        let new = crate::testing::temp_path("murci-program");
+        std::fs::write(&new, "").unwrap();
+        let old = PathBuf::from(format!("{} (deleted)", new.display()));
+        assert_eq!(in_place(old.clone()), new);
+        assert_eq!(in_place(new.clone()), new);
+        // That is its name after all.
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(in_place(old.clone()), old);
+    }
 
     fn parsed(args: &[&std::ffi::OsStr]) -> Launch {
         Launch::parse(args.iter().map(|arg| arg.to_os_string()), || "from a pipe".into(), false)

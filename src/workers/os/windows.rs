@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows_sys::core::{GUID, HRESULT};
-use windows_sys::Win32::Foundation::{GlobalFree, ERROR_CANCELLED, ERROR_NO_ASSOCIATION, ERROR_WRITE_FAULT, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GlobalFree, ERROR_CANCELLED, ERROR_NO_ASSOCIATION, HANDLE, HGLOBAL, HWND};
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
@@ -84,10 +84,6 @@ fn execute(what: &OsStr, args: &OsStr, dir: Option<&Path>, how: SHELLEXECUTEINFO
     }
 }
 
-/// What this program is run again with to write a file as an administrator:
-/// then the file that has the text, and the one to write.
-pub const WRITE: &str = "--write-as-administrator";
-
 /// Whether this process already has all the rights an administrator can give.
 pub fn is_administrator() -> bool {
     // SAFETY: a plain question.
@@ -99,7 +95,7 @@ pub fn is_administrator() -> bool {
 /// while it is written.
 pub fn write_as_administrator<T>(text: &Path, path: &Path, begun: impl FnOnce() -> T) -> io::Result<()> {
     // No name on Windows has a quote in it, and neither of these ends in `\`.
-    let mut args = OsString::from(WRITE);
+    let mut args = OsString::from(super::administrator::WRITE);
     for name in [text, path] {
         args.push(" \"");
         args.push(name);
@@ -132,20 +128,6 @@ pub fn write_as_administrator<T>(text: &Path, path: &Path, begun: impl FnOnce() 
         _ if !is_known => Err(io::Error::last_os_error()),
         0 => Ok(()),
         code => Err(io::Error::from_raw_os_error(code as i32)),
-    }
-}
-
-/// What that process does. Zero, or the error Windows had for it.
-pub fn write_for(text: &Path, path: &Path) -> i32 {
-    let write = || {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        crate::disk::replace(path, |out| io::copy(&mut std::fs::File::open(text)?, out).map(|_| ()))
-    };
-    match write() {
-        Ok(()) => 0,
-        Err(why) => why.raw_os_error().unwrap_or(ERROR_WRITE_FAULT as i32),
     }
 }
 
