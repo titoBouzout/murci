@@ -24,6 +24,8 @@ use syntect::parsing::ScopeStack;
 
 use rustc_hash::FxHashMap;
 
+use super::blocks::Pair;
+
 use super::Language;
 
 /// The whole syntax set, compiled into the binary by `build.rs`: Sublime's own
@@ -494,6 +496,13 @@ impl Syntaxes {
             indent_square_brackets: flag(&|items| items.indent_square_brackets).unwrap_or(false),
             preserve_indent: flag(&|items| items.preserve_indent).unwrap_or(false),
             indent_on_paste: first(&|items| items.indent_on_paste.as_ref().and_then(usable)),
+            folds: scoped
+                .items
+                .iter()
+                .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .find_map(|(_, set)| set.items.fold_scopes.as_ref())
+                .map(|pairs| pairs.iter().map(|pair| Pair { begin: pair.begin.clone(), end: pair.end.clone() }).collect())
+                .unwrap_or_else(|| vec![Pair::heading()]),
         }
     }
 

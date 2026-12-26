@@ -47,7 +47,7 @@ pub const HIGHLIGHTS: &str = "session/highlights.bin";
 
 /// Magic and version in one: a file laid out by a different build reads as
 /// "not ours" and is skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TECOLOR5";
+const MAGIC: &[u8; 8] = b"TECOLOR6";
 
 /// The whole file, which the colourer's state for the files that were open
 /// has to fit in. An ordinary window is a few kilobytes; one of a minified
@@ -206,6 +206,10 @@ fn encode_one(out: &mut Vec<u8>, path: &str, saved: &Saved<&HighlightMap>) {
         put(out, *line as u64);
         put_spans(out, spans);
     }
+    put(out, map.heads.len() as u64);
+    for line in &map.heads {
+        put(out, *line as u64);
+    }
 }
 
 /// Spans are sorted and disjoint, so each is the gap since the last one and
@@ -302,7 +306,9 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Saved)> {
     let above = (0..count)
         .map(|_| Some((usize::try_from(r.varint()?).ok()?, read_spans(r, stacks.len())?)))
         .collect::<Option<Vec<_>>>()?;
-    let map = HighlightMap { first, lines, stacks, above, ..HighlightMap::default() };
+    let count = r.counted()?;
+    let heads = (0..count).map(|_| usize::try_from(r.varint()?).ok()).collect::<Option<Vec<_>>>()?;
+    let map = HighlightMap { first, lines, stacks, above, heads, ..HighlightMap::default() };
     Some((path, Saved { mark, syntaxes, choice, color_scopes, embeds, swatches, map }))
 }
 
@@ -331,6 +337,7 @@ mod tests {
                 lines,
                 stacks,
                 above: vec![(3, Box::from([Span { start: 4, end: 6, scope: 1 }]))],
+                heads: vec![40, 41],
                 ..HighlightMap::default()
             },
         }
@@ -359,6 +366,7 @@ mod tests {
         let a = back.take(Path::new("/a.rs")).unwrap();
         assert_eq!((a.mark, a.syntaxes, a.choice.as_deref()), (1, 7, Some("Rust")));
         assert_eq!((a.color_scopes.as_str(), a.swatches.as_slice()), ("constant.other.color", saved(1).swatches.as_slice()));
+        assert_eq!(a.map.heads, [40, 41]);
         let [pinned] = a.map.line(3) else { panic!("{:?}", a.map.above) };
         assert_eq!((pinned.start, pinned.end, pinned.scope), (4, 6, 1));
         assert_eq!(a.map.first, 40);

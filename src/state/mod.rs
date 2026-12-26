@@ -72,7 +72,7 @@ pub enum ClipboardJob {
     /// Put this text on the clipboard.
     Text(String),
 }
-use crate::workers::highlight::{Dirty, HighlightRequest};
+use crate::workers::highlight::{Dirty, FoldRequest, HighlightRequest};
 use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
@@ -3341,7 +3341,19 @@ impl AppState {
                 }
             }
             Action::SelectLine { tab, pos, add } => self.select_line(tab, pos, add),
-            Action::Fold { tab, at, how } => self.fold(tab, at, how),
+            Action::Fold { tab, at, how } => self.fold(tab, at, how, w),
+            Action::BlocksFound { doc, version, view, blocks } => {
+                if self.docs.get(doc).is_some_and(|doc| doc.version == version) && self.views.get(&view).is_some_and(|view| view.doc == doc) {
+                    self.refold(view, |folds, text, version, _| {
+                        for (head, end) in blocks {
+                            // Two carets may have been in one block.
+                            if folds.fold_at(head).is_none() {
+                                folds.fold_told(text, version, head, end);
+                            }
+                        }
+                    });
+                }
+            }
             Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
             Action::NextDiagnostic { tab, severity, back } => {
                 self.go_to_diagnostic(tab, severity, back)
@@ -4096,7 +4108,7 @@ impl AppState {
             let dialog = rfd::FileDialog::new()
                 .set_title(if folder { "New Folder" } else { "New File" })
                 .set_directory(&dir)
-                .set_file_name(if folder { "new-folder" } else { "name" });
+                .set_file_name(if folder { "folder" } else { "name" });
             if let Some(path) = dialog.save_file() {
                 let _ = tx.send(Action::CreatePath { path: crate::disk::real_folder(&path), dir: folder });
             }
@@ -4447,6 +4459,22 @@ impl AppState {
         if !self.is_shown(doc) {
             return;
         }
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        if document.highlights.inflight {
+            document.highlights.dirty = true;
+            return;
+        }
+        document.highlights.inflight = true;
+        if let Some(request) = self.highlight_request(doc) {
+            w.highlight.request(request);
+        }
+    }
+
+    /// What the colourer is told of a document, the edits since the last it was
+    /// told included: to be sent, or they are lost to it.
+    fn highlight_request(&mut self, doc: DocId) -> Option<HighlightRequest> {
         // Resolved here rather than on the worker, because both halves of it
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
@@ -4462,20 +4490,13 @@ impl AppState {
         let color_scopes = self.color_scopes();
         let results = self.results_segments(doc);
         let tab_width = self.docs.get(doc).map_or(1, |document| self.tab_width(document).max(1));
-        let Some(document) = self.docs.get_mut(doc) else {
-            return;
-        };
-        if document.highlights.inflight {
-            document.highlights.dirty = true;
-            return;
-        }
-        document.highlights.inflight = true;
+        let document = self.docs.get_mut(doc)?;
         let dirty = std::mem::replace(&mut document.dirty, Dirty::CLEAN);
         let (first, last) = document.highlight_window;
         let drawn = !document.colourer_answered()
             && !document.highlights.is_stale(document.version)
             && document.highlights.get().is_some_and(|map| map.covers(first, last, document.highlight_reach));
-        w.highlight.request(HighlightRequest {
+        Some(HighlightRequest {
             doc,
             version: document.version,
             language: document.language,
@@ -4506,7 +4527,7 @@ impl AppState {
             color_scopes,
             embeds: self.settings.embeds(),
             tab_width,
-        });
+        })
     }
 
     /// `language-tool.json` changed: the checker, its scopes, its ignore lists.
@@ -6482,7 +6503,7 @@ impl AppState {
     }
 
     /// Fold, unfold or toggle at each of the lines a fold command names.
-    fn fold(&mut self, tab: TabId, at: Option<usize>, how: tab::FoldOp) {
+    fn fold(&mut self, tab: TabId, at: Option<usize>, how: tab::FoldOp, w: &Workers) {
         // A view that does not fold does not fold from a chord either, or the
         // command would make folds the gutter has no arrow to undo.
         let folds = self
@@ -6499,10 +6520,12 @@ impl AppState {
         // What a server knows folds beside what the indentation says: a run of
         // imports, a comment.
         let doc = self.views.get(&tab).and_then(|view| self.docs.get(view.doc));
-        let lines: Vec<(usize, Option<(usize, usize)>)> =
-            lines.into_iter().map(|line| (line, doc.and_then(|doc| doc.block_around(line)))).collect();
+        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)));
+        let lines: Vec<_> = lines.into_iter().map(told).collect();
+        // Those only the colourer can find the block of.
+        let mut by_scope = Vec::new();
         self.refold(tab, |folds, text, version, tab_width| {
-            for (line, block) in lines {
+            for (line, block, opens) in lines {
                 // A line already folded, or hidden inside a fold, names that
                 // fold: the arrow in the gutter and a caret parked on a head
                 // both mean "this one".
@@ -6524,6 +6547,11 @@ impl AppState {
                 // which is what a person putting a caret in one meant.
                 let head = match fold::foldable(text, tab_width, line) {
                     true => Some(line),
+                    // The one it opens itself, rather than the one it is in.
+                    false if opens && block.is_none_or(|(head, _)| head < line) => {
+                        by_scope.push(line);
+                        continue;
+                    }
                     false => fold::enclosing(text, tab_width, line),
                 };
                 let read = head.and_then(|h| Some((h, fold::extent(text, tab_width, h)?)));
@@ -6531,10 +6559,17 @@ impl AppState {
                 match (read, block) {
                     (Some((head, end)), other) if other.is_none_or(|(other, _)| other <= head) => folds.fold(text, version, head, end),
                     (_, Some((head, end))) => folds.fold_told(text, version, head, end),
-                    _ => {}
+                    _ => by_scope.push(line),
                 }
             }
         });
+        if by_scope.is_empty() {
+            return;
+        }
+        let Some(doc) = self.views.get(&tab).map(|view| view.doc) else { return };
+        if let Some(text) = self.highlight_request(doc) {
+            w.highlight.fold(FoldRequest { view: tab, lines: by_scope, text: Box::new(text) });
+        }
     }
 
     /// The lines a fold command acts on: the one that was pointed at, or the

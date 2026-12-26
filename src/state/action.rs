@@ -1097,6 +1097,8 @@ pub enum Action {
     /// A file open in a buffer was looked for and is not there. The buffer
     /// keeps its text and becomes unsaved work: it is the only copy left.
     FileGone { path: PathBuf },
+    /// The blocks a fold command asked the colourer for, first and last line.
+    BlocksFound { doc: DocId, version: u64, view: TabId, blocks: Vec<(usize, usize)> },
     /// What branch the repository holding `dir` is on — `None` when there is
     /// no repository above it. Answered by folder rather than by document,
     /// because the question is about where the file *is*: every open document

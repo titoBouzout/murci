@@ -2158,9 +2158,14 @@ impl Document {
         }
     }
 
-    /// Whether a server says a block starts on a line.
+    /// Whether a block starts on a line whatever its indentation: a server says
+    /// so, or its scopes do.
     pub fn heads_block(&self, line: usize) -> bool {
-        self.blocks.binary_search_by_key(&line, |(head, _)| *head).is_ok()
+        self.blocks.binary_search_by_key(&line, |(head, _)| *head).is_ok() || self.opens_by_scope(line)
+    }
+
+    pub fn opens_by_scope(&self, line: usize) -> bool {
+        self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }
 
     /// The innermost block a line is in or heads. Reads every block starting

@@ -74,8 +74,30 @@
   // Program used by Open in Browser, such as "firefox" or "chromium". Empty uses the system's default.
   "browser": "",
 
-  // Programs to run on a file, offered by name under Run Tool…: [{"name": "Lint", "argv": ["eslint", "{path}"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. Bound by name with run_tool and {"name": "Lint"}.
-  "tools": [],
+  // Programs to run on a file or folder, offered by name under Run Tool…: [{"name": "Lint", "argv": ["eslint", "{path}"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. {new.zip} is a name for a file to make: beside it, with that extension, and never one that is taken. It runs in the file's folder. argv_linux, argv_macos and argv_windows are the command line for one system, in place of argv. Bound by name with run_tool and {"name": "Lint"}.
+  "tools": [
+    {
+      "argv": [
+        "zip",
+        "-q",
+        "-r",
+        "-y",
+        "{new.zip}",
+        "--",
+        "{name}"
+      ],
+      "argv_windows": [
+        "C:\\Windows\\System32\\tar.exe",
+        "-a",
+        "-c",
+        "-f",
+        "{new.zip}",
+        "--",
+        "{name}"
+      ],
+      "name": "Make Zip"
+    }
+  ],
 
   // Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor.
   "window_decorations": false,

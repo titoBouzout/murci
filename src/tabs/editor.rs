@@ -2117,15 +2117,19 @@ impl Page<'_> {
                 item.severity == Severity::Hint && (item.unused || item.deprecated)
             };
             for item in doc.diagnostics_over(line.line).filter(|item| !quiet(item)) {
-                let s = match item.line == line.line {
-                    true => doc.char_of_lsp(item.line, item.start_u16) - line.start,
-                    false => 0,
+                let goes_on = item.line != line.line;
+                let s = match goes_on {
+                    false => doc.char_of_lsp(item.line, item.start_u16) - line.start,
+                    true => line.text_from(),
                 };
                 let e = if item.end_line == line.line {
                     doc.char_of_lsp(item.end_line, item.end_u16) - line.start
                 } else {
                     n
                 };
+                if goes_on && e <= s {
+                    continue;
+                }
                 let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
                     continue;
                 };
@@ -3735,8 +3739,7 @@ fn underline(
     for (index, row) in layout.rows.iter().enumerate() {
         let line = &layout.lines[row.line];
         let (row_start, row_end) = (line.start + row.range.0, line.start + row.range.1);
-        let from = range.0.max(row_start);
-        let to = range.1.min(row_end);
+        let (from, to) = (line.underlined_from(range.0).max(row_start), range.1.min(row_end));
         if from >= to {
             continue;
         }
@@ -4087,6 +4090,21 @@ struct LineLayout {
 }
 
 impl LineLayout {
+    /// Where its text starts, its indentation passed over.
+    fn text_from(&self) -> usize {
+        let blank = self.chars.iter().take_while(|c| c.is_whitespace()).count() as u32;
+        self.cols.partition_point(|col| *col < blank)
+    }
+
+    /// Where a line under a range that starts at `start` is drawn from on this
+    /// one: not under the indentation of a line it only goes on over.
+    fn underlined_from(&self, start: usize) -> usize {
+        match start < self.start {
+            true => self.start + self.text_from(),
+            false => start,
+        }
+    }
+
     /// The column drawn at the left edge of the row starting at `row_start`:
     /// the row's own, less how far in it is drawn.
     fn base(&self, row_start: usize) -> u32 {
@@ -7769,6 +7787,19 @@ cccc"),
         // Past the end of the row clamps to the row, not to the line.
         let pos = Pos2::new(m.text_x0 + 400.0, y);
         assert_eq!(layout.char_at(&m, pos), 100 + 19);
+    }
+
+    /// A line under a range of many lines leaves their indentation alone, but
+    /// for the line it starts on, where it starts where it was said to.
+    #[test]
+    fn an_underline_going_on_starts_at_the_text() {
+        let line = |start: usize, text: &str| {
+            let Expanded { chars, cols, .. } = expand(text, 4, false);
+            LineLayout { line: 0, start, end: start + text.len(), chars, cols, marks: Vec::new(), clusters: Vec::new(), folded: None, indent: None, hang: 0 }
+        };
+        assert_eq!(line(10, "\t  ab").underlined_from(4), 13);
+        assert_eq!(line(10, "\t  ab").underlined_from(11), 11);
+        assert_eq!(line(10, "\t").underlined_from(4), 11);
     }
 
     /// A hover is a containment test, not a nearest-boundary one: the blank

@@ -9,6 +9,7 @@
 /// Upstream's own syntax tests, which are the only thing that says what these
 /// definitions are *supposed* to produce. Tests only — the corpus is not
 /// compiled into anything and the editor never reads it.
+pub mod blocks;
 #[cfg(test)]
 pub mod conformance;
 pub mod color;
@@ -178,6 +179,8 @@ pub struct HighlightMap {
     /// The lines above `first` that head a block going on into the window,
     /// ascending: a view pins them over its top (`fold::heads`).
     pub above: Vec<(usize, Box<[Span]>)>,
+    /// The lines of the window that open a block by their scopes, ascending.
+    pub heads: Vec<usize>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -780,6 +783,8 @@ pub struct SyntaxRules {
     /// block shifted to where the caret is and nothing else recomputed, which
     /// is what a language whose indentation is its syntax wants.
     pub indent_on_paste: Option<String>,
+    /// What opens and closes a block that folds however it is indented.
+    pub folds: Vec<blocks::Pair>,
 }
 
 /// The two lines the indent of a new line is worked out from.
