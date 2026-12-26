@@ -18,7 +18,7 @@ use ignore::WalkBuilder;
 use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use ropey::Rope;
-use notify_debouncer_full::{new_debouncer, DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache};
+use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, DebouncedEvent, Debouncer, NoCache};
 
 use crate::state::action::Action;
 use crate::state::paths::slashed;
@@ -502,6 +502,12 @@ pub fn spawn_checked(actions: Sender<Action>) -> FsHandle {
     spawn_with(actions, run_checked)
 }
 
+/// As a Mac follows.
+#[cfg(all(test, target_os = "linux"))]
+pub fn spawn_told(actions: Sender<Action>) -> FsHandle {
+    spawn_with(actions, run_told)
+}
+
 fn spawn_with(actions: Sender<Action>, run_tree: Run) -> FsHandle {
     let turns = Turns::default();
     let (tree, tree_rx) = crossbeam_channel::unbounded();
@@ -817,7 +823,7 @@ fn after(path: &Path, moves: &[(&Path, &Path)]) -> PathBuf {
 
 /// Whether two names are one file's for differing only in their capitals.
 fn is_recased(from: &Path, to: &Path) -> bool {
-    let folded = |path: &Path| path.to_string_lossy().to_lowercase();
+    let folded = |path: &Path| composed(&path.to_string_lossy()).to_lowercase();
     from != to && folded(from) == folded(to) && crate::disk::real(from).ok() == crate::disk::real(to).ok()
 }
 
@@ -880,7 +886,8 @@ impl FsRequest {
     }
 }
 
-type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
+/// Linux says which name became which by itself, and on a Mac the checker finds out.
+type FsDebouncer = Debouncer<RecommendedWatcher, NoCache>;
 
 /// What is worth waking the editor for, as one set the watcher thread can ask.
 ///
@@ -1034,14 +1041,14 @@ impl Watches {
 /// The watcher of one disk's folders, telling of what `interest` wants: written
 /// by the disk's thread when a scope changes what it wants, read by the
 /// watcher's own on every batch. The UI thread neither touches it nor waits.
-/// `replaced` is told of the watched folders that may be others by now.
-fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced: Sender<PathBuf>) -> Option<FsDebouncer> {
-    new_debouncer(
+/// `replaced` is told of the watched folders that may be others by now, and
+/// `tell` where to look, if somebody does.
+fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced: Sender<PathBuf>, tell: Option<Sender<HashSet<PathBuf>>>) -> Option<FsDebouncer> {
+    new_debouncer_opt(
         // Short enough that a file dropped in by a file manager shows up while
         // the user is still looking at the window, long enough that unpacking
         // an archive is a few listings rather than one per file.
-        Duration::from_millis(100),
-        None,
+        notify_debouncer_full::Config::default().with_timeout(Duration::from_millis(100)),
         move |res: DebounceEventResult| {
             // The watcher lost track. The kernel's queue overflowed, or a
             // backend went away and came back: events happened that will never
@@ -1061,6 +1068,15 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                 // for in answer is what has the watches put back.
                 for dir in wanted.lock().unwrap_or_else(|e| e.into_inner()).replaced(&events) {
                     let _ = replaced.send(dir);
+                }
+                if let Some(tell) = &tell {
+                    let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+                    let names = events.iter().flat_map(|event| &event.event.paths);
+                    let names: HashSet<PathBuf> = names.filter(|path| wanted.wants(path) || wanted.watched.iter().any(|dir| dir.starts_with(path))).cloned().collect();
+                    if !names.is_empty() {
+                        let _ = tell.send(names);
+                    }
+                    return;
                 }
                 // A rename another program performed, when the platform is
                 // kind enough to report both halves of it as one event. That
@@ -1108,6 +1124,7 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                 }
             }
         },
+        NoCache,
     )
     .ok()
 }
@@ -1115,7 +1132,17 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
 /// Listings and watches: the cheap half, kept on a thread of its own so the
 /// answer to "what is in this folder" is never behind a slow read or write.
 fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
-    follow(cfg!(windows).then(Checker::default), rx, actions, load, turn);
+    let checker = match () {
+        _ if cfg!(windows) => Some(Checker::default()),
+        _ if cfg!(target_os = "macos") => Some(Checker::told()),
+        _ => None,
+    };
+    follow(checker, rx, actions, load, turn);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn run_told(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
+    follow(Some(Checker::told()), rx, actions, load, turn);
 }
 
 #[cfg(test)]
@@ -1149,9 +1176,9 @@ fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, a
     }
 }
 
-/// With a `checker` nothing is watched: it looks, between one request and the
-/// next. So it is on Windows, on a disk other machines write on, which no
-/// system tells of, and where there are no watches left to take. On this thread, so that a folder has been looked at by the time the
+/// With a `checker` that is not told where, nothing is watched: it looks, between
+/// one request and the next. So it is on Windows, on a disk other machines write
+/// on, which no system tells of, and where there are no watches left to take. On this thread, so that a folder has been looked at by the time the
 /// listing asked for after it is read.
 fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
     let mut row: Option<Reporter> = None;
@@ -1160,20 +1187,28 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
     let mut debouncer: Option<FsDebouncer> = None;
     let mut watches = Watches::default();
     let (replaced, came_back) = crossbeam_channel::unbounded();
+    let (tell, told) = crossbeam_channel::unbounded();
 
     loop {
-        let next = match checker.as_ref().and_then(Checker::due) {
-            Some(due) => rx.recv_deadline(due),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        let first = match (next, &mut checker) {
-            (Ok(first), _) => first,
-            (Err(RecvTimeoutError::Timeout), Some(checker)) => {
-                let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
-                check(checker, &wanted, &mut row, &actions, &turn);
+        let due = checker.as_ref().and_then(Checker::due).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+        let first = crossbeam_channel::select_biased! {
+            recv(rx) -> first => match first {
+                Ok(first) => first,
+                Err(_) => return,
+            },
+            recv(told) -> names => {
+                if let (Some(checker), Ok(names)) = (&mut checker, names) {
+                    checker.tell(names);
+                }
                 continue;
             }
-            (Err(_), _) => return,
+            recv(due) -> _ => {
+                if let Some(checker) = &mut checker {
+                    let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
+                    check(checker, &wanted, &mut row, &actions, &turn);
+                }
+                continue;
+            }
         };
         // Fold in everything already queued: a burst that names the same
         // directory ten times is one listing, and a scope that redeclared
@@ -1200,7 +1235,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
                 }
                 FsRequest::Check => {
-                    checker.get_or_insert_default();
+                    checker.get_or_insert_default().look_by_itself();
                 }
                 FsRequest::Rewatch => rearm = true,
                 FsRequest::Attend(here) => {
@@ -1272,20 +1307,23 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
-        if checker.is_none() {
+        let is_told = checker.as_ref().is_some_and(Checker::is_told);
+        if checker.is_none() || is_told {
             let is_wanted = debouncer.is_some() || !watches.diff().1.is_empty();
             if debouncer.is_none() && is_wanted {
-                debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
+                debouncer = watcher(actions.clone(), interest.clone(), replaced.clone(), is_told.then(|| tell.clone()));
             }
             let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
             let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || came_back.contains(dir)));
             // Every watch the system allows is taken, by whichever programs.
             if is_wanted && !is_watched {
-                checker = Some(Checker::default());
+                checker.get_or_insert_default().look_by_itself();
             }
         }
         if let Some(checker) = &mut checker {
-            debouncer = None;
+            if !checker.is_told() {
+                debouncer = None;
+            }
             let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
             let _turn = take(&turn);
             checker.want(&wanted.whole, &wanted.files);
@@ -2798,6 +2836,9 @@ fn copy_file(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<(
     copying.making(to);
     if size <= CHUNK {
         std::fs::copy(from, to)?;
+        // Made as a clone of the other, which leaves the access list out.
+        #[cfg(target_os = "macos")]
+        crate::disk::copy_attributes(&std::fs::File::open(from)?, &std::fs::File::open(to)?, libc::COPYFILE_ACL)?;
         copying.task.advance(size, name);
         return Ok(());
     }

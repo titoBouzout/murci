@@ -2,6 +2,9 @@
 //! write on, and once the system has no more watches: the folders on screen and
 //! the files that are open, looked at over and over.
 //!
+//! On a Mac there is a watcher, and it only says where to look: it tells of a
+//! name that something happened to it once, not what, nor which name became which.
+//!
 //! A watcher on Windows keeps each folder it watches open, and Windows renames no
 //! folder with something open beneath it: showing `a/b` in the sidebar would
 //! keep everybody, the file manager included, from renaming `a`. Watching the
@@ -77,6 +80,22 @@ pub struct Checker {
     followed: HashMap<PathBuf, (PathBuf, Stamp)>,
     next: Instant,
     is_away: bool,
+    /// Where a watcher says to look, when there is one.
+    told: Option<Told>,
+}
+
+/// What has happened since the last round, as a watcher tells it.
+#[derive(Default)]
+struct Told {
+    names: HashSet<PathBuf>,
+    /// It lost track: anything may have.
+    anything: bool,
+}
+
+impl Told {
+    fn is_empty(&self) -> bool {
+        self.names.is_empty() && !self.anything
+    }
 }
 
 impl Default for Checker {
@@ -89,11 +108,34 @@ impl Default for Checker {
             followed: HashMap::new(),
             next: Instant::now(),
             is_away: false,
+            told: None,
         }
     }
 }
 
 impl Checker {
+    /// One that looks only where a watcher tells it to.
+    pub fn told() -> Checker {
+        Checker { told: Some(Told::default()), ..Checker::default() }
+    }
+
+    pub fn is_told(&self) -> bool {
+        self.told.is_some()
+    }
+
+    /// Something happened to these.
+    pub fn tell(&mut self, names: HashSet<PathBuf>) {
+        if let Some(told) = &mut self.told {
+            told.names.extend(names);
+        }
+    }
+
+    /// Nobody tells it any more.
+    pub fn look_by_itself(&mut self) {
+        self.told = None;
+        self.hurry();
+    }
+
     /// Look at these and nothing else: each of `folders` for all that is in it,
     /// and each of `files` for itself. What is new is looked at now, so that
     /// what is read after this is never older than what it is compared with. But
@@ -128,7 +170,7 @@ impl Checker {
     /// is shown what they did there at once.
     pub fn attend(&mut self, here: bool) {
         self.is_away = !here;
-        if here {
+        if here && !self.is_told() {
             self.hurry();
         }
     }
@@ -136,12 +178,16 @@ impl Checker {
     /// Start the next round now.
     pub fn hurry(&mut self) {
         self.next = Instant::now();
+        if let Some(told) = &mut self.told {
+            told.anything = true;
+        }
     }
 
     /// When there is something to do next, if ever.
     pub fn due(&self) -> Option<Instant> {
         match self.round {
             Some(_) => Some(Instant::now()),
+            None if let Some(told) = &self.told => (!told.is_empty()).then(Instant::now),
             None => (!self.is_idle()).then_some(self.next),
         }
     }
@@ -187,10 +233,15 @@ impl Checker {
         (round.changes != Changes::default()).then_some(round.changes)
     }
 
-    fn start(&self) -> Round {
-        let files = self.files.keys().cloned().map(Look::File);
+    fn start(&mut self) -> Round {
+        let told = self.told.as_mut().map(std::mem::take).filter(|told| !told.anything);
+        // A name is in the folder it is in, and everything below it went where it did.
+        let is_wanted = |path: &Path, or_in_it: bool| {
+            told.as_ref().is_none_or(|told| path.ancestors().any(|above| told.names.contains(above)) || or_in_it && told.names.iter().any(|name| name.parent() == Some(path)))
+        };
+        let files = self.files.keys().filter(|path| is_wanted(path, false)).cloned().map(Look::File);
         Round {
-            left: files.chain(self.every_folder()).collect(),
+            left: files.chain(self.folders.keys().filter(|path| is_wanted(path, true)).cloned().map(Look::Folder)).collect(),
             changes: Changes::default(),
             gone: BTreeMap::new(),
             came: HashMap::new(),

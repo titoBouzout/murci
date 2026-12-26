@@ -50,7 +50,8 @@ impl On {
     /// Begin a round with these folders, in this order, and look at the first.
     fn begin_with(&mut self, order: &[&str]) {
         let left = order.iter().rev().map(|dir| Look::Folder(self.at(dir))).collect();
-        self.checker.round = Some(Round { left, ..self.checker.start() });
+        let round = self.checker.start();
+        self.checker.round = Some(Round { left, ..round });
         assert!(self.checker.step().is_none());
     }
 
@@ -521,7 +522,8 @@ fn a_thousand_files_moved_together_are_each_followed() {
     assert_eq!(on.round().moved, wanted);
 }
 
-/// A name need not be text.
+/// A name need not be text, but on a Mac's own disks.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_name_that_is_not_unicode_is_followed() {
     #[cfg(unix)]

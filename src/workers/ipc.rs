@@ -642,7 +642,8 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         let (tx, _rx) = unbounded();
         assert!(listen(&deep.join("w-1.sock"), crate::workers::desktops::spawn(tx.clone())).is_none(), "this system binds a longer one");
-        let near = reachable(deep, || crate::testing::temp_root().to_path_buf());
+        // By the name the system has for it, which on a Mac is shorter than its own.
+        let near = reachable(deep, || std::env::temp_dir().join(crate::testing::temp_root().file_name().unwrap()));
         std::fs::create_dir_all(&near).unwrap();
         let socket = near.join("w-1.sock");
         let _heard = listen(&socket, crate::workers::desktops::spawn(tx)).unwrap();
@@ -717,8 +718,9 @@ mod tests {
         let Ok(Action::Launched { held: Some(waiter), .. }) = next() else { panic!("nobody is waiting") };
         let mut byte = [0u8];
         assert!(stream.read(&mut byte).is_err(), "it went on too early");
-        drop(waiter);
+        // Before: a Mac refuses it once nobody is on the other end.
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        drop(waiter);
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
     }
 

@@ -75,7 +75,7 @@ fn one_buffer_a_file(folder: &Path) {
         settle(&mut state, &w, &rx);
         assert_eq!(state.docs.len(), if is_one { 1 } else { 2 }, "{} in {}", other.escape_unicode(), folder.display());
         // By the name the sidebar lists it under, or neither knows the other.
-        let listed: Vec<PathBuf> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+        let listed: Vec<PathBuf> = crate::disk::listed(folder).unwrap().map(|(name, _)| folder.join(name)).collect();
         for doc in state.docs.values() {
             let path = doc.path.as_ref().unwrap();
             assert!(listed.iter().any(|name| name.as_os_str() == path.as_os_str()), "{path:?} is not in {listed:?}");
@@ -165,7 +165,7 @@ fn what_others_do_is_seen_on_every_kind_of_disk() {
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::ShowTreeRoot { path: folder.clone(), window: None, reveal: None }, &w);
-        open_in(&mut state, &w, &rx, &inside.join("\u{e9}.txt"));
+        open_in(&mut state, &w, &rx, &crate::disk::real(&inside.join("\u{e9}.txt")).unwrap());
         let rows = |state: &AppState| state.win().tree.rows(&state.tree_cache).iter().map(|row| row.entry.path.clone()).filter(|path| *path != folder).collect::<Vec<_>>();
         let listed = |state: &AppState| rows(state).into_iter().find(|path| path.is_dir());
         until(&mut state, &w, &rx, "the folder", |state| listed(state).is_some());

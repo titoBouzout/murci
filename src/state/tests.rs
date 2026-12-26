@@ -3196,8 +3196,11 @@
                 std::fs::create_dir_all(root.join(dir)).unwrap();
             }
             let (mut w, rx) = Workers::new();
-            if how == Follow::Checked {
-                w.fs = crate::workers::fs::spawn_checked(w.actions.clone());
+            match how {
+                Follow::Here => {}
+                Follow::Checked => w.fs = crate::workers::fs::spawn_checked(w.actions.clone()),
+                #[cfg(target_os = "linux")]
+                Follow::Told => w.fs = crate::workers::fs::spawn_told(w.actions.clone()),
             }
             let mut shown = ShownFolder { state: AppState::default(), w, rx, root, how };
             shown.state.apply(shown_root(shown.root.clone()), &shown.w);
@@ -3255,14 +3258,21 @@
         }
     }
 
-    /// How the disk is followed: as it is here, or as it is on Windows.
+    /// How the disk is followed: as it is here, as it is on Windows, or as it is on a Mac.
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Follow {
         Here,
         Checked,
+        #[cfg(target_os = "linux")]
+        Told,
     }
 
-    const EITHER: [Follow; 2] = [Follow::Here, Follow::Checked];
+    const EITHER: [Follow; if cfg!(target_os = "linux") { 3 } else { 2 }] = [
+        Follow::Here,
+        Follow::Checked,
+        #[cfg(target_os = "linux")]
+        Follow::Told,
+    ];
 
     /// A folder taken away and made again is another folder under that name:
     /// it and the open ones in it are listed and watched as they are now.

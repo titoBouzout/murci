@@ -1687,14 +1687,14 @@ mod tests {
         assert_eq!(view.offset_for(Ask::Show, 0.0, 9, 3), 100.0);
     }
 
-    /// Ctrl+click picks one more row and a drag with Ctrl held picks none,
-    /// pressed before the drag or during it.
+    /// Ctrl+click (⌘ on a Mac) picks one more row and a drag with it held picks
+    /// none, pressed before the drag or during it.
     #[test]
     fn dragging_with_ctrl_held_leaves_the_selection_alone() {
         use crate::state::action::Action;
         use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
         let (w, _rx) = crate::workers::Workers::new();
-        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl = Modifiers { ctrl: cfg!(not(target_os = "macos")), mac_cmd: cfg!(target_os = "macos"), command: true, ..Default::default() };
         for (held, dragged) in [(ctrl, false), (ctrl, true), (Modifiers::NONE, true)] {
             let mut state = crate::state::AppState::default();
             let root = std::path::PathBuf::from("/dragged");

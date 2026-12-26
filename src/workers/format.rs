@@ -949,7 +949,7 @@ mod tests {
     fn cat() -> (std::path::PathBuf, Vec<String>) {
         match cfg!(windows) {
             true => (system("findstr.exe"), vec!["^".into()]),
-            false => ("/usr/bin/cat".into(), Vec::new()),
+            false => ("/bin/cat".into(), Vec::new()),
         }
     }
 

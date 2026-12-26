@@ -36,7 +36,8 @@ cite them, so they stay, and nothing new gets one.
   nobody could rename what is above it. The same folders and the open files are
   looked at every so often instead (`src/workers/check.rs`), with nothing left
   open in between. So is, on any system, a disk other machines write on
-  (`disks::is_remote`), and everything once the system has no more watches. What is new in one way of following is tested in both
+  (`disks::is_remote`), and everything once the system has no more watches. A Mac's watcher does not say
+  what happened, so there it only says where to look. What is new in one way of following is tested in both
   (`Follow` in `src/state/tests.rs`).
 
 What enforces it:
