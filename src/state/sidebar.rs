@@ -42,7 +42,7 @@ impl AppState {
                 // stays where it is.
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -145,7 +145,7 @@ impl AppState {
     pub(super) fn ask_for_folder(&mut self, then: Box<Action>, w: &Workers) {
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -163,7 +163,7 @@ impl AppState {
     pub(super) fn open_folder_dialog(&mut self, w: &Workers) {
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -365,7 +365,7 @@ impl AppState {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(format!("Rename {name}"))
                         .set_file_name(&name);
@@ -390,7 +390,7 @@ impl AppState {
                     .unwrap_or_default();
                 // Copies want a name of their own, so this asks for one the
                 // same way a rename does — off the UI thread.
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(format!("Duplicate {name}"))
                         .set_file_name(suggest_copy_name(&name));

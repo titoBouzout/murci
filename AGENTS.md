@@ -305,7 +305,7 @@ holder.
    `make test`, and the syntax tests when relevant. **No test may touch the
    clipboard** outside `make clipboard`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
-   files on the clipboard, Super, a Mac's Control-click), `vendor/winit` (Wayland `wl_data_device` both
+   files on the clipboard, Super, a Mac's Control-click, saying a copy failed), `vendor/winit` (Wayland `wl_data_device` both
    ways, `xdg-session-management-v1`, the activation token) and
    `vendor/ferroni` (our open PR to it, byte for byte)
    are upstream plus changes marked

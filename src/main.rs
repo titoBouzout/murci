@@ -27,6 +27,12 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if is_done { 0 } else { 1 });
     }
     #[cfg(windows)]
+    if let [_, asked, text, path] = std::env::args_os().collect::<Vec<_>>().as_slice()
+        && asked == workers::os::windows::WRITE
+    {
+        std::process::exit(workers::os::windows::write_for(text.as_ref(), path.as_ref()));
+    }
+    #[cfg(windows)]
     if let Some(folder) = user::dir() {
         app::on_windows::print_to(&folder.join("log.txt"));
     }

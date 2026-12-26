@@ -1,8 +1,8 @@
 # The mouse and keyboard of this desktop, and what is on it. Nothing is clicked
 # or typed unless what is under the pointer, or in front, is what was meant.
-Add-Type -AssemblyName System.Windows.Forms, UIAutomationClient, UIAutomationTypes
-Add-Type @'
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices; using System.Text; using System.Threading;
 public struct Box { public int Left, Top, Right, Bottom; public int Width { get { return Right - Left; } } public int Height { get { return Bottom - Top; } } public override string ToString() { return Left + "," + Top + " " + Width + "x" + Height; } }
 public struct Spot { public int X, Y; }
 public static class Desk {
@@ -49,6 +49,69 @@ public static class Desk {
     keybd_event(key, (byte)MapVirtualKey(key, 0), (down ? 0u : 2u) | (far ? 1u : 0u), UIntPtr.Zero);
   }
   public static void Layout(IntPtr window, string id) { PostMessage(window, 0x50, IntPtr.Zero, LoadKeyboardLayout(id, 1)); }
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr window);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  // Have the clipboard for a window, so that nobody else can, until `let` is set.
+  public static ManualResetEvent HoldClipboard(IntPtr window) {
+    var let = new ManualResetEvent(false); var has = new ManualResetEvent(false); bool held = false;
+    new Thread(() => { for (int i = 0; i < 100 && !(held = OpenClipboard(window)); i++) Thread.Sleep(10); has.Set(); if (held) { let.WaitOne(30000); CloseClipboard(); } }) { IsBackground = true }.Start();
+    has.WaitOne();
+    if (!held) throw new Exception("the clipboard could not be had");
+    return let;
+  }
+  // The scale of the main screen, in steps from the one Windows would have.
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint what, int a, IntPtr b, uint c);
+  public static void Scale(int step) { SystemParametersInfo(0x9F, step, IntPtr.Zero, 1); }
+  [StructLayout(LayoutKind.Sequential)] struct Finger {
+    public uint Kind, Id, Frame, Flags; public IntPtr Device, Window; public Spot At, Fine, Raw, RawFine;
+    public uint Time, History; public int Data; public uint Keys; public ulong Count; public uint Change, Blank;
+    public uint TouchFlags, TouchMask; public Box Contact, RawContact; public uint Angle, Pressure;
+  }
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InitializeTouchInjection(uint count, uint shown);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InjectTouchInput(uint count, [In] Finger[] fingers);
+  static bool hasFinger;
+  // A finger put down on the first place, moved through the others and lifted.
+  public static void Touch(int[] xs, int[] ys) {
+    if (!hasFinger) { if (!InitializeTouchInjection(1, 3)) throw new Exception("no touch: " + Marshal.GetLastWin32Error()); hasFinger = true; }
+    for (int i = 0; i <= xs.Length; i++) {
+      int at = Math.Min(i, xs.Length - 1), x = xs[at], y = ys[at];
+      uint flags = i == 0 ? 0x10006u : i < xs.Length ? 0x20006u : 0x40000u;
+      var finger = new Finger { Kind = 2, Flags = flags, At = new Spot { X = x, Y = y }, TouchMask = 7, Angle = 90, Pressure = 32000,
+        Contact = new Box { Left = x - 2, Top = y - 2, Right = x + 2, Bottom = y + 2 } };
+      if (!InjectTouchInput(1, new[] { finger })) throw new Exception("touch " + i + ": " + Marshal.GetLastWin32Error());
+      Thread.Sleep(20);
+    }
+  }
+  // How light the inside of what window of a process opens next is on the
+  // screen, a look at a time from when it is there: `light/looked at`.
+  public static Func<string[]> Light(int process, int milliseconds) {
+    var known = new List<IntPtr>();
+    EnumWindows((one, with) => { if (IsWindowVisible(one)) known.Add(one); return true; }, IntPtr.Zero);
+    var seen = new List<string>(); var over = new ManualResetEvent(false); Exception failed = null;
+    new Thread(() => {
+      try {
+        InPixels();
+        var end = DateTime.Now.AddMilliseconds(milliseconds); IntPtr window = IntPtr.Zero;
+        while (DateTime.Now < end) {
+          if (window == IntPtr.Zero) {
+            EnumWindows((one, with) => { Box box; if (IsWindowVisible(one) && !known.Contains(one) && (process == 0 ? OwnerName(one) == "murci" : Owner(one) == process) && GetWindowRect(one, out box) && box.Width > 300) window = one; return true; }, IntPtr.Zero);
+            if (window == IntPtr.Zero) { Thread.Sleep(1); continue; }
+          }
+          Box at; if (!GetWindowRect(window, out at)) break;
+          int wide = at.Width - 60, high = at.Height - 60, light = 0;
+          using (var picture = new Bitmap(wide, high)) {
+            using (var to = Graphics.FromImage(picture)) to.CopyFromScreen(at.Left + 30, at.Top + 30, 0, 0, picture.Size);
+            for (int i = 0; i < 100; i++) { var one = picture.GetPixel((i % 10) * (wide - 1) / 9, (i / 10) * (high - 1) / 9); if (one.G > 150) light++; }
+          }
+          seen.Add(light.ToString());
+        }
+      } catch (Exception why) { failed = why; }
+      over.Set();
+    }) { IsBackground = true }.Start();
+    return () => { over.WaitOne(); if (failed != null) throw failed; return seen.ToArray(); };
+  }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Box box);
+  static string OwnerName(IntPtr window) { try { return System.Diagnostics.Process.GetProcessById(Owner(window)).ProcessName; } catch (ArgumentException) { return ""; } }
   // What Windows sends when the user logs off: may it end, and it ends.
   public static bool LogOff(IntPtr[] windows) {
     foreach (var window in windows) if (SendMessage(window, 0x11, IntPtr.Zero, IntPtr.Zero) == IntPtr.Zero) return false;
@@ -60,7 +123,7 @@ public static class Desk {
 [Desk]::InPixels()
 
 $Named = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; altgr = 0xA5; win = 0x5B; enter = 13; escape = 27; space = 32; delete = 0x2E; left = 0x25; up = 0x26; right = 0x27; down = 0x28
-  f6 = 0x75; f7 = 0x76; f8 = 0x77; hangul = 0x15; plus = 0xBB }
+  f6 = 0x75; f7 = 0x76; f8 = 0x77; hangul = 0x15; plus = 0xBB; comma = 0xBC; back = 8; home = 0x24 }
 
 function Until([scriptblock]$is, [string]$what, [double]$seconds = 8) {
   $end = (Get-Date).AddSeconds($seconds)

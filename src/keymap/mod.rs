@@ -1142,6 +1142,12 @@ mod tests {
             vendored.contains("if self.control_click { egui::PointerButton::Secondary }"),
             "the patch is not in force: a Mac's Control-click is a left click — see vendor/PATCH.md"
         );
+        let clipboard = include_str!("../../vendor/egui-winit/src/clipboard.rs");
+        assert!(
+            clipboard.contains("self.not_copied = Some(err.to_string());")
+                && vendored.contains(&format!("egui::Id::unique({:?})", crate::app::NOT_COPIED)),
+            "the patch is not in force: a copy that failed says nothing — see vendor/PATCH.md"
+        );
     }
 
     /// The ordinary three, and nothing beside them. Cut and copy are not bound

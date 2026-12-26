@@ -1278,6 +1278,11 @@ impl State {
             match command {
                 egui::OutputCommand::CopyText(text) => {
                     self.clipboard.set_text(text);
+                    // MURCI PATCH: said where the program can find it.
+                    if let Some(why) = self.clipboard.not_copied.take() {
+                        self.egui_ctx.data_mut(|data| data.insert_temp(egui::Id::unique("murci_not_copied"), why));
+                        self.egui_ctx.request_repaint();
+                    }
                 }
                 egui::OutputCommand::TextSelectionSettled(text) => {
                     self.clipboard.set_primary_text(text);

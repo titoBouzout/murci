@@ -3283,6 +3283,31 @@
         }
     }
 
+    /// A link in the sidebar that is made to lead elsewhere shows what is there.
+    #[test]
+    fn a_link_that_leads_elsewhere_is_followed() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link;
+        #[cfg(windows)]
+        use crate::workers::fs::junction::make as link;
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-link", &["one/old", "two/new"]);
+            let (one, two, at) = (shown.root.join("one"), shown.root.join("two"), shown.root.join("way"));
+            link(&one, &at).unwrap();
+            shown.until_rows(&["one", "two", "way"]);
+            shown.toggle("way");
+            shown.until_rows(&["one", "two", "way", "way/old"]);
+            #[cfg(unix)]
+            crate::workers::delete::file(&at).unwrap();
+            #[cfg(windows)]
+            crate::workers::delete::empty_dir(&at).unwrap();
+            link(&two, &at).unwrap();
+            shown.until_rows(&["one", "two", "way", "way/new"]);
+            std::fs::create_dir(two.join("newer")).unwrap();
+            shown.until_rows(&["one", "two", "way", "way/new", "way/newer"]);
+        }
+    }
+
     /// The same with nothing seen in between, which is one change to the watcher.
     #[test]
     fn a_folder_replaced_at_once_is_still_followed() {

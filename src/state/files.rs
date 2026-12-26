@@ -882,7 +882,7 @@ impl AppState {
         let tx = w.actions.clone();
         let start = self.cwd();
         let suggested = document.title();
-        ask_the_desktop(move || {
+        ask_the_desktop(&w.actions, move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
             // Made here rather than where it was chosen: the scratch folder is
             // a filesystem call and `cwd` answers on the UI thread. A folder
@@ -1080,7 +1080,7 @@ impl AppState {
                 // Dialogs block; never on the UI thread.
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                ask_the_desktop(move || {
+                ask_the_desktop(&w.actions, move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);

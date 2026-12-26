@@ -1795,3 +1795,36 @@ fn no_order_of_moves_and_saves_puts_a_file_in_two_places() {
         }
     }
 }
+
+/// What only an administrator may write is offered to one: the text stays
+/// unsaved until it is written, and a tab closing over it waits.
+#[test]
+fn a_save_that_is_denied_offers_to_ask_an_administrator() {
+    for said in [None, Some("Save as Administrator"), Some("Cancel")] {
+        let (mut state, w, _rx, paths) = opened(&[("denied.txt", b"was here\n")]);
+        let tab = view_of(&state, &paths[0]);
+        type_in(&mut state, &w, tab, "typed ");
+        state.apply(Action::SaveAndCloseView(tab), &w);
+        let save = *state.saving.keys().next().unwrap();
+        let failed = Action::SaveFailed { save, path: paths[0].clone(), error: "no".into(), is_denied: said.is_some() };
+        state.apply(failed, &w);
+        assert!(state.saving.is_empty() && state.views.contains_key(&tab));
+        let Some(said) = said else {
+            assert!(state.win().dialog.is_none(), "nobody else could write it either");
+            continue;
+        };
+        let dialog = state.win().dialog.as_ref().unwrap();
+        assert_eq!(dialog.buttons[dialog.default].caption, "Cancel");
+        assert_eq!(dialog.paths, [paths[0].display().to_string()]);
+        let button = dialog.buttons.iter().position(|button| button.caption == said).unwrap();
+        state.apply(Action::AnswerDialog(button), &w);
+        let is_asked = said != "Cancel";
+        assert_eq!(state.saving.len(), usize::from(is_asked));
+        assert!(state.docs[state.views[&tab].doc].edited());
+        if is_asked {
+            let save = *state.saving.keys().next().unwrap();
+            state.apply(Action::FileSaved { save, path: paths[0].clone(), disk: None, made: None }, &w);
+            assert!(!state.views.contains_key(&tab), "closed once it is written");
+        }
+    }
+}

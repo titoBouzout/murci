@@ -314,7 +314,7 @@ before.
 # vendor/egui-winit
 
 A copy of the `egui-winit` crate with **a few small changes**: the
-paste chord below, the Super key and a Mac's Control-click (further down). Everything else is
+paste chord below, the Super key, a Mac's Control-click and a copy that fails (further down). Everything else is
 upstream byte for byte.
 
 `Cargo.toml` points at it with
@@ -508,6 +508,13 @@ If you want it back without the patch, bind another chord to `paste` and to
 on Linux. The commands are unchanged, so it is two lines in the two keymaps and
 nothing in Rust.
 
+
+## A copy that fails
+
+Windows lets one program at a time use the clipboard, and `Clipboard::set_text`
+only logged that it was refused. It keeps the reason in `not_copied`, and
+`State` leaves it in egui's memory under `murci_not_copied`, where `src/app.rs`
+finds it on the next frame and tells the user.
 
 ---
 

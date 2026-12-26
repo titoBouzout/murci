@@ -225,6 +225,11 @@ windows-sys = { version = "0.61.2", features = [
 # Which names Windows can only say in its long form: `disk::spelled`.
 dunce = "1.0.5"
 
+# What `rfd` says of a dialog it could not show, which it says nowhere else:
+# `workers::os::dialogs`. Already in the tree, under it.
+[target.'cfg(target_os = "linux")'.dependencies.log]
+version = "0.4.35"
+
 # glibc keeps what is freed: `workers::release` asks it to give that back. And
 # what a Mac keeps beside a file's bytes: `disk::dress`. Already in the tree,
 # under nearly everything.

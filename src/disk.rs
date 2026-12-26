@@ -141,7 +141,7 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
     }
     drop(open);
     let beside = target.parent().and_then(|folder| create_in(folder, true).ok());
-    let replaces = beside.as_ref().is_some_and(|(_, file)| replaceable(&target, &held) && dress(file, &target, &held));
+    let replaces = beside.as_ref().is_some_and(|(new, file)| replaceable(&target, &held) && has_one_owner(new, &target) && dress(file, &target, &held));
     let (new, file) = match beside {
         Some(beside) => beside,
         None => create_in(&std::env::temp_dir(), true)?,
@@ -165,6 +165,14 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
     }
 }
 
+/// The whole text in a file of its own, for another process to put in its
+/// place. Whoever asks for it takes it away again, with [`discard`].
+#[cfg(windows)]
+pub fn aside(write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<PathBuf> {
+    let (path, file) = create_in(&std::env::temp_dir(), true)?;
+    filled(&path, file, &write).map(|()| path)
+}
+
 /// The whole text in a file of our own and on the disk, or no such file.
 fn filled(path: &Path, file: std::fs::File, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     let written = through(&file, write).and_then(|()| file.sync_all());
@@ -174,7 +182,7 @@ fn filled(path: &Path, file: std::fs::File, write: &impl Fn(&mut dyn Write) -> i
 }
 
 /// What is left behind costs its room and nothing else.
-fn discard(path: &Path) {
+pub fn discard(path: &Path) {
     let _ = crate::workers::delete::file(path);
 }
 
@@ -243,21 +251,52 @@ fn take_over(new: &Path, old: &Path) -> io::Result<()> {
     std::fs::rename(new, old)
 }
 
+/// A name for Windows' own functions, as long as it is: `std`'s see to that.
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let whole = forms(path).map_or_else(|| path.as_os_str().to_os_string(), |(_, long, rest)| {
+        let mut whole = long.into_os_string();
+        whole.push(rest.as_os_str());
+        whole
+    });
+    whole.encode_wide().chain([0]).collect()
+}
+
+/// Whose a file is, as Windows says it.
+#[cfg(windows)]
+fn owner(path: &Path) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::{GetFileSecurityW, OWNER_SECURITY_INFORMATION};
+    let (path, mut said, mut long) = (wide(path), Vec::new(), 0);
+    // Asked how long the answer is, and then for it.
+    for _ in 0..2 {
+        said.resize(long as usize, 0u8);
+        // SAFETY: the name ends in a zero, and no more is written than there is room for.
+        if unsafe { GetFileSecurityW(path.as_ptr(), OWNER_SECURITY_INFORMATION, said.as_mut_ptr().cast(), long, &mut long) } != 0 {
+            return Ok(said);
+        }
+    }
+    Err(io::Error::last_os_error())
+}
+
+/// Whether both are the same user's. What an administrator makes is all the
+/// administrators'; one that cannot be asked is taken for the same.
+#[cfg(windows)]
+fn has_one_owner(new: &Path, old: &Path) -> bool {
+    !matches!((owner(new), owner(old)), (Ok(new), Ok(old)) if new != old)
+}
+
+/// [`dress`] sees to it.
+#[cfg(not(windows))]
+fn has_one_owner(_new: &Path, _old: &Path) -> bool {
+    true
+}
+
 /// The new file takes the name of the old and all else it is: who may do what
 /// with it, its other streams, when it was made. Refused, both are left there.
 #[cfg(windows)]
 fn take_over(new: &Path, old: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
-    let wide = |path: &Path| {
-        // As long as it is: this is not one of `std`'s, which see to that.
-        let whole = forms(path).map_or_else(|| path.as_os_str().to_os_string(), |(_, long, rest)| {
-            let mut whole = long.into_os_string();
-            whole.push(rest.as_os_str());
-            whole
-        });
-        whole.encode_wide().chain([0]).collect::<Vec<u16>>()
-    };
     let (old, new) = (wide(old), wide(new));
     // SAFETY: both names end in a zero and outlive the call.
     match unsafe { ReplaceFileW(old.as_ptr(), new.as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null()) } {

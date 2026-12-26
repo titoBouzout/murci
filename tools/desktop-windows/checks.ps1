@@ -57,6 +57,22 @@ function Answer([string]$button) {
   $box = Until { $box = $found.Current.BoundingRectangle; if ($box.Width -gt 0) { $box } } "'$button' to be drawn"
   Click $window ([int]($box.X + $box.Width / 2)), ([int]($box.Y + $box.Height / 2))
 }
+# Whether some text that starts so is anywhere in the window.
+function Said { [Windows.Automation.AutomationElement]::FromHandle($window).FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } }
+function Says([string]$start) { @(Said | Where-Object { $_ -like "$start*" }).Count -gt 0 }
+# Purple all over the screen, so that nothing behind a window is light.
+function Backdrop {
+  $script:behind = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; WindowState = 'Maximized'; BackColor = 'Purple'; ShowInTaskbar = $false }
+  $behind.Show(); 1..5 | ForEach-Object { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 }
+}
+# A window that opens has something else than white in it from the start.
+function Not-Light($looks, [string]$what) {
+  $seen = $looks.Invoke()
+  if ($seen.Count -lt 5) { throw "$what was looked at $($seen.Count) times" }
+  if (@($seen | Where-Object { [int]$_ -gt 50 }).Count) { throw "$what was light: of a hundred places, $($seen -join ' ')" }
+}
+# What only an administrator may write, and all may read.
+function Deny([string]$file) { icacls $file /inheritance:r /grant '*S-1-5-32-544:F' '*S-1-5-32-545:R' /Q | Out-Null; if ($LASTEXITCODE) { throw "icacls $LASTEXITCODE" } }
 function In-Front([string]$title) { Until { [Desk]::Title($window).StartsWith("$title ") } "'$title' in the title, which is '$([Desk]::Title($window))'" | Out-Null }
 function Saved([string]$meant) {
   Press $window 'ctrl+s'
@@ -242,11 +258,21 @@ $checks = [ordered]@{
       Start-Sleep -Milliseconds 1500; Start-Murci
       [Desk]::Layout($window, '00000412'); Start-Sleep -Milliseconds 1500
       # It starts in Latin or in Korean letters, as it was left: the other one, then.
-      foreach ($last in $false, $true) {
+      # The first time since Windows started it takes a while to be there.
+      foreach ($last in $false, $false, $false, $true) {
         Press $window 'd', 'k', 's', 's', 'u', 'd', 'enter'
         try { Saved "$([char]0xC548)$([char]0xB155)`n"; break } catch { if ($last) { throw } }
         Press $window 'ctrl+a', 'delete', 'hangul'; Start-Sleep -Milliseconds 300
       }
+      # Backspace takes a letter off the syllable, and not the syllable.
+      Press $window 'ctrl+a', 'delete', 'd', 'k', 's', 'back', 'enter'
+      Saved "$([char]0xC544)`n"
+      # One going on when another window is gone to is written, and once.
+      Press $window 'ctrl+a', 'delete', 'd', 'k', 's'
+      Explorer $drop; Click $beside (Blank)
+      Start-Sleep -Milliseconds 400
+      Click $window (Bar)
+      Saved "$([char]0xC548)`n"
     } finally {
       [Desk]::Layout($window, '00000409')
       Set-WinUserLanguageList $before -Force -WarningAction SilentlyContinue
@@ -261,6 +287,128 @@ $checks = [ordered]@{
     if ((Get-Content -Raw "$user\settings\settings.json") -notmatch '"zoom": 1\.1') { throw 'the zoom was not kept' }
     Open-Murci 'two.txt'
     Saved "typed`n"
+  }
+  'no window is white before it is drawn' = {
+    Stop-Murci; Backdrop
+    try {
+      # What would be: a window that is white, which has to be noticed.
+      $looks = [Desk]::Light($PID, 1500)
+      $white = New-Object Windows.Forms.Form -Property @{ Text = 'white'; Width = 700; Height = 500; BackColor = 'White'; TopMost = $true }
+      $white.Show(); 1..20 | ForEach-Object { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 }
+      $noticed = ''; try { Not-Light $looks 'white' } catch { $noticed = "$_" }
+      $white.Close(); if ($noticed -notlike 'white was light*') { throw "a white window goes unnoticed: $noticed" }
+      $looks = [Desk]::Light(0, 6000)
+      Open-Murci 'two.txt'
+      Not-Light $looks 'the first window'
+      foreach ($one in @{ keys = 'ctrl+alt+n'; what = 'a new window' }, @{ keys = 'ctrl+comma'; what = 'the settings window' }) {
+        $looks = [Desk]::Light($murci.Id, 2500)
+        Press $window $one.keys
+        Not-Light $looks $one.what
+        Stop-Murci; Open-Murci 'two.txt'
+      }
+      $looks = [Desk]::Light($murci.Id, 5000)
+      Drag $window (Tab 1) @((Spot 740 300), (Spot 760 380))
+      Not-Light $looks 'the window of a tab dragged out'
+    } finally { $behind.Close() }
+  }
+  'copy while another program has the clipboard' = {
+    [Windows.Forms.Clipboard]::SetText('before')
+    Press $window 'x', 'ctrl+a'
+    $holder = New-Object Windows.Forms.Form
+    $let = [Desk]::HoldClipboard($holder.Handle)
+    try {
+      Press $window 'ctrl+c'
+      Until { Says 'error: Nothing was copied' } "the status line to say that nothing was copied, where there is $((Said) -join ' / ')" | Out-Null
+    } finally { [void]$let.Set() }
+    Start-Sleep -Milliseconds 200
+    Same ([Windows.Forms.Clipboard]::GetText()) 'before' 'the clipboard'
+    Press $window 'ctrl+c'
+    Until { [Windows.Forms.Clipboard]::GetText().Trim() -ceq 'x' } 'the text on the clipboard' | Out-Null
+  }
+  'save what only an administrator may' = {
+    $file = "$project\two.txt"
+    Deny $file; $access = (Get-Acl $file).Sddl
+    Press $window 'x', 'ctrl+s'
+    Answer 'Cancel'
+    Same ([IO.File]::ReadAllText($file)) '' 'the file'
+    Press $window 'ctrl+s'
+    Answer 'Save as Administrator'
+    Until { [IO.File]::ReadAllText($file) -ceq "x`n" } 'the text' 15 | Out-Null
+    Same ((Get-Acl $file).Sddl) $access 'who may do what with it'
+    # Saved, so there is nothing more to save, and it closes unasked.
+    Until { -not (Says 'Save as Administrator') } 'the question to be gone' | Out-Null
+    Holds $project $rows[1..4]
+    # One that is marked read-only is that to an administrator as well.
+    Click $window (Tab 1); In-Front 'three.txt'
+    Set-ItemProperty "$project\three.txt" IsReadOnly $true
+    Press $window 'y', 'ctrl+s'
+    Until { Says 'error: save' } 'the status line to say it was not saved' | Out-Null
+    Same (Says 'Save as Administrator') $false 'whether an administrator is offered'
+    Set-ItemProperty "$project\three.txt" IsReadOnly $false
+    # Still the user's, who can let everybody in again.
+    icacls $file /reset /Q | Out-Null; Same $LASTEXITCODE 0 'what icacls came to'
+  }
+  'an administrator beside an ordinary one' = {
+    $elevated = { param([string]$file) Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "/c set `"MURCI_USER_DIR=$user`"&& set `"MURCI_IPC_DIR=$place\run`"&& start `"`" `"$place\bin\murci.exe`" `"$file`"" }
+    & $elevated "$project\three.txt"
+    In-Front 'three.txt'
+    Start-Sleep -Milliseconds 1000
+    Same @(Get-Process murci | Where-Object SessionId -eq $here).Count 1 'the number of Murcis, the first an ordinary one,'
+    Stop-Murci
+    # Only an administrator ends an administrator's, so it is asked to close.
+    & $elevated "$project\three.txt"
+    $first = Until { Get-Process murci -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.MainWindowTitle -like 'three.txt *' } } 'the one of an administrator' 40
+    try {
+      Start-Process "$place\bin\murci.exe" "$project\two.txt" -WorkingDirectory $place
+      Until { [Desk]::Title(([Desk]::Windows($first.Id))[0]).StartsWith('two.txt ') } 'the file in the one of an administrator' | Out-Null
+      Start-Sleep -Milliseconds 1000
+      Same @(Get-Process murci | Where-Object SessionId -eq $here).Count 1 'the number of Murcis, the first an administrator''s,'
+    } finally {
+      Start-Process taskkill.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/F /PID $($first.Id)"
+    }
+  }
+  'the very edge of the screen' = {
+    Press $window 'win+up'
+    Until { [Desk]::IsZoomed($window) } 'it to be maximized' | Out-Null
+    Start-Sleep -Milliseconds 400
+    $room = [Desk]::Room()
+    Click $window @((Tab 1)[0], $room.Top); In-Front 'three.txt'
+    Click $window @((Tab 0)[0], $room.Top); In-Front 'two.txt'
+    Click $window @(($room.Right - 1), $room.Top)
+    Until { $murci.HasExited -or -not [Desk]::Windows($murci.Id).Count } 'the corner to close it' | Out-Null
+  }
+  'the scale of the screen changes' = {
+    $was = $scale
+    try {
+      foreach ($step in 1, 0) {
+        [Desk]::Scale($step)
+        Until { [Desk]::GetDpiForWindow($window) / 96 -eq $was + $step / 4 } "the scale to be $($was + $step / 4), and it is $([Desk]::GetDpiForWindow($window) / 96)" | Out-Null
+        $script:scale = $was + $step / 4
+        Start-Sleep -Milliseconds 700
+        [Desk]::Place($window, 0, 0, 700 * $scale, 560 * $scale)
+        Start-Sleep -Milliseconds 500
+        Click $window (Tab 1); In-Front 'three.txt'
+        Click $window (Tab 0); In-Front 'two.txt'
+      }
+    } finally { [Desk]::Scale(0); $script:scale = $was }
+  }
+  # It is a mouse to Murci: moved over the text it selects.
+  'a finger that taps' = {
+    [IO.File]::WriteAllText("$project\two.txt", "`n" * 9); Stop-Murci; Start-Murci
+    $at = Tab 1; [Desk]::Touch(@($at[0]), @($at[1])); In-Front 'three.txt'
+    $at = Tab 0; [Desk]::Touch(@($at[0]), @($at[1])); In-Front 'two.txt'
+    Press $window 'ctrl+home'
+    $at = Text; [Desk]::Touch(@($at[0]), @($at[1]))
+    Press $window 'x'
+    Saved ("`n" * 9 + "x`n")
+  }
+  'the driver of the screen starts again' = {
+    Press $window 'a', 'win+ctrl+shift+b'
+    Start-Sleep -Seconds 4
+    Click $window (Text)
+    Press $window 'b'
+    Saved "ab`n"
+    Click $window (Tab 1); In-Front 'three.txt'
   }
   'delete into the recycle bin' = {
     Pick 'three.txt'; Press $window 'delete'; Answer 'Move to Trash'
@@ -290,7 +438,8 @@ $checks = [ordered]@{
   }
 }
 
-if ([Desk]::GetForegroundWindow() -eq [IntPtr]::Zero) { 'The desktop is locked.'; $global:Failed = 1; return }
+# Nothing is in front on a desktop nobody has touched yet, either.
+if (Get-Process LogonUI -EA 0 | Where-Object SessionId -eq $here) { 'The desktop is locked.'; $global:Failed = 1; return }
 $run = 0
 foreach ($name in $checks.Keys) {
   if ($Only -and $name -notlike "*$Only*") { continue }

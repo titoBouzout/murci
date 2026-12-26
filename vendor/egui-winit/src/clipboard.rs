@@ -25,6 +25,10 @@ pub struct Clipboard {
 
     /// Fallback manual clipboard.
     clipboard: String,
+
+    /// MURCI PATCH: why the last text copied is not on the clipboard, for
+    /// `State::handle_platform_output_with_event_loop` to tell the program.
+    pub(crate) not_copied: Option<String>,
 }
 
 impl Clipboard {
@@ -57,6 +61,7 @@ impl Clipboard {
             smithay: unsafe { init_smithay_clipboard(_raw_display_handle) },
 
             clipboard: Default::default(),
+            not_copied: None,
         }
     }
 
@@ -133,6 +138,7 @@ impl Clipboard {
         if let Some(clipboard) = &mut self.arboard {
             if let Err(err) = clipboard.set_text(text) {
                 log::error!("arboard copy/cut error: {err}");
+                self.not_copied = Some(err.to_string());
             }
             return;
         }

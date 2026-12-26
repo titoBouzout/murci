@@ -1583,6 +1583,10 @@ impl AppState {
 
     /// The same for a document, whose asking view may have closed since.
     pub(super) fn write_doc(&mut self, doc_id: DocId, tab: Option<TabId>, w: &Workers) {
+        self.write_doc_as(doc_id, tab, false, w);
+    }
+
+    pub(super) fn write_doc_as(&mut self, doc_id: DocId, tab: Option<TabId>, as_administrator: bool, w: &Workers) {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
             return;
         };
@@ -1602,7 +1606,10 @@ impl AppState {
         self.next_save += 1;
         let (text, encoding) = (doc.text.clone(), doc.encoding);
         self.saving.insert(self.next_save, Saving { path: path.clone(), state, text, encoding, is_left: false, strays: Vec::new() });
-        w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding);
+        match as_administrator {
+            true => crate::workers::fs::write_as_administrator(&w.actions, self.next_save, path, doc.text.clone(), doc.encoding),
+            false => w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding),
+        }
         // And the run of typing ends here, whatever the clock says. A save
         // names a state — this one — and the next character would otherwise
         // join the transaction that state is the end of, mint it a new name,

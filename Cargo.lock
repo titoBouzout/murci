@@ -2048,6 +2048,7 @@ dependencies = [
  "ignore",
  "jiff",
  "libc",
+ "log",
  "memchr",
  "notify",
  "notify-debouncer-full",

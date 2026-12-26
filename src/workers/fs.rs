@@ -3,7 +3,7 @@
 //! fire-and-forget and comes back as an `Action`.
 
 #[cfg(windows)]
-mod junction;
+pub(crate) mod junction;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -1612,6 +1612,83 @@ fn refused(actions: &Sender<Action>, path: &Path, why: impl std::fmt::Display) -
     Err(why)
 }
 
+/// A text in the encoding of its file, or nothing for one that is as the rope
+/// has it.
+fn encoded(text: &Rope, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<Vec<u8>>> {
+    let Some(encoding) = encoding else { return Ok(None) };
+    crate::state::encoding::encode(&text.to_string(), encoding)
+        .map(Some)
+        .map_err(|missing| std::io::Error::other(format!("{} has no way to write {missing:?}", encoding.name())))
+}
+
+/// Say how a save went. `disk` is what the file holds now, so the notification
+/// the write is about to cause is recognised as this write.
+fn saved(
+    actions: &Sender<Action>,
+    save: u64,
+    path: PathBuf,
+    disk: u64,
+    made: Option<Vec<PathBuf>>,
+    written: std::io::Result<()>,
+    is_denied: fn(&Path, &std::io::Error) -> bool,
+) -> Result<(), String> {
+    match written {
+        Ok(()) => {
+            let created = made.is_some().then(|| Action::PathsCreated(vec![path.clone()]));
+            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk), made });
+            if let Some(created) = created {
+                let _ = actions.send(created);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let error = format!("save {}: {e}", path.display());
+            let is_denied = is_denied(&path, &e);
+            let _ = actions.send(Action::SaveFailed { save, path, error: error.clone(), is_denied });
+            Err(error)
+        }
+    }
+}
+
+/// Whether it is only the rights of this user that a write was refused for: a
+/// file marked read-only is refused to anybody.
+#[cfg(windows)]
+fn may_administrator_write(path: &Path, why: &std::io::Error) -> bool {
+    why.kind() == std::io::ErrorKind::PermissionDenied
+        && !crate::workers::os::windows::is_administrator()
+        && !path.metadata().is_ok_and(|held| held.is_dir() || held.permissions().readonly())
+}
+
+#[cfg(not(windows))]
+fn may_administrator_write(_path: &Path, _why: &std::io::Error) -> bool {
+    false
+}
+
+/// A save by a process of ours that an administrator lets run. On a thread of
+/// its own: Windows asks for that first, and no other save may wait for it.
+pub fn write_as_administrator(actions: &Sender<Action>, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let is_new = !path.exists();
+        #[cfg(windows)]
+        let written = encoded(&text, encoding).and_then(|bytes| {
+            let staged = crate::disk::aside(|out| match &bytes {
+                None => text.chunks().try_for_each(|chunk| out.write_all(chunk.as_bytes())),
+                Some(bytes) => out.write_all(bytes),
+            })?;
+            let written = crate::workers::os::windows::write_as_administrator(&staged, &path, || {
+                Work::new(format!("Saving {}", path.display())).start(&actions)
+            });
+            crate::disk::discard(&staged);
+            written
+        });
+        #[cfg(not(windows))]
+        let written = encoded(&text, encoding).and(Err(std::io::ErrorKind::Unsupported.into()));
+        // The folders it is in are not told apart from those there were.
+        let _ = saved(&actions, save, path, mark_rope(&text), is_new.then(Vec::new), written, |_, _| false);
+    });
+}
+
 /// A save, a new file or folder, or edits to a file that is not open. What goes
 /// wrong has been told to the user, and is answered for the row it is on.
 fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
@@ -1641,29 +1718,11 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
                     let disk = mark_rope(&text);
                     // Another encoding is a string anyway; it is encoded before
                     // the file is touched, so a character it lacks costs nothing.
-                    let written = match encoding {
-                        None => write_rope(&path, &text).map_err(|e| e.to_string()),
-                        Some(encoding) => match crate::state::encoding::encode(&text.to_string(), encoding) {
-                            Ok(bytes) => crate::disk::replace(&path, |out| out.write_all(&bytes)).map_err(|e| e.to_string()),
-                            Err(missing) => Err(format!("{} has no way to write {missing:?}", encoding.name())),
-                        },
-                    };
-                    match written {
-                        Ok(()) => {
-                            // What is on disk now, so the notification this write is
-                            // about to cause is recognised as this write.
-                            let made = new.then(|| Action::PathsCreated(vec![path.clone()]));
-                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk), made: new.then_some(folders) });
-                            if let Some(made) = made {
-                                let _ = actions.send(made);
-                            }
-                        }
-                        Err(e) => {
-                            let error = format!("save {}: {e}", path.display());
-                            let _ = actions.send(Action::SaveFailed { save, path, error: error.clone() });
-                            return Err(error);
-                        }
-                    }
+                    let written = encoded(&text, encoding).and_then(|bytes| match bytes {
+                        None => write_rope(&path, &text),
+                        Some(bytes) => crate::disk::replace(&path, |out| out.write_all(&bytes)),
+                    });
+                    return saved(actions, save, path, disk, new.then_some(folders), written, may_administrator_write);
                 }
                 // File operations report back as an FsChanged for the containing
                 // directory, which is the same path a change from outside takes.

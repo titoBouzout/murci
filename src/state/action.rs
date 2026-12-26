@@ -1095,7 +1095,13 @@ pub enum Action {
     /// A write that did not land. Named, like a failed read, because things
     /// wait on a save by path — a tab closing after it, in particular, which
     /// must not close later on the back of some other successful write.
-    SaveFailed { save: u64, path: PathBuf, error: String },
+    /// `is_denied` when an administrator could write it.
+    SaveFailed { save: u64, path: PathBuf, error: String, is_denied: bool },
+    /// Write it with an administrator's rights, and close these once it is.
+    SaveAsAdministrator { path: PathBuf, close: Vec<TabId> },
+    /// There was nothing to choose a file or a folder with, and why.
+    #[cfg(target_os = "linux")]
+    NoFileDialog(String),
     /// What a file nobody named an encoding for turned out to be written in.
     /// Sent ahead of its text, and only when it is news: not UTF-8, or `None`
     /// for one that was something else and is UTF-8 now.

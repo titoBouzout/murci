@@ -106,15 +106,22 @@ use filetree::Place;
 /// state a person pressing Escape would leave behind. `dialogs_asked` counts
 /// what would have opened, so a test can still assert that an action got this
 /// far.
-fn ask_the_desktop(dialog: impl FnOnce() + Send + 'static) {
+fn ask_the_desktop(actions: &crossbeam_channel::Sender<Action>, dialog: impl FnOnce() + Send + 'static) {
     #[cfg(test)]
     {
+        let _ = actions;
         drop(dialog);
         dialogs_asked().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     #[cfg(not(test))]
     {
-        std::thread::spawn(dialog);
+        let _actions = actions.clone();
+        std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            crate::workers::os::dialogs::show(&_actions, dialog);
+            #[cfg(not(target_os = "linux"))]
+            dialog();
+        });
     }
 }
 
@@ -3673,14 +3680,39 @@ impl AppState {
             }
             Action::FileDiffers { path, disk } => self.file_differs(path, disk, w),
             Action::FileSaved { save, path, disk, made } => self.file_saved(save, path, disk, made, w),
-            Action::SaveFailed { save, path, error } => {
+            Action::SaveFailed { save, path, error, is_denied } => {
                 let path = self.saving.remove(&save).map_or(path, |saved| saved.path);
                 // Nothing was written, so nothing that was waiting for it may
                 // happen — least of all a tab closing over changes still only
                 // in memory.
-                self.close_after_save.remove(&path);
+                let close = self.close_after_save.remove(&path).unwrap_or_default();
                 self.set_status(format!("error: {error}"));
+                if is_denied && self.doc_by_path(&path).is_some() {
+                    let named = path.display().to_string();
+                    let save = dialog::Button::new("Save as Administrator", Action::SaveAsAdministrator { path, close });
+                    self.ask(
+                        dialog::Dialog::confirm("Save as administrator", "This file was not saved: Windows does not let you write it. An administrator can.", save).about([named]),
+                    );
+                }
             }
+            Action::SaveAsAdministrator { path, close } => {
+                if let Some(doc) = self.doc_by_path(&path) {
+                    self.close_after_save.entry(path).or_default().extend(close);
+                    self.write_doc_as(doc, None, true, w);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Action::NoFileDialog(why) => self.ask(dialog::Dialog {
+                title: "No file dialog".into(),
+                message: format!(
+                    "The desktop has no dialog for choosing a file or a folder. Murci asks xdg-desktop-portal for one, which also needs \
+                     the backend of your desktop, and then zenity. Install either.\n\n{why}"
+                ),
+                paths: Vec::new(),
+                buttons: vec![dialog::Button::cancel("Close")],
+                default: 0,
+                cancel: 0,
+            }),
             Action::EncodingFound { path, encoding } => self.encoding_found(path, encoding),
             Action::FsChanged(paths) => self.fs_changed(paths, w),
             Action::SearchResults { generation, files, left_out, done } => {
@@ -4098,7 +4130,7 @@ impl AppState {
 
     fn ask_for_name(&self, w: &Workers, dir: PathBuf, folder: bool) {
         let tx = w.actions.clone();
-        ask_the_desktop(move || {
+        ask_the_desktop(&w.actions, move || {
             let dialog = rfd::FileDialog::new()
                 .set_title(if folder { "New Folder" } else { "New File" })
                 .set_directory(&dir)

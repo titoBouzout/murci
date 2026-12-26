@@ -334,6 +334,8 @@ fn window_title(state: &AppState, id: WindowId) -> String {
 
 /// The name of the desktop entry, which every window says it belongs to.
 pub const APP_ID: &str = "murci";
+/// Where our `egui-winit` leaves why a text was not copied.
+pub const NOT_COPIED: &str = "murci_not_copied";
 
 /// How big the settings window opens, in logical pixels. Smaller than a window
 /// you work in on purpose: it is a page about the editor, read next to the
@@ -955,6 +957,11 @@ impl eframe::App for App {
                 }),
             }
             ctx.request_repaint();
+        }
+
+        // Another program may hold the clipboard, and then nothing is copied.
+        if let Some(why) = ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::unique(NOT_COPIED))) {
+            crate::state::progress::Work::new("Copying").start(&workers.actions).fail(format!("Nothing was copied: {why}"));
         }
 
         // Preferences changed at runtime — a zoom chord, a word wrap toggle,

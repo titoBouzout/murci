@@ -5,11 +5,12 @@
 use std::ffi::{c_void, OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows_sys::core::{GUID, HRESULT};
-use windows_sys::Win32::Foundation::{GlobalFree, ERROR_CANCELLED, ERROR_NO_ASSOCIATION, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GlobalFree, ERROR_CANCELLED, ERROR_NO_ASSOCIATION, ERROR_WRITE_FAULT, HANDLE, HGLOBAL, HWND};
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
@@ -18,12 +19,13 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Shell::{
-    DragQueryFileW, ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject, SHDoDragDrop, SHOpenFolderAndSelectItems, SHOpenWithDialog, ShellExecuteExW, DROPFILES,
-    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    DragQueryFileW, IsUserAnAdmin, ILCreateFromPathW, ILFindLastID, ILFree, SHCreateDataObject, SHDoDragDrop, SHOpenFolderAndSelectItems, SHOpenWithDialog, ShellExecuteExW, DROPFILES,
+    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_HIDE, SW_SHOWNORMAL};
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
@@ -60,22 +62,90 @@ fn said(code: i32) -> io::Result<()> {
 /// Hand something to the shell: a file or an address to what opens it, or a
 /// program to run in `dir`, with a console of its own if it wants one.
 pub fn start(what: impl AsRef<OsStr>, args: &str, dir: Option<&Path>) -> io::Result<()> {
+    execute(what.as_ref(), args.as_ref(), dir, SHELLEXECUTEINFOW { nShow: SW_SHOWNORMAL, ..Default::default() }).map(|_| ())
+}
+
+fn execute(what: &OsStr, args: &OsStr, dir: Option<&Path>, how: SHELLEXECUTEINFOW) -> io::Result<HANDLE> {
     let _com = Com::new();
     let (what, args, dir) = (wide(what), wide(args), dir.map(wide));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // This thread ends right after, and what goes wrong is ours to say.
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: how.fMask | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpFile: what.as_ptr(),
         lpParameters: args.as_ptr(),
         lpDirectory: dir.as_ref().map_or(std::ptr::null(), |dir| dir.as_ptr()),
-        nShow: SW_SHOWNORMAL,
-        ..Default::default()
+        ..how
     };
     // SAFETY: every string ends in a zero and outlives the call.
     match unsafe { ShellExecuteExW(&mut info) } {
         0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
+        _ => Ok(info.hProcess),
+    }
+}
+
+/// What this program is run again with to write a file as an administrator:
+/// then the file that has the text, and the one to write.
+pub const WRITE: &str = "--write-as-administrator";
+
+/// Whether this process already has all the rights an administrator can give.
+pub fn is_administrator() -> bool {
+    // SAFETY: a plain question.
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// Have what is in `text` written in `path` by an administrator, whom Windows
+/// asks. `begun` once it has been allowed, for what it answers to be held
+/// while it is written.
+pub fn write_as_administrator<T>(text: &Path, path: &Path, begun: impl FnOnce() -> T) -> io::Result<()> {
+    // No name on Windows has a quote in it, and neither of these ends in `\`.
+    let mut args = OsString::from(WRITE);
+    for name in [text, path] {
+        args.push(" \"");
+        args.push(name);
+        args.push("\"");
+    }
+    let verb = wide("runas");
+    let how = SHELLEXECUTEINFOW {
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: verb.as_ptr(),
+        // The question comes up in front of the window that is, which is ours.
+        // SAFETY: a plain question.
+        hwnd: unsafe { GetForegroundWindow() },
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    let process = execute(std::env::current_exe()?.as_os_str(), &args, None, how)?;
+    let _task = begun();
+    if process.is_null() {
+        return Err(io::Error::other("Windows does not say what became of it"));
+    }
+    // SAFETY: the handle came with the process, and is closed once, here.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut code = 0;
+    // SAFETY: open for as long as `process` is.
+    let is_known = unsafe {
+        WaitForSingleObject(process.as_raw_handle(), INFINITE);
+        GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0
+    };
+    match code {
+        _ if !is_known => Err(io::Error::last_os_error()),
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
+}
+
+/// What that process does. Zero, or the error Windows had for it.
+pub fn write_for(text: &Path, path: &Path) -> i32 {
+    let write = || {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        crate::disk::replace(path, |out| io::copy(&mut std::fs::File::open(text)?, out).map(|_| ()))
+    };
+    match write() {
+        Ok(()) => 0,
+        Err(why) => why.raw_os_error().unwrap_or(ERROR_WRITE_FAULT as i32),
     }
 }
 

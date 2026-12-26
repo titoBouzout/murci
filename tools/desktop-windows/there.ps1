@@ -31,8 +31,13 @@ $log = "$place\log"; $end = "$place\end"
 Set-Content "$place\start.ps1" "try { & '$copy\tools\desktop-windows\checks.ps1' -Only '$Only' *>&1 | ForEach-Object { [IO.File]::AppendAllText('$log', `"`$_``n`") } } finally { Set-Content '$end' `$global:Failed }"
 # `--headless`: a console of its own would come up in front of what is checked.
 $action = New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $place\start.ps1"
+# Windows asks for an administrator on a screen no program can reach: for as
+# long as this lasts, it lets one on this machine through unasked.
+$asking = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$asked = (Get-ItemProperty $asking).ConsentPromptBehaviorAdmin
 Register-ScheduledTask murci-desktop -Action $action -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive) -Force | Out-Null
 try {
+  Set-ItemProperty $asking ConsentPromptBehaviorAdmin 0
   Start-ScheduledTask murci-desktop
   $shown = 0; $until = (Get-Date).AddMinutes(10)
   do {
@@ -43,6 +48,7 @@ try {
   } until ($over)
   $failed = Get-Content $end -EA 0
 } finally {
+  Set-ItemProperty $asking ConsentPromptBehaviorAdmin $asked
   Stop-ScheduledTask murci-desktop -EA 0
   Unregister-ScheduledTask murci-desktop -Confirm:$false
   Get-Process murci -EA 0 | Where-Object Path -like "$place\*" | Stop-Process -Force
