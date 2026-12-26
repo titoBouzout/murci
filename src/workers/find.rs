@@ -130,7 +130,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::needle::Query;
+    use crate::state::needle::{Matching, Query};
 
     /// The list stops at `MAX`, and says so.
     ///
@@ -154,7 +154,7 @@ mod tests {
     }
 
     fn query(text: &str, case: bool, whole_word: bool, regex: bool) -> Query {
-        Query { text: text.into(), case, whole_word, regex, within: None }
+        Query { text: text.into(), how: Matching { case, whole_word, regex, ..Default::default() }, within: None }
     }
 
     fn request(view: u64, version: u64, text: &str, query: Query) -> Request {

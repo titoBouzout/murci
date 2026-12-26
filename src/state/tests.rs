@@ -12276,16 +12276,16 @@ fn main(el: DOMElement)
         );
 
         // And the boxes are about the search on this row.
-        assert!(!state.shelves[&view].find().unwrap().case);
+        assert!(!state.shelves[&view].find().unwrap().how.case);
         state.apply(Action::ToggleShelfCase { view }, &w);
-        assert!(state.shelves[&view].find().unwrap().case);
-        assert!(state.search_case, "and the next search comes up that way");
+        assert!(state.shelves[&view].find().unwrap().how.case);
+        assert!(state.search_how.case, "and the next search comes up that way");
         state.apply(Action::ToggleWholeWord { view }, &w);
-        assert!(state.shelves[&view].find().unwrap().whole_word);
+        assert!(state.shelves[&view].find().unwrap().how.whole_word);
 
         // A regex that will not compile is said on the row, and nothing walks.
         state.apply(Action::ToggleRegex { view }, &w);
-        assert!(state.shelves[&view].find().unwrap().regex);
+        assert!(state.shelves[&view].find().unwrap().how.regex);
         let before = state.shelves[&view].find().unwrap().generation;
         state.apply(Action::SetShelfQuery { view, text: "(".into() }, &w);
         state.apply(Action::RunShelf { view }, &w);

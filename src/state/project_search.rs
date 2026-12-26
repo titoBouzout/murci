@@ -1,5 +1,6 @@
 //! Searches over the folders on show: by name, and by what is in the files.
 
+use super::file_search::{chosen, choice_box};
 use super::*;
 
 impl AppState {
@@ -336,24 +337,7 @@ impl AppState {
         if let Some(shelf::Kind::Files(files)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             files.found = found;
         }
-        if !paths.is_empty()
-            && let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|d| self.docs.get_mut(d))
-            {
-                let at = doc.len_chars();
-                let mut text = paths.join("\n");
-                if at > 0 {
-                    text.insert(0, '\n');
-                }
-                doc.apply_edit(&Edit {
-                    start: at,
-                    removed: String::new(),
-                    inserted: text,
-                });
-                // No highlight asked for: the document is one plain-text
-                // segment of paths, and there is nothing in a path to colour.
-                // No caret moved either — this list is read from the top, not
-                // followed like output.
-            }
+        self.list_paths(view, &paths);
         self.rebuild_files_shelf(view, !done);
         // The count, where counts go, and exact: nothing is capped, so the
         // number at the end is how many files there are. While the walk runs it
@@ -367,6 +351,22 @@ impl AppState {
         });
     }
 
+
+    /// Paths at the end of a tab that lists them, one a line. No highlight is
+    /// asked for, since there is nothing in a path to colour, and no caret is
+    /// moved: the list is read from the top, not followed like output.
+    fn list_paths(&mut self, view: TabId, paths: &[String]) {
+        let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|d| self.docs.get_mut(d)) else { return };
+        if paths.is_empty() {
+            return;
+        }
+        let at = doc.len_chars();
+        let mut text = paths.join("\n");
+        if at > 0 {
+            text.insert(0, '\n');
+        }
+        doc.apply_edit(&Edit { start: at, removed: String::new(), inserted: text });
+    }
 
     /// The other half of that gesture: what is *in* the files under the folders
     /// on show, and what it is to become.
@@ -387,9 +387,9 @@ impl AppState {
         // Files as well as folders: a file picked in the tree is searched
         // itself, not the folder around it.
         let find = shelf::Find {
-            case: self.search_case,
-            whole_word: self.search_whole_word,
-            regex: self.search_regex,
+            how: self.search_how,
+            without: self.search_without,
+            reach: self.search_reach,
             preserve: self.preserve_case,
             include: String::new(),
             context: self.search_context,
@@ -464,14 +464,14 @@ impl AppState {
         // the one button here that changes files.
         let mut buttons = vec![
             shelf::Button::new("Aa", Command::ShelfCase)
-                .check(find.case)
+                .check(find.how.case)
                 .hinted("match capitals"),
             shelf::Button::new("Word", Command::ShelfWholeWord)
-                .check(find.whole_word)
+                .check(find.how.whole_word)
                 .hinted("match whole words only"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
-                .check(find.regex)
-                .hinted("the query is a regex, a line at a time; $1 in the replacement is its first group, \\n a line break"),
+                .check(find.how.regex)
+                .hinted("the query is a regex; $1 in the replacement is its first group, \\n a line break"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")
@@ -481,6 +481,8 @@ impl AppState {
                 .check(find.context)
                 .hinted("show the lines around each match, as many as the box beside this says"),
         ];
+        let looks = Some((find.without, find.reach, self.find_settings.search_minified));
+        buttons.extend(shelf::Choice::ALL.map(|choice| choice_box(choice, chosen(choice, &find.how, looks)).choosing()));
         buttons.push(match running {
             true => shelf::Button::new("Stop", Command::StopShelf).hinted("call the walk off"),
             false => shelf::Button::new("Search", Command::RunShelf).hinted("or press Enter"),
@@ -569,7 +571,7 @@ impl AppState {
         // Compiled here rather than on the walk: a pattern that will not
         // compile is an answer the user needs now, in the row they typed it in.
         let separators = self.settings().word_separators.clone();
-        let pattern = match needle::Pattern::new(&query, find.regex, find.case, find.whole_word, &separators) {
+        let pattern = match needle::Pattern::new(&query, find.how, &separators) {
             Ok(pattern) => pattern,
             Err(error) => {
                 self.set_status(format!("not a regex: {error}"));
@@ -620,7 +622,12 @@ impl AppState {
             "" => self.scope_words(&find.roots),
             include => format!("{}, files {include}", self.scope_words(&find.roots)),
         };
-        if let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc)) {
+        // Names of files are a plain list, as Find Files Named gives: there is
+        // no line of theirs to show.
+        let asked = self.find_asked(view);
+        if let Some(asked) = asked.filter(|asked| !asked.without)
+            && let Some(doc) = self.views.get(&view).and_then(|v| self.docs.get_mut(v.doc))
+        {
             let head = format!("{}\n", found::count(0, 0));
             doc.apply_edit(&Edit {
                 start: 0,
@@ -628,18 +635,7 @@ impl AppState {
                 inserted: head.clone(),
             });
             doc.history.mark_saved();
-            doc.linked = Some(Box::new(Linked::new(
-                found::Asked {
-                    query: query.clone(),
-                    regex: find.regex,
-                    case: find.case,
-                    whole_word: find.whole_word,
-                    include: find.include.clone(),
-                    roots: roots.clone(),
-                },
-                pattern,
-                head,
-            )));
+            doc.linked = Some(Box::new(Linked::new(asked, pattern, head)));
         }
         self.set_status(match surfaced {
             0 => format!("looking through {scope}…"),
@@ -660,13 +656,13 @@ impl AppState {
         w.fs.search(crate::workers::fs::Search {
             roots,
             query,
-            regex: find.regex,
-            case: find.case,
-            whole_word: find.whole_word,
+            how: find.how,
             separators,
+            without: find.without,
             context: find.around(self.find_settings.context()),
-            limits: self.find_settings.limits(),
-            ignore: self.find_settings.ignore.clone(),
+            limits: self.find_settings.limits(find.reach.minified),
+            ignore: if find.reach.skip_list { self.find_settings.ignore.clone() } else { Vec::new() },
+            reach: find.reach,
             include: find.include.clone(),
             open,
             generation,
@@ -683,6 +679,9 @@ impl AppState {
         let Some(view) = self.find_view(generation) else {
             return;
         };
+        if self.shelves.get(&view).and_then(|s| s.find()).is_some_and(|find| find.without) {
+            return self.found_without(view, &files, left_out, done);
+        }
         let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
             return;
         };
@@ -747,6 +746,21 @@ impl AppState {
         if then_replace {
             self.ask_replace_all(view);
         }
+    }
+
+    /// The files that do not hold what was looked for.
+    fn found_without(&mut self, view: TabId, files: &[found::FileHits], left_out: found::LeftOut, done: bool) {
+        let paths: Vec<String> = files.iter().map(|file| file.path.to_string_lossy().into_owned()).collect();
+        self.list_paths(view, &paths);
+        let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) else { return };
+        find.files += files.len();
+        let count = find.files;
+        self.rebuild_find_shelf(view, !done);
+        self.set_status(match (done, count) {
+            (false, count) => format!("{} without it…", found::plural(count, "file", "files")),
+            (true, 0) => format!("no file is without it{}", left_out.said()),
+            (true, count) => format!("{} without it{}", found::plural(count, "file", "files"), left_out.said()),
+        });
     }
 }
 
@@ -964,5 +978,106 @@ mod tests {
         state.apply(Action::SearchResults { generation, files: Vec::new(), left_out: Default::default(), done: false }, &w);
         state.apply(Action::ShelfHistory { view, older: true }, &w);
         assert_eq!(state.shelves[&view].query(), "oldest");
+    }
+
+    /// A match over a break goes from every file, whichever break it uses, and
+    /// one undo in the tab of results brings it back.
+    #[test]
+    fn replacing_across_lines_in_files_is_replacing_in_each() {
+        let root = crate::testing::temp_path("across");
+        std::fs::create_dir_all(&root).unwrap();
+        let was = [("a.txt", "one\ntwo\nx\none\ntwo\n"), ("b.txt", "0\r\none\r\ntwo\r\n"), ("c.txt", "one two\n")];
+        for (name, text) in was {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        for context in [false, true] {
+            let (mut state, w, rx, view) = searching(&[&root], r"(one)\n(two)\n");
+            state.search_context = context;
+            if state.shelves[&view].find().unwrap().context != context {
+                state.apply(Action::ToggleContext { view }, &w);
+            }
+            state.apply(Action::ToggleRegex { view }, &w);
+            settle(&mut state, &w, &rx, view);
+            assert_eq!(state.win().status, "3 matches in 2 files");
+            state.apply(Action::SetShelfReplacement { view, text: r"$2\n".into() }, &w);
+            state.apply(Action::ConfirmReplaceAll { view }, &w);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !state.win().status.starts_with("replaced") {
+                assert!(std::time::Instant::now() < until, "{}", state.win().status);
+                if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    state.apply(action, &w);
+                }
+                state.replace_when_ready(&w);
+            }
+            let text = |state: &AppState, name: &str| {
+                let path = crate::disk::real(&root.join(name)).unwrap();
+                state.doc_by_path(&path).map(|doc| state.docs[doc].text.to_string())
+            };
+            assert_eq!(text(&state, "a.txt").as_deref(), Some("two\nx\ntwo\n"));
+            assert_eq!(text(&state, "b.txt").as_deref(), Some("0\r\ntwo\r\n"));
+            // Asked for again, there is none of it left, and that is what is said.
+            state.apply(Action::ConfirmReplaceAll { view }, &w);
+            assert_eq!(state.win().status, "nothing left to replace");
+            state.apply(Action::Undo { tab: view }, &w);
+            assert_eq!(text(&state, "a.txt").as_deref(), Some(was[0].1));
+            assert_eq!(text(&state, "b.txt").as_deref(), Some(was[1].1));
+        }
+        crate::workers::delete::dir_all(&root).unwrap();
+    }
+
+    /// Names alone, one a line, and nothing in them to replace.
+    #[test]
+    fn the_files_without_a_text_are_a_list_of_names() {
+        let root = crate::testing::temp_path("names-without");
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, text) in [("a.txt", "needle\n"), ("b.txt", "hay\n"), ("c.txt", "")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let (mut state, w, rx, view) = searching(&[&root], "needle");
+        state.apply(Action::ToggleChoice { view, choice: shelf::Choice::Without }, &w);
+        settle(&mut state, &w, &rx, view);
+        let real = crate::disk::real(&root).unwrap();
+        let text = |state: &AppState| state.docs[state.views[&view].doc].text.to_string();
+        let mut lines: Vec<String> = text(&state).lines().map(str::to_string).collect();
+        lines.sort();
+        assert_eq!(lines, ["b.txt", "c.txt"].map(|name| real.join(name).to_string_lossy().into_owned()));
+        assert_eq!(state.win().status, "2 files without it");
+        state.apply(Action::ReplaceAll { view }, &w);
+        assert!(state.win().status.starts_with("nothing to replace"), "{}", state.win().status);
+        assert!(!state.shelves[&view].busy);
+        // And back to the lines that do.
+        state.apply(Action::ToggleChoice { view, choice: shelf::Choice::Without }, &w);
+        settle(&mut state, &w, &rx, view);
+        assert!(text(&state).starts_with("1 match in 1 file\n"), "{}", text(&state));
+        crate::workers::delete::dir_all(&root).unwrap();
+    }
+
+    /// Every box changes its own answer and no other, is drawn as it stands, is
+    /// how the next search starts, and makes the results another question's.
+    #[test]
+    fn every_choice_is_a_box_that_asks_again() {
+        for choice in shelf::Choice::ALL {
+            let (mut state, w, _rx, view) = searching(&[Path::new("/p")], "x");
+            state.apply(Action::RunShelf { view }, &w);
+            let ticked = |state: &AppState, view: TabId| -> Vec<bool> {
+                let boxes = state.shelves[&view].buttons.iter();
+                boxes.filter(|b| matches!(b.command, Command::ShelfChoice(_))).map(|b| b.on).collect()
+            };
+            let (before, asked) = (ticked(&state, view), state.find_asked(view));
+            let generation = state.shelves[&view].find().unwrap().generation;
+            let action = Command::ShelfChoice(choice).to_action_for(&state, &crate::keymap::command::Target::None).unwrap();
+            state.apply(action, &w);
+            let changed: Vec<shelf::Choice> =
+                shelf::Choice::ALL.into_iter().zip(before.iter().zip(ticked(&state, view))).filter(|(_, (was, now))| *was != now).map(|(c, _)| c).collect();
+            assert_eq!(changed, [choice]);
+            assert_ne!(state.find_asked(view), asked, "{choice:?}");
+            assert_ne!(state.shelves[&view].find().unwrap().generation, generation, "{choice:?}");
+            let now = ticked(&state, view);
+            state.apply(Action::NewFile, &w);
+            state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
+            let next = state.active_tab_id().unwrap();
+            assert_ne!(next, view);
+            assert_eq!(ticked(&state, next), now, "{choice:?}");
+        }
     }
 }

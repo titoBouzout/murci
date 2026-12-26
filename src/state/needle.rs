@@ -17,19 +17,40 @@
 //! caller uses to say it only wants the next one, which is the difference
 //! between a chord costing the distance to the hit and costing the file.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use ropey::Rope;
+use serde::{Deserialize, Serialize};
 use syntect::parsing::{Regex, Region};
+
+use super::haystack::Haystack;
+
+/// How what is typed is matched: the boxes of a find row that say what a match
+/// is, whichever of the rows they are on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Matching {
+    /// Whether the capitals in the query have to be the capitals in the text.
+    pub case: bool,
+    /// Whether a match has to be a whole word: what `\b` means, without a
+    /// pattern language to say it in.
+    pub whole_word: bool,
+    /// Whether the query is an Oniguruma pattern rather than text.
+    pub regex: bool,
+    /// Whether a pattern may go on past the end of a line. One that names a
+    /// break does so whatever this says, since it could match nothing else.
+    pub lines: bool,
+    /// Whether a letter is any letter that differs only by its accents.
+    pub any_accent: bool,
+}
 
 /// What the row over a document is asking, whole: two answers that differ in
 /// any of these are answers to different questions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
     pub text: String,
-    pub case: bool,
-    pub whole_word: bool,
-    pub regex: bool,
+    pub how: Matching,
     /// The only places it is asked of, in order and disjoint; `None` is the
     /// whole document.
     pub within: Option<Ranges>,
@@ -41,7 +62,7 @@ pub type Ranges = std::sync::Arc<[(usize, usize)]>;
 impl Query {
     /// The matcher this asks for; `Err` says why a pattern will not compile.
     pub fn pattern(&self, separators: &str) -> Result<Pattern, String> {
-        Pattern::new(&self.text, self.regex, self.case, self.whole_word, separators)
+        Pattern::new(&self.text, self.how, separators)
     }
 
     /// The same, with the places it is asked of.
@@ -305,12 +326,17 @@ impl Needle {
 }
 
 /// A character as it is compared: itself when capitals count, and otherwise
-/// the first of what it lowers to.
+/// the first of what its capital lowers to, so the two small sigmas are one. A
+/// dotless i is not the small letter of its capital.
 fn folded(c: char, case: bool) -> char {
     match case {
         true => c,
         false if c.is_ascii() => c.to_ascii_lowercase(),
-        false => c.to_lowercase().next().unwrap_or(c),
+        false => {
+            let mut capitals = c.to_uppercase();
+            let capital = capitals.next().filter(|_| capitals.next().is_none() && c != 'ı').unwrap_or(c);
+            capital.to_lowercase().next().unwrap_or(c)
+        }
     }
 }
 
@@ -405,12 +431,12 @@ pub fn preserving(was: &str, replacement: &str) -> String {
     replacement.to_string()
 }
 
-/// How a query matches a line: as written, or as an Oniguruma pattern — the
-/// engine Find Files Named and the colourer already use.
+/// How a query matches: as written, or as an Oniguruma pattern — the engine
+/// Find Files Named and the colourer already use.
 ///
-/// Matched a line at a time, so a pattern never spans two lines: a hit is a
-/// line of the tab, and a match across two could be neither shown nor written
-/// back as one.
+/// A pattern is matched a line at a time unless it can go on past the end of
+/// one ([`Matching::lines`]): a line is all that is then read, and `\s` or
+/// `[^x]` stays inside it.
 #[derive(Clone, Debug)]
 pub enum Pattern {
     Plain(Needle),
@@ -418,26 +444,76 @@ pub enum Pattern {
         regex: Regex,
         /// What a word ends at, when a match has to be a whole word.
         words: Option<String>,
+        /// Matched against the whole text rather than each line of it.
+        lines: bool,
+        any_accent: bool,
+        /// The query was text, and so is what replaces it.
+        is_text: bool,
     },
 }
 
-/// One match in a line, in bytes, with the regex's groups when there are any.
+/// One match, in bytes of what was asked, with the groups there are.
 struct Hit {
     start: usize,
     end: usize,
-    region: Option<Region>,
+    /// Whether it is a whole word, where it has to be.
+    is_word: bool,
+    region: Region,
+}
+
+/// A pattern as it is asked of a [`Haystack`], where a break is always `\n`,
+/// and whether it names a break itself.
+fn breaks_read(pattern: &str) -> (String, bool) {
+    let mut out = String::with_capacity(pattern.len());
+    let mut names_one = pattern.contains('\n');
+    let mut rest = pattern;
+    while let Some(c) = rest.chars().next() {
+        // `\r\n?` is a break of any kind, not one there may be.
+        if let Some(after) = rest.strip_prefix(r"\r\n") {
+            out.push_str(r"\n");
+            names_one = true;
+            rest = after.strip_prefix('?').unwrap_or(after);
+            continue;
+        }
+        let taken = match c {
+            '\\' => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            _ => c.len_utf8(),
+        };
+        names_one |= matches!(&rest[..taken], r"\n" | r"\R");
+        out.push_str(&rest[..taken]);
+        rest = &rest[taken..];
+    }
+    (out, names_one)
+}
+
+/// Text as a pattern that matches it and nothing else.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if r"\.*+?()[]{}|^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl Pattern {
     /// `Err` says why a pattern will not compile, for the status line.
-    pub fn new(query: &str, regex: bool, case: bool, whole_word: bool, separators: &str) -> Result<Pattern, String> {
-        if !regex {
+    pub fn new(query: &str, how: Matching, separators: &str) -> Result<Pattern, String> {
+        let Matching { case, whole_word, regex, lines, any_accent } = how;
+        if !regex && !any_accent {
             return Ok(Pattern::Plain(Needle::new(query, case, whole_word, separators)));
         }
+        let query = Haystack::new(query.into(), any_accent).text;
+        let (query, names_a_break) = match regex {
+            true => breaks_read(&query),
+            false => (escaped(&query), query.contains('\n')),
+        };
         // `(?i)` is how a pattern says capitals do not count, so the box
         // beside the field says it the same way.
         let pattern = match case {
-            true => query.to_string(),
+            true => query,
             false => format!("(?i){query}"),
         };
         if let Some(error) = Regex::try_compile(&pattern) {
@@ -446,113 +522,112 @@ impl Pattern {
         Ok(Pattern::Regex {
             regex: Regex::new(pattern),
             words: whole_word.then(|| separators.to_string()),
+            lines: names_a_break || regex && lines,
+            any_accent,
+            is_text: !regex,
         })
     }
 
-    fn hits(&self, line: &str) -> Vec<Hit> {
-        let mut hits = Vec::new();
-        self.walk(line, 0, |start, end, region| {
-            hits.push(Hit { start, end, region: region.cloned() });
-            true
-        });
-        hits
+    fn any_accent(&self) -> bool {
+        matches!(self, Pattern::Regex { any_accent: true, .. })
     }
 
-    /// Every match in a line from byte `from` on, in bytes and in order, with a
-    /// regex's groups, until `take` says it has enough.
-    fn walk(&self, line: &str, mut from: usize, mut take: impl FnMut(usize, usize, Option<&Region>) -> bool) {
+    /// Whether a match may hold a break, and so is looked for in whole texts.
+    pub fn crosses_lines(&self) -> bool {
+        matches!(self, Pattern::Regex { lines: true, .. })
+    }
+
+    fn haystack<'t>(&self, text: &'t str) -> Haystack<'t> {
+        match self {
+            Pattern::Regex { lines: false, any_accent: false, .. } | Pattern::Plain(_) => Haystack::same(text),
+            Pattern::Regex { any_accent, .. } => Haystack::new(Cow::Borrowed(text), *any_accent),
+        }
+    }
+
+    /// Every match in a text from byte `from` on, in bytes and in order, with a
+    /// regex's groups, until `take` says it has enough or `go` to stop.
+    fn walk(&self, text: &str, mut from: usize, go: &impl Fn() -> bool, mut take: impl FnMut(usize, usize, Option<&Region>) -> bool) {
         match self {
             Pattern::Plain(needle) => {
-                let rope = Rope::from_str(line);
+                let rope = Rope::from_str(text);
                 let width = needle.width();
-                needle.scan(&rope, rope.byte_to_char(from), rope.len_chars(), &|| true, |at| {
+                needle.scan(&rope, rope.byte_to_char(from), rope.len_chars(), go, |at| {
                     take(rope.char_to_byte(at), rope.char_to_byte(at + width), None)
                 });
             }
-            Pattern::Regex { regex, words } => {
+            Pattern::Regex { regex, words, .. } => {
                 let mut region = Region::new();
-                while from <= line.len() && regex.search(line, from, line.len(), Some(&mut region), false) {
+                // Always to the end: the engine lets no match go past where a
+                // search stops. And never empty: `a*` matches nothing everywhere.
+                while from <= text.len() && go() && regex.search(text, from, text.len(), Some(&mut region), false) {
                     let Some((start, end)) = region.pos(0) else { break };
-                    // An empty match is no match — `a*` matches nothing
-                    // everywhere — and the search steps past it, or it would
-                    // find the same nothing for ever.
-                    if end == start {
-                        from = start + line[start..].chars().next().map_or(1, char::len_utf8);
-                        continue;
-                    }
-                    let bounded = words.as_ref().is_none_or(|separators| {
-                        let before = line[..start].chars().next_back();
-                        let after = line[end..].chars().next();
-                        let word = |c: Option<char>| c.is_some_and(|c| crate::state::is_word_char(c, separators));
-                        !word(before) && !word(after)
-                    });
-                    if bounded {
+                    if end > start && is_bounded(text, start, end, words.as_deref()) {
                         if !take(start, end, Some(&region)) {
                             return;
                         }
                         from = end;
                     } else {
-                        from = start + line[start..].chars().next().map_or(1, char::len_utf8);
+                        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
                     }
                 }
             }
         }
     }
 
-    /// Whether any line of a text may match, before anything is built of it.
+    /// Whether a text may match, before anything is built of it.
     pub fn is_in(&self, text: &str) -> bool {
+        let has_one = |text: &str| {
+            let mut found = false;
+            self.walk(&self.haystack(text).text, 0, &|| true, |_, _, _| {
+                found = true;
+                false
+            });
+            found
+        };
         match self {
             Pattern::Plain(needle) => needle.is_in(text),
-            Pattern::Regex { .. } => text.split(['\n', '\r']).any(|line| {
-                let mut found = false;
-                self.walk(line, 0, |_, _, _| {
-                    found = true;
-                    false
-                });
-                found
-            }),
+            Pattern::Regex { lines: true, .. } => has_one(text),
+            Pattern::Regex { .. } => text.split(['\n', '\r']).any(has_one),
         }
     }
 
-    /// Every match in `line`, in characters, in order.
-    pub fn spans(&self, line: &str) -> Vec<(usize, usize)> {
-        self.spans_from(line, 0)
-    }
-
-    /// Those from character `from` on: what is before it is still what `^`, a
-    /// word's edge and a look behind see.
-    pub fn spans_from(&self, line: &str, from: usize) -> Vec<(usize, usize)> {
+    /// Every match in `text`, in characters and in order, from character `from`
+    /// on: what is before it is still what `^`, a word's edge and a look behind
+    /// see.
+    pub fn spans_from(&self, text: &str, from: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        self.walk_chars(line, byte_of(line, from), |start, end| {
+        self.walk_chars(text, byte_of(text, from), |start, end| {
             out.push((start, end));
             true
         });
         out
     }
 
-    /// [`Pattern::walk`], in characters.
-    fn walk_chars(&self, line: &str, from: usize, mut take: impl FnMut(usize, usize) -> bool) {
+    /// [`Pattern::walk`], in characters of the text itself.
+    fn walk_chars(&self, text: &str, from: usize, mut take: impl FnMut(usize, usize) -> bool) {
+        let hay = self.haystack(text);
         let (mut byte, mut chars) = (0, 0);
         let mut to_chars = |at: usize| {
-            chars += line[byte..at].chars().count();
+            let at = hay.original(at);
+            chars += text[byte..at].chars().count();
             byte = at;
             chars
         };
-        self.walk(line, from, |start, end, _| {
+        self.walk(&hay.text, hay.at(from), &|| true, |start, end, _| {
             let start = to_chars(start);
             take(start, to_chars(end))
         });
     }
 
-    /// Every match in a whole file, as the line it is on and the character it
-    /// starts at in that line. A plain query is looked for in the rope in one
-    /// pass; a regex a line at a time, which is the only way it is matched.
-    pub fn in_text(&self, text: &Rope) -> Vec<(usize, usize)> {
+    /// Every match in a whole file, as the lines it is on and the character it
+    /// starts at in the first.
+    pub fn in_text(&self, text: &Rope) -> Vec<Place> {
         self.find_in(text, 0, text.len_chars(), usize::MAX)
             .into_iter()
-            .map(|(at, _)| {
-                let line = text.char_to_line(at);
-                (line, at - text.line_to_char(line))
+            .map(|(start, end)| {
+                let line = text.char_to_line(start);
+                let last = if self.crosses_lines() { text.char_to_line(end) } else { line };
+                Place { line, col: start - text.line_to_char(line), last }
             })
             .collect()
     }
@@ -562,7 +637,7 @@ impl Pattern {
     /// line break, `\t` a tab, and `$$`, `\$` and `\\` the sign itself. Text
     /// is only text.
     pub fn replacement(&self, typed: &str, preserve: bool) -> Replacement {
-        let Pattern::Regex { regex, .. } = self else {
+        let Pattern::Regex { regex, is_text: false, .. } = self else {
             return Replacement { pieces: vec![Piece::Text(typed.to_string())], preserve };
         };
         // The names of the groups, by number; only some replacements ask.
@@ -623,6 +698,25 @@ impl Pattern {
     }
 }
 
+/// Where a match is in a file. `last` is the line it ends on, which is the one
+/// after a break it ends with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub line: usize,
+    pub col: usize,
+    pub last: usize,
+}
+
+/// Whether both sides of `start..end` end a word, when `words` says what does.
+fn is_bounded(text: &str, start: usize, end: usize, words: Option<&str>) -> bool {
+    words.is_none_or(|separators| {
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| crate::state::is_word_char(c, separators));
+        !word(before) && !word(after)
+    })
+}
+
 /// What a match becomes, as [`Pattern::replacement`] read it.
 pub struct Replacement {
     pieces: Vec<Piece>,
@@ -637,45 +731,26 @@ enum Piece {
 }
 
 impl Replacement {
-    fn of(&self, line: &str, hit: &Hit) -> String {
+    /// `read` gives the text itself between two bytes of what was asked, which
+    /// is what a group holds and what capitals are taken from.
+    fn of(&self, (start, end): (usize, usize), region: Option<&Region>, read: impl Fn(usize, usize) -> String) -> String {
         let mut out = String::new();
         for piece in &self.pieces {
             match piece {
                 Piece::Text(text) => out.push_str(text),
                 Piece::Group(groups) => {
-                    let matched = |group: &usize| hit.region.as_ref()?.pos(*group);
-                    if let Some((start, end)) = groups.iter().rev().find_map(matched) {
-                        out.push_str(&line[start..end]);
+                    if let Some((start, end)) = groups.iter().rev().find_map(|group| region?.pos(*group)) {
+                        out.push_str(&read(start, end));
                     }
                 }
             }
         }
         match self.preserve {
-            true => preserving(&line[hit.start..hit.end], &out),
+            true => preserving(&read(start, end), &out),
             false => out,
         }
     }
 }
-
-/// `text` with every match of `pattern` replaced, or `None` when nothing in it
-/// matches. Per line of the tab, which is what Replace All rewrites before the
-/// tab is written back.
-pub fn replaced(text: &str, pattern: &Pattern, replacement: &Replacement) -> Option<String> {
-    let hits = pattern.hits(text);
-    if hits.is_empty() {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    for hit in &hits {
-        out.push_str(&text[from..hit.start]);
-        out.push_str(&replacement.of(text, hit));
-        from = hit.end;
-    }
-    out.push_str(&text[from..]);
-    Some(out)
-}
-
 
 /// Where a line of the rope is, in characters, without its terminator — any
 /// of the breaks the rope counts lines by, so a row here is a line there.
@@ -751,6 +826,7 @@ impl Pattern {
                 .into_iter()
                 .map(|at| (at, at + needle.width()))
                 .collect(),
+            Pattern::Regex { lines: true, .. } => Whole::new(self, text).find((start, end), start, limit, go),
             Pattern::Regex { .. } => {
                 let mut line_start = text.line_to_char(text.char_to_line(start));
                 each_line(text, line_start, |line| {
@@ -786,7 +862,7 @@ impl Pattern {
         }
         (text.char_to_line(start)..=text.char_to_line(end)).rev().find_map(|row| {
             let line_start = text.line_to_char(row);
-            self.spans(&row_text(text, row))
+            self.spans_from(&row_text(text, row), 0)
                 .into_iter()
                 .map(|(s, e)| (line_start + s, line_start + e))
                 .rfind(|&(s, e)| s >= start && e <= end)
@@ -796,20 +872,25 @@ impl Pattern {
     /// What the match at exactly `start..end` becomes, or `None` when that is
     /// not a match.
     fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
+        if let Pattern::Plain(needle) = self {
+            let is_one = end == start + needle.width() && !needle.find_in(text, start, end, 1).is_empty();
+            return is_one.then(|| replacement.of((start, end), None, |from, to| text.slice(from..to).to_string()));
+        }
         let row = text.char_to_line(start.min(text.len_chars()));
         let line_start = text.line_to_char(row);
         let line = row_text(text, row);
+        let hay = self.haystack(&line);
         // Nothing past where it would start is read.
-        let (from, to) = (byte_of(&line, start - line_start), byte_of(&line, end.saturating_sub(line_start)));
-        let mut hit = None;
-        self.walk(&line, 0, |start, end, region| {
+        let place = |at: usize| hay.at(byte_of(&line, at.saturating_sub(line_start)));
+        let (from, to) = (place(start), place(end));
+        let mut becomes = None;
+        self.walk(&hay.text, 0, &|| true, |start, end, region| {
             if (start, end) == (from, to) {
-                hit = Some(Hit { start, end, region: region.cloned() });
+                becomes = Some(replacement.of((start, end), region, |a, b| line[hay.original(a)..hay.original(b)].to_string()));
             }
             start < from
         });
-        let hit = hit?;
-        Some(replacement.of(&line, &hit))
+        becomes
     }
 
     /// Every match inside `from..to` with what it becomes: what Replace All
@@ -825,11 +906,7 @@ impl Pattern {
             return self
                 .find_in(text, from, to, usize::MAX)
                 .into_iter()
-                .map(|(start, end)| {
-                    let was = text.slice(start..end).to_string();
-                    let hit = Hit { start: 0, end: was.len(), region: None };
-                    ((start, end), replacement.of(&was, &hit))
-                })
+                .map(|at| (at, replacement.of(at, None, |from, to| text.slice(from..to).to_string())))
                 .collect();
         }
         let mut out = Vec::new();
@@ -841,19 +918,117 @@ impl Pattern {
         for row in rows {
             let line = row_text(text, row);
             let line_start = text.line_to_char(row);
-            let hits = self.hits(&line);
+            let hay = self.haystack(&line);
             let (mut byte, mut chars) = (0, 0);
-            for hit in hits {
-                chars += line[byte..hit.start].chars().count();
-                let start = line_start + chars;
-                chars += line[hit.start..hit.end].chars().count();
-                byte = hit.end;
-                let end = line_start + chars;
-                if start >= from && end <= to {
-                    out.push(((start, end), replacement.of(&line, &hit)));
+            let mut to_chars = |at: usize| {
+                let at = hay.original(at);
+                chars += line[byte..at].chars().count();
+                byte = at;
+                line_start + chars
+            };
+            self.walk(&hay.text, 0, &|| true, |start, end, region| {
+                let at = (to_chars(start), to_chars(end));
+                if at.0 >= from && at.1 <= to {
+                    out.push((at, replacement.of((start, end), region, |a, b| line[hay.original(a)..hay.original(b)].to_string())));
                 }
-            }
+                true
+            });
         }
+        out
+    }
+}
+
+/// A whole document as a pattern that crosses lines is asked of it. Built once
+/// a question, since it is a copy of the text.
+struct Whole<'a> {
+    pattern: &'a Pattern,
+    text: &'a Rope,
+    hay: Haystack<'static>,
+}
+
+impl<'a> Whole<'a> {
+    fn new(pattern: &'a Pattern, text: &'a Rope) -> Whole<'a> {
+        Whole { pattern, text, hay: Haystack::new(Cow::Owned(text.to_string()), pattern.any_accent()) }
+    }
+
+    fn at(&self, char: usize) -> usize {
+        self.hay.at(self.text.char_to_byte(char.min(self.text.len_chars())))
+    }
+
+    fn char(&self, at: usize) -> usize {
+        self.text.byte_to_char(self.hay.original(at))
+    }
+
+    fn becomes(&self, replacement: &Replacement, at: (usize, usize), region: &Region) -> String {
+        replacement.of(at, Some(region), |from, to| {
+            self.text.byte_slice(self.hay.original(from)..self.hay.original(to)).to_string()
+        })
+    }
+
+    /// The matches inside a place that start at `least` or later. Read from
+    /// where the place starts: a match is not looked for inside another.
+    fn find(&self, (start, end): (usize, usize), least: usize, limit: usize, go: &impl Fn() -> bool) -> Vec<(usize, usize)> {
+        let end = end.min(self.text.len_chars());
+        let mut out = Vec::new();
+        if limit == 0 || start > end {
+            return out;
+        }
+        self.pattern.walk(&self.hay.text, self.at(start), go, |from, to, _| {
+            let at = (self.char(from), self.char(to));
+            if at.0 >= least && at.1 <= end {
+                out.push(at);
+            }
+            at.1 <= end && out.len() < limit
+        });
+        out
+    }
+
+    /// The first match that starts at byte `from` or later.
+    fn first(&self, from: usize) -> Option<Hit> {
+        let Pattern::Regex { regex, words, .. } = self.pattern else { return None };
+        let mut region = Region::new();
+        let is_found = regex.search(&self.hay.text, from, self.hay.text.len(), Some(&mut region), false);
+        let (start, end) = region.pos(0).filter(|_| is_found)?;
+        let is_word = is_bounded(&self.hay.text, start, end, words.as_deref());
+        Some(Hit { start, end, is_word, region })
+    }
+
+    /// What each of `asked` becomes where it is exactly a match. One search
+    /// says so of every place before the match it finds, so many carets cost
+    /// one read of the text.
+    fn replacements_at(&self, asked: &[(usize, usize)], replacement: &Replacement) -> Vec<Option<String>> {
+        let mut read: Option<(usize, Option<Hit>)> = None;
+        let becomes = |&(start, end): &(usize, usize)| {
+            let from = self.at(start);
+            let is_read = read.as_ref().is_some_and(|(since, hit)| *since <= from && hit.as_ref().is_none_or(|hit| from <= hit.start));
+            if !is_read {
+                read = Some((from, self.first(from)));
+            }
+            let hit = read.as_ref()?.1.as_ref()?;
+            let is_one = hit.is_word && (self.char(hit.start), self.char(hit.end)) == (start, end) && hit.start == from;
+            is_one.then(|| self.becomes(replacement, (hit.start, hit.end), &hit.region))
+        };
+        asked.iter().map(becomes).collect()
+    }
+
+    fn replacements(&self, (from, to): (usize, usize), known: Option<&[(usize, usize)]>, replacement: &Replacement) -> Vec<((usize, usize), String)> {
+        let to = to.min(self.text.len_chars());
+        if from > to {
+            return Vec::new();
+        }
+        if let Some(known) = known {
+            let here: Vec<(usize, usize)> = known.iter().filter(|(start, end)| *start >= from && *end <= to).copied().collect();
+            let becomes = self.replacements_at(&here, replacement);
+            return here.into_iter().zip(becomes).filter_map(|(at, becomes)| Some((at, becomes?))).collect();
+        }
+        let mut out = Vec::new();
+        self.pattern.walk(&self.hay.text, self.at(from), &|| true, |start, end, region| {
+            let at = (self.char(start), self.char(end));
+            if at.0 >= from && at.1 <= to {
+                out.extend(region.map(|region| (at, self.becomes(replacement, (start, end), region))));
+            }
+            at.1 <= to
+        });
         out
     }
 }
@@ -862,13 +1037,17 @@ impl Pattern {
 /// one may be. A match is wholly inside one of the places, or it is none.
 pub struct Search {
     pub pattern: Pattern,
-    within: Option<Ranges>,
+    pub within: Option<Ranges>,
 }
 
 impl Search {
     /// Asked of the whole document.
     pub fn everywhere(pattern: Pattern) -> Search {
         Search { pattern, within: None }
+    }
+
+    fn whole<'a>(&'a self, text: &'a Rope) -> Option<Whole<'a>> {
+        self.pattern.crosses_lines().then(|| Whole::new(&self.pattern, text))
     }
 
     fn places(&self, text: &Rope) -> Ranges {
@@ -878,9 +1057,14 @@ impl Search {
     /// Every match, in order, at most `limit` of them. Cut short once `go` says
     /// `false`, which it must then go on saying: the list is not to be used.
     pub fn every(&self, text: &Rope, limit: usize, go: &impl Fn() -> bool) -> Vec<(usize, usize)> {
+        let whole = self.whole(text);
         let mut out = Vec::new();
         for &(start, end) in self.places(text).iter() {
-            out.extend(self.pattern.find_while(text, start, end, limit - out.len(), go));
+            let left = limit - out.len();
+            out.extend(match &whole {
+                Some(whole) => whole.find((start, end), start, left, go),
+                None => self.pattern.find_while(text, start, end, left, go),
+            });
             if out.len() >= limit || !go() {
                 break;
             }
@@ -892,6 +1076,10 @@ impl Search {
     /// distance to it; `go` is as in [`Search::every`].
     pub fn next(&self, text: &Rope, from: usize, go: &impl Fn() -> bool) -> Option<(usize, usize)> {
         let places = self.places(text);
+        if let Some(whole) = self.whole(text) {
+            let first = |least: usize| places.iter().filter(|(_, end)| *end >= least).find_map(|&place| whole.find(place, least, 1, go).first().copied());
+            return first(from).or_else(|| first(0));
+        }
         let first = |start, end| self.pattern.find_while(text, start, end, 1, go).first().copied();
         let after = places.iter().filter(|(_, end)| *end >= from).find_map(|&(start, end)| first(start.max(from), end));
         after.or_else(|| {
@@ -911,6 +1099,14 @@ impl Search {
     /// not read from the right.
     pub fn previous(&self, text: &Rope, from: usize) -> Option<(usize, usize)> {
         let places = self.places(text);
+        if let Some(whole) = self.whole(text) {
+            // Read forwards: what ends where is not known from the right.
+            let last = |upto: usize| {
+                let matches = |&place| whole.find(place, 0, usize::MAX, &|| true).into_iter().rfind(|(_, end)| *end <= upto);
+                places.iter().rev().filter(|(start, _)| *start < upto).find_map(matches)
+            };
+            return last(from).or_else(|| last(usize::MAX));
+        }
         let last = |above: usize, upto: usize| {
             places
                 .iter()
@@ -926,19 +1122,28 @@ impl Search {
         last(0, from).or_else(|| last(above, usize::MAX))
     }
 
-    /// What the match at exactly `start..end` becomes, or `None` when that is
-    /// not a match.
-    pub fn replacement_at(&self, text: &Rope, start: usize, end: usize, replacement: &Replacement) -> Option<String> {
-        self.places(text)
-            .iter()
-            .any(|&(from, to)| from <= start && end <= to)
-            .then(|| self.pattern.replacement_at(text, start, end, replacement))?
+    /// What each of `asked` becomes, or `None` for one that is not exactly a
+    /// match.
+    pub fn replacements_at(&self, text: &Rope, asked: &[(usize, usize)], replacement: &Replacement) -> Vec<Option<String>> {
+        let places = self.places(text);
+        let whole = self.whole(text);
+        let is_inside = |&(start, end): &(usize, usize)| places.iter().any(|&(from, to)| from <= start && end <= to);
+        let becomes = match &whole {
+            Some(whole) => whole.replacements_at(asked, replacement),
+            None => asked.iter().map(|&(start, end)| self.pattern.replacement_at(text, start, end, replacement)).collect(),
+        };
+        asked.iter().zip(becomes).map(|(at, becomes)| becomes.filter(|_| is_inside(at))).collect()
     }
 
     /// Every match with what it becomes. `known` is where they are, when that
     /// has been found already.
     pub fn replacements(&self, text: &Rope, known: Option<&[(usize, usize)]>, replacement: &Replacement) -> Vec<((usize, usize), String)> {
-        self.places(text).iter().flat_map(|&place| self.pattern.replacements(text, place, known, replacement)).collect()
+        let whole = self.whole(text);
+        let of = |&place: &(usize, usize)| match &whole {
+            Some(whole) => whole.replacements(place, known, replacement),
+            None => self.pattern.replacements(text, place, known, replacement),
+        };
+        self.places(text).iter().flat_map(of).collect()
     }
 }
 
@@ -958,6 +1163,16 @@ pub fn step_among(matches: &[(usize, usize)], from: usize, forward: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text with every match of a pattern replaced.
+    fn replaced(text: &str, pattern: &Pattern, replacement: &Replacement) -> String {
+        let mut out: Vec<char> = text.chars().collect();
+        let search = Search::everywhere(pattern.clone());
+        for ((start, end), becomes) in search.replacements(&Rope::from_str(text), None, replacement).into_iter().rev() {
+            out.splice(start..end, becomes.chars());
+        }
+        out.into_iter().collect()
+    }
 
     /// The fast walk against the plain meaning of a match, over texts long
     /// enough to be in many pieces and letters chosen to collide.
@@ -996,7 +1211,7 @@ mod tests {
     }
 
     fn pattern(query: &str, regex: bool) -> Pattern {
-        Query { text: query.into(), case: true, regex, ..Default::default() }.pattern(" \n").unwrap()
+        Query { text: query.into(), how: Matching { case: true, regex, ..Default::default() }, within: None }.pattern(" \n").unwrap()
     }
 
     fn within(query: &str, regex: bool, places: &[(usize, usize)]) -> Search {
@@ -1028,7 +1243,7 @@ mod tests {
     fn a_line_read_from_part_way_keeps_its_edges() {
         assert_eq!(pattern("^a", true).spans_from("aaa", 1), []);
         assert_eq!(pattern(r"\ba", true).spans_from("aa a", 1), [(3, 4)]);
-        let word = Query { text: "a".into(), case: true, whole_word: true, ..Default::default() }.pattern(" ").unwrap();
+        let word = Query { text: "a".into(), how: Matching { case: true, whole_word: true, ..Default::default() }, within: None }.pattern(" ").unwrap();
         assert_eq!(word.spans_from("aa a", 1), [(3, 4)]);
         assert_eq!(pattern("é", false).spans_from("éé", 1), [(1, 2)]);
     }
@@ -1052,7 +1267,7 @@ mod tests {
     fn a_replacement_says_breaks_signs_and_any_group() {
         let becomes = |regex: &str, line: &str, typed: &str| {
             let pattern = pattern(regex, true);
-            replaced(line, &pattern, &pattern.replacement(typed, false)).unwrap()
+            replaced(line, &pattern, &pattern.replacement(typed, false))
         };
         assert_eq!(becomes("a(b)", "ab", r"\n\t\r\n[\\n]"), "\n\t\n[\\n]");
         assert_eq!(becomes("a(b)", "ab", r"$$1 \$1 $1 \1 \d é$"), r"$1 $1 b b \d é$");
@@ -1064,7 +1279,7 @@ mod tests {
         assert_eq!(becomes("a(b)", "ab", "${name} ${ $"), "${name} ${ $");
         // Text is only text.
         let plain = pattern("ab", false);
-        assert_eq!(replaced("ab", &plain, &plain.replacement(r"$1\n", false)).as_deref(), Some(r"$1\n"));
+        assert_eq!(replaced("ab", &plain, &plain.replacement(r"$1\n", false)), r"$1\n");
     }
 
     /// A pattern that can match nothing finds only where it matches something,
@@ -1185,7 +1400,7 @@ mod tests {
                 assert_eq!(replaced, found);
             }
             for at in every {
-                assert_eq!(search.replacement_at(&text, at.0, at.1, &bar).is_some(), found.contains(&at));
+                assert_eq!(search.replacements_at(&text, &[at], &bar)[0].is_some(), found.contains(&at));
             }
             // Places left behind by a text that got shorter hold nothing.
             let gone = within("foo", regex, &[(2, 2), (90, 99)]);
@@ -1263,6 +1478,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_letter_is_found_by_its_other_small_form() {
+        let text = Rope::from_str("ΟΔΟΣ οδος οδοσ");
+        for query in ["ΟΔΟΣ", "οδος", "οδοσ"] {
+            assert_eq!(Needle::new(query, false, false, " ").find_in(&text, 0, usize::MAX, usize::MAX), [0, 5, 10]);
+            assert_eq!(Needle::new(query, true, false, " ").find_in(&text, 0, usize::MAX, usize::MAX).len(), 1);
+        }
+        assert_eq!(Needle::new("ı", false, false, " ").find_in(&Rope::from_str("i I ı"), 0, usize::MAX, usize::MAX), [4]);
+    }
+
     /// A letter that lowers to two characters is folded as the text is.
     #[test]
     fn a_capital_that_lowers_to_two_characters_is_found() {
@@ -1277,7 +1502,7 @@ mod tests {
     fn all_the_replacements_are_each_of_them() {
         let text = Rope::from_str("Foo foo\r\nxFOO \u{e9}foo\n");
         for (query, regex) in [("foo", false), ("f(o+)", true)] {
-            let pattern = Query { text: query.into(), regex, ..Default::default() }.pattern(" \n").unwrap();
+            let pattern = Query { text: query.into(), how: Matching { regex, ..Default::default() }, within: None }.pattern(" \n").unwrap();
             let bar = pattern.replacement("bar", true);
             let all = pattern.replacements(&text, (0, text.len_chars()), None, &bar);
             assert_eq!(all.iter().map(|(at, _)| *at).collect::<Vec<_>>(), pattern.find_in(&text, 0, text.len_chars(), usize::MAX));
@@ -1299,5 +1524,168 @@ mod tests {
         assert_eq!(preserving("fOo", "bar"), "bar");
         // Nothing with a letter in it has no case to keep.
         assert_eq!(preserving("42", "bar"), "bar");
+    }
+
+    fn matching(query: &str, how: Matching) -> Search {
+        Query { text: query.into(), how, within: None }.search(" \n").unwrap()
+    }
+
+    fn all(search: &Search, text: &str) -> Vec<String> {
+        let rope = Rope::from_str(text);
+        search.every(&rope, usize::MAX, &go).into_iter().map(|(start, end)| rope.slice(start..end).to_string()).collect()
+    }
+
+    /// `\n` finds a break however the file writes it, and what is found is the
+    /// file's own text.
+    #[test]
+    fn a_pattern_crosses_lines_where_it_says_so() {
+        let regex = Matching { regex: true, case: true, ..Default::default() };
+        for (typed, text, found) in [
+            (r"a\nb", "a\nb a\r\nb a\rb ab", vec!["a\nb", "a\r\nb", "a\rb"]),
+            (r"a\r\nb", "a\nb a\r\nb", vec!["a\nb", "a\r\nb"]),
+            (r"a\r?\nb", "a\n\nb a\r\nb", vec!["a\r\nb"]),
+            (r"a(\r\n?|\n)b", "ab a\r\nb", vec!["a\r\nb"]),
+            (r"a\\n", "a\\n a\n", vec!["a\\n"]),
+            (r"\n+", "a\r\n\r\nb", vec!["\r\n\r\n"]),
+            (r"^b$\n", "ab\nb\r\nbb\nb", vec!["b\r\n"]),
+            // Without a break in it a pattern stays on its line.
+            (r"a\s+b", "a\nb a b", vec!["a b"]),
+            (r"[^x]+", "ab\nc", vec!["ab", "c"]),
+            ("(?m)a.b", "a\nb", vec![]),
+        ] {
+            assert_eq!(all(&matching(typed, regex), text), found, "{typed} in {text:?}");
+        }
+        let lines = Matching { lines: true, ..regex };
+        assert_eq!(all(&matching(r"a\s+b", lines), "a\r\n b a b"), ["a\r\n b", "a b"]);
+        assert_eq!(all(&matching(r"(?m)a.b", lines), "a\nb"), ["a\nb"]);
+        assert_eq!(all(&matching(r"a.b", lines), "a\nb"), [""; 0], "a dot is not a break until it is told to be");
+        assert!(matching(r"a\nb", regex).pattern.is_in("x\r\na\r\nb"));
+        assert!(!matching(r"a\nb", regex).pattern.is_in("ab"));
+    }
+
+    /// A letter is found by any of its accents, typed either way and written
+    /// either way, and what is around a match stays out of it.
+    #[test]
+    fn accents_need_not_count() {
+        let how = Matching { any_accent: true, ..Default::default() };
+        let text = "cafe Caf\u{e9} CAFE\u{301}s c\u{e2}fe\u{300}\u{301} ca\u{303}n";
+        let every = ["cafe", "Caf\u{e9}", "CAFE\u{301}", "c\u{e2}fe\u{300}\u{301}"];
+        for query in ["cafe", "caf\u{e9}", "cafe\u{301}"] {
+            assert_eq!(all(&matching(query, how), text), every);
+        }
+        assert_eq!(all(&matching("cafe", Matching { case: true, ..how }), text), ["cafe", every[3]]);
+        assert_eq!(all(&matching("cafe", Matching { whole_word: true, ..how }), text), ["cafe", every[1], every[3]]);
+        assert_eq!(all(&matching("cafe", Default::default()), text), ["cafe", "CAFE"]);
+        // Text is still only text, and so is what replaces it.
+        let dots = matching("e.(", how);
+        assert_eq!(all(&dots, "\u{e9}.( ea("), ["\u{e9}.("]);
+        assert_eq!(replaced("\u{e9}.(", &dots.pattern, &dots.pattern.replacement(r"$0\n", false)), r"$0\n");
+        // A group holds what the text says, not what it was read as.
+        let word = matching(r"(\w+)=(\w+)", Matching { regex: true, ..how });
+        assert_eq!(replaced("\u{f1}u=\u{e9}a", &word.pattern, &word.pattern.replacement("$2=$1", false)), "\u{e9}a=\u{f1}u");
+    }
+
+    #[test]
+    fn a_replacement_across_lines_keeps_the_text_of_its_groups() {
+        let pairs = matching(r"(\w)\n(\w)", Matching { regex: true, ..Default::default() });
+        assert_eq!(replaced("a\r\nb c\nd", &pairs.pattern, &pairs.pattern.replacement("$2$1", false)), "ba dc");
+        let whole = matching(r"a\nb", Matching { regex: true, ..Default::default() });
+        assert_eq!(replaced("A\r\nB", &whole.pattern, &whole.pattern.replacement("<$0>x", true)), "<A\r\nB>X");
+    }
+
+    /// Text looked for as a pattern that crosses lines, against reading the
+    /// text a character at a time: listed, stepped to and replaced.
+    #[test]
+    fn matches_across_lines_are_the_plain_meaning_of_them() {
+        const PARTS: &[&str] = &["a", "b", "\u{e9}", "e\u{301}", "e", "\n", "\r\n", "\r", " ", "\u{1f600}"];
+        let mut roll = crate::testing::dice(41);
+        for round in 0..1500 {
+            let mut some = |most: usize| -> Vec<&str> { (0..1 + roll(most)).map(|_| PARTS[roll(PARTS.len())]).collect() };
+            let (mut parts, asked) = (some(24), some(3));
+            // Now and then a long one.
+            let filler = "x".repeat(70_000);
+            if round % 300 == 0 {
+                parts.insert(parts.len() / 2, &filler);
+            }
+            let any_accent = round % 2 == 0;
+            // What each part is read as; a mark goes with the letter before it.
+            let read = |part: &str| match part {
+                "\r\n" | "\r" => "\n".to_string(),
+                "\u{e9}" | "e\u{301}" if any_accent => "e".to_string(),
+                part => part.to_string(),
+            };
+            let typed: String = asked.iter().map(|part| if read(part) == "\n" { r"\n".to_string() } else { part.to_string() }).collect();
+            let text: String = parts.concat();
+            // Two halves of one break, made of two parts.
+            if parts.windows(2).any(|two| two == ["\r", "\n"]) {
+                continue;
+            }
+            let (wanted, had): (Vec<String>, Vec<String>) = (asked.iter().map(|p| read(p)).collect(), parts.iter().map(|p| read(p)).collect());
+            let widths: Vec<usize> = parts.iter().map(|part| part.chars().count()).collect();
+            let start_of = |part: usize| widths[..part].iter().sum::<usize>();
+            let (mut slow, mut at) = (Vec::new(), 0);
+            while at + wanted.len() <= had.len() {
+                match had[at..at + wanted.len()] == wanted[..] {
+                    true => {
+                        slow.push((start_of(at), start_of(at + wanted.len())));
+                        at += wanted.len();
+                    }
+                    false => at += 1,
+                }
+            }
+            // Without the accents folded, a lone `e` is also what a mark is on.
+            if !any_accent && asked.last() == Some(&"e") && parts.contains(&"e\u{301}") {
+                continue;
+            }
+            let how = Matching { regex: true, case: true, lines: true, any_accent, ..Default::default() };
+            let search = matching(&typed, how);
+            let rope = Rope::from_str(&text);
+            let said = format!("{typed:?} in {:?}", text.replace(&filler, "[..]"));
+            assert_eq!(search.every(&rope, usize::MAX, &go), slow, "{said}");
+            assert_eq!(search.pattern.is_in(&text), !slow.is_empty(), "{said}");
+            let becomes = search.pattern.replacement("<$0>", false);
+            for known in [None, Some(slow.as_slice())] {
+                let all = search.replacements(&rope, known, &becomes);
+                let expected: Vec<_> = slow.iter().map(|&(start, end)| ((start, end), format!("<{}>", rope.slice(start..end)))).collect();
+                assert_eq!(all, expected, "{said}");
+            }
+            for from in (0..=rope.len_chars()).step_by(1 + rope.len_chars() / 30) {
+                assert_eq!(search.next(&rope, from, &go), step_among(&slow, from, true), "{said} from {from}");
+                assert_eq!(search.previous(&rope, from), step_among(&slow, from, false), "{said} before {from}");
+            }
+        }
+    }
+
+    /// A match in some places of a text across lines stays in one of them.
+    #[test]
+    fn matches_across_lines_stay_in_the_places_searched() {
+        let text = Rope::from_str("a\nb\na\nb\na\nb\n");
+        let how = Matching { regex: true, ..Default::default() };
+        let search = Search { within: Some([(0, 6), (8, 12)].into()), ..matching(r"a\nb", how) };
+        assert_eq!(search.every(&text, usize::MAX, &go), [(0, 3), (8, 11)]);
+        assert_eq!(search.next(&text, 1, &go), Some((8, 11)));
+        assert_eq!(search.previous(&text, 8), Some((0, 3)));
+        let becomes = search.pattern.replacement("x", false);
+        assert_eq!(search.replacements(&text, None, &becomes).len(), 2);
+        assert_eq!(search.replacements_at(&text, &[(4, 7), (0, 3), (0, 2)], &becomes), [None, Some("x".into()), None]);
+    }
+
+    #[test]
+    fn a_replacement_keeps_the_rest_of_the_line() {
+        let plain = Pattern::new("needle", Matching::default(), " ").unwrap();
+        assert_eq!(replaced("Needle and needle", &plain, &plain.replacement("pin", true)), "Pin and pin");
+        assert_eq!(replaced("nothing", &plain, &plain.replacement("pin", false)), "nothing");
+    }
+
+    /// Spans are characters, whatever the bytes are.
+    #[test]
+    fn a_regex_matches_and_replaces_with_its_groups() {
+        let how = Matching { regex: true, case: true, ..Default::default() };
+        let regex = Pattern::new(r"(\w+)=(\d+)", how, " ").unwrap();
+        assert_eq!(regex.spans_from("é a=1 b=22", 0), [(2, 5), (6, 10)]);
+        assert_eq!(replaced("a=1 b=22", &regex, &regex.replacement("$2=\\1", false)), "1=a 22=b");
+        let words = Pattern::new("ne+dle", Matching { regex: true, whole_word: true, ..Default::default() }, " ").unwrap();
+        assert_eq!(words.spans_from("NEEDLE needles needle", 0), [(0, 6), (15, 21)]);
+        assert!(Pattern::new("(", how, " ").is_err());
     }
 }

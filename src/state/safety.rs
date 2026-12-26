@@ -1588,9 +1588,10 @@ fn any_text_can_be_read_for_what_is_in_it() {
                 span = wider;
             }
             for (regex, whole) in [(false, false), (true, false), (false, true), (true, true)] {
-                if let Ok(pattern) = needle::Pattern::new(&other, regex, false, whole, "./()") {
-                    let _ = pattern.spans(&text);
-                    let _ = needle::replaced(&text, &pattern, &pattern.replacement(&text, true));
+                if let Ok(pattern) = needle::Pattern::new(&other, needle::Matching { regex, whole_word: whole, any_accent: at.is_multiple_of(2), lines: at.is_multiple_of(3), case: false }, "./()") {
+                    let _ = pattern.spans_from(&text, 0);
+                    let becomes = pattern.replacement(&text, true);
+                    let _ = needle::Search::everywhere(pattern).replacements(&rope, None, &becomes);
                 }
             }
             let mut after = text.clone();

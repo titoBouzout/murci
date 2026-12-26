@@ -54,7 +54,7 @@ impl LeftOut {
             .map(|(n, one, many)| plural(n, one, many))
             .collect::<Vec<_>>();
         if !long.is_empty() {
-            said.push_str(&format!(" (matches in {} not shown: search_minified in find.json)", long.join(" and ")));
+            said.push_str(&format!(" (matches in {} not shown: tick Minified to see them)", long.join(" and ")));
         }
         match self.unread {
             0 => {}
@@ -77,9 +77,9 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub query: String,
-    pub regex: bool,
-    pub case: bool,
-    pub whole_word: bool,
+    pub how: super::needle::Matching,
+    pub without: bool,
+    pub reach: super::shelf::Reach,
     pub include: String,
     pub roots: Vec<PathBuf>,
 }
@@ -92,7 +92,6 @@ pub fn count(matches: usize, files: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::LeftOut;
-    use crate::state::needle::{replaced, Pattern};
 
     #[test]
     fn what_was_left_out_is_said() {
@@ -100,30 +99,5 @@ mod tests {
         let said = LeftOut { unread: 1, minified: 2, long_lines: 1 }.said();
         assert!(said.contains("2 minified files and 1 very long line not shown"), "{said}");
         assert!(said.contains("1 file is too large"), "{said}");
-    }
-
-    #[test]
-    fn a_replacement_keeps_the_rest_of_the_line() {
-        let plain = Pattern::new("needle", false, false, false, " ").unwrap();
-        assert_eq!(
-            replaced("Needle and needle", &plain, &plain.replacement("pin", true)).as_deref(),
-            Some("Pin and pin")
-        );
-        assert_eq!(replaced("nothing", &plain, &plain.replacement("pin", false)), None);
-    }
-
-    /// A regex matches with its own groups, and a replacement names them as
-    /// `$1` or `\1`; spans are characters, whatever the bytes are.
-    #[test]
-    fn a_regex_matches_and_replaces_with_its_groups() {
-        let regex = Pattern::new(r"(\w+)=(\d+)", true, true, false, " ").unwrap();
-        assert_eq!(regex.spans("é a=1 b=22"), [(2, 5), (6, 10)]);
-        assert_eq!(
-            replaced("a=1 b=22", &regex, &regex.replacement("$2=\\1", false)).as_deref(),
-            Some("1=a 22=b")
-        );
-        let words = Pattern::new("ne+dle", true, false, true, " ").unwrap();
-        assert_eq!(words.spans("NEEDLE needles needle"), [(0, 6), (15, 21)]);
-        assert!(Pattern::new("(", true, true, false, " ").is_err());
     }
 }

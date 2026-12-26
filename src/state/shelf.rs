@@ -38,6 +38,9 @@
 //! Cost is the shelf: one row and the words on it. Nothing here walks tabs,
 //! documents or matches.
 
+use serde::{Deserialize, Serialize};
+
+use super::needle::Matching;
 use crate::keymap::command::Command;
 use crate::syntax::Language;
 use crate::workers::lsp::Plan;
@@ -90,14 +93,7 @@ pub enum Kind {
 /// was before the row went up.
 #[derive(Clone)]
 pub struct Buffer {
-    /// Whether the capitals in the query have to be the capitals in the text.
-    pub case: bool,
-    /// Whether a match has to be a whole word — what `\b` means, without a
-    /// pattern language to say it in.
-    pub whole_word: bool,
-    /// Whether the query is an Oniguruma pattern rather than text, as in the
-    /// find-in-files row.
-    pub regex: bool,
+    pub how: Matching,
     /// Whether a replacement wears the capitals of the match it replaces
     /// rather than its own. See [`crate::state::needle::preserving`].
     pub preserve: bool,
@@ -125,6 +121,9 @@ pub struct Buffer {
     /// flight. One that is no longer the question is asked over, and the
     /// worker gives it up.
     pub asked: Option<Asked>,
+    /// The next list only says what a Replace All left: the status line keeps
+    /// how many it replaced.
+    pub replaced: bool,
 }
 
 /// What was asked of a search before its matches were known.
@@ -149,9 +148,7 @@ impl Buffer {
     pub fn query(&self, text: &str) -> crate::state::needle::Query {
         crate::state::needle::Query {
             text: text.to_string(),
-            case: self.case,
-            whole_word: self.whole_word,
-            regex: self.regex,
+            how: self.how,
             within: self.within.clone(),
         }
     }
@@ -176,12 +173,10 @@ pub struct Origin {
 /// the shelf's, and every shelf that grows one is read the same way.
 #[derive(Clone)]
 pub struct Find {
-    /// Whether the capitals in the query have to be the capitals in the file.
-    pub case: bool,
-    /// Whether a match has to be a whole word.
-    pub whole_word: bool,
-    /// Whether the query is an Oniguruma pattern rather than text.
-    pub regex: bool,
+    pub how: Matching,
+    /// Asked the other way round: the files that hold no match, by name.
+    pub without: bool,
+    pub reach: Reach,
     /// Whether a replacement wears the capitals of the match it lands on.
     pub preserve: bool,
     /// Which of the files there are looked in, as typed in the row's third box:
@@ -310,6 +305,118 @@ impl Match {
     }
 }
 
+/// Which files under the folders searched a find in files opens. What leaves a
+/// file out is asked of its path below the folder it was asked of, never of
+/// that folder: one that is ignored is searched when it is the one picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reach {
+    /// What `.gitignore` names is left out.
+    pub gitignore: bool,
+    /// What `ignore` in `find.json` names is left out.
+    pub skip_list: bool,
+    /// Names that start with a dot are looked in.
+    pub hidden: bool,
+    /// Minified files and very long lines are; `None` is what `find.json` says.
+    pub minified: Option<bool>,
+    /// Symbolic links are followed.
+    pub links: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Reach {
+        Reach { gitignore: true, skip_list: true, hidden: true, minified: None, links: false }
+    }
+}
+
+/// A box of a find row that says how it looks or where, by the name its
+/// command goes by. The ones older than this have commands of their own.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Choice {
+    Lines,
+    AnyAccent,
+    Without,
+    Gitignore,
+    SkipList,
+    Hidden,
+    Minified,
+    Links,
+}
+
+impl Choice {
+    /// In the order they are drawn: what a match is, then which files.
+    pub const ALL: [Choice; 8] = [
+        Choice::Lines,
+        Choice::AnyAccent,
+        Choice::Without,
+        Choice::Gitignore,
+        Choice::SkipList,
+        Choice::Hidden,
+        Choice::Minified,
+        Choice::Links,
+    ];
+
+    /// Those about what a match is, which a search in one file has too.
+    pub const OF_A_MATCH: [Choice; 2] = [Choice::Lines, Choice::AnyAccent];
+
+    pub fn caption(self) -> &'static str {
+        match self {
+            Choice::Lines => "Lines",
+            Choice::AnyAccent => "Any accent",
+            Choice::Without => "Without",
+            Choice::Gitignore => "Gitignore",
+            Choice::SkipList => "Skip list",
+            Choice::Hidden => "Hidden",
+            Choice::Minified => "Minified",
+            Choice::Links => "Links",
+        }
+    }
+
+    /// What it goes by in the palette, where no row is around it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Choice::Lines => "Find: Regexp Across Lines",
+            Choice::AnyAccent => "Find: Any Accent",
+            Choice::Without => "Find in Files: Files Without the Text",
+            Choice::Gitignore => "Find in Files: Respect .gitignore",
+            Choice::SkipList => "Find in Files: Respect the Skip List",
+            Choice::Hidden => "Find in Files: Hidden Files",
+            Choice::Minified => "Find in Files: Minified Files",
+            Choice::Links => "Find in Files: Follow Links",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Choice::Lines => "a regexp may go on past the end of a line: \\s and [^x] match line breaks too. One with \\n in it always may",
+            Choice::AnyAccent => "accents do not count: cafe finds café, and café finds cafe",
+            Choice::Without => "list the files that do not hold the text, one name a line",
+            Choice::Gitignore => "leave out what .gitignore names, except the folder being searched itself",
+            Choice::SkipList => "leave out the names in \"ignore\" of find.json, except the folder being searched itself",
+            Choice::Hidden => "look in files and folders whose name starts with a dot",
+            Choice::Minified => "look in minified files and very long lines; each match shows its whole line",
+            Choice::Links => "follow symbolic links to files and folders",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Choice::Lines => "lines",
+            Choice::AnyAccent => "any_accent",
+            Choice::Without => "without",
+            Choice::Gitignore => "gitignore",
+            Choice::SkipList => "skip_list",
+            Choice::Hidden => "hidden",
+            Choice::Minified => "minified",
+            Choice::Links => "links",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Choice> {
+        Choice::ALL.into_iter().find(|choice| choice.name() == name)
+    }
+}
+
 /// Somewhere to type on the shelf.
 ///
 /// A shelf with one of these has the keyboard, which is the thing the row was
@@ -364,6 +471,8 @@ pub enum Row {
     Replacement,
     /// Which files are looked in.
     Files,
+    /// Boxes and nothing to type in: the rest of how and where it looks.
+    Choices,
 }
 
 /// One thing that can be pressed.
@@ -406,6 +515,12 @@ impl Button {
     /// does is about what a match *becomes*.
     pub fn replacing(mut self) -> Button {
         self.row = Row::Replacement;
+        self
+    }
+
+    /// Drawn with the boxes under the fields.
+    pub fn choosing(mut self) -> Button {
+        self.row = Row::Choices;
         self
     }
 
@@ -469,7 +584,9 @@ impl Shelf {
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Question];
         rows.extend(self.replace.is_some().then_some(Row::Replacement));
-        rows.extend(self.find().is_some().then_some(Row::Files));
+        if self.find().is_some() {
+            rows.extend([Row::Files, Row::Choices]);
+        }
         rows
     }
 
@@ -554,6 +671,14 @@ mod tests {
         assert_eq!(names.len(), Match::ALL.len(), "two modes answering to one name");
     }
 
+    #[test]
+    fn every_choice_is_named_and_parses_back() {
+        for choice in Choice::ALL {
+            assert_eq!(Choice::from_name(choice.name()), Some(choice));
+        }
+        assert_eq!(Choice::from_name("nothing"), None);
+    }
+
     /// A name this build does not know reads as the plain one.
     ///
     /// The answer that can never surprise: it looks for what was typed, as
@@ -597,17 +722,16 @@ mod tests {
         assert!(files.plan().is_none());
 
         let buffer = shelf(Kind::Buffer(Buffer {
-            case: true,
-            whole_word: false,
-            regex: false,
+            how: Matching { case: true, ..Default::default() },
             preserve: false,
             origin: None,
             seeking: false,
             waiting: None,
             within: None,
             asked: None,
+            replaced: false,
         }));
-        assert!(buffer.buffer().is_some_and(|b| b.case));
+        assert!(buffer.buffer().is_some_and(|b| b.how.case));
         assert!(buffer.files().is_none());
         assert!(buffer.find().is_none());
 

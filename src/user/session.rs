@@ -277,9 +277,10 @@ mod rope_text {
 pub struct SearchSession {
     pub query: String,
     pub replacement: String,
-    pub regex: bool,
-    pub case: bool,
-    pub whole_word: bool,
+    #[serde(flatten)]
+    pub how: crate::state::needle::Matching,
+    pub without: bool,
+    pub reach: crate::state::shelf::Reach,
     /// Which files there, as typed.
     pub include: String,
     /// Whether the lines around a match are shown, and how many when the row
@@ -604,6 +605,25 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A search comes back asking what it asked, every box of it.
+    #[test]
+    fn a_search_keeps_its_boxes() {
+        use crate::state::needle::Matching;
+        use crate::state::shelf::Reach;
+        let search = SearchSession {
+            query: r"a\nb".into(),
+            how: Matching { case: true, whole_word: true, regex: true, lines: true, any_accent: true },
+            without: true,
+            reach: Reach { gitignore: false, skip_list: false, hidden: false, minified: Some(true), links: true },
+            ..Default::default()
+        };
+        let written = serde_json::to_string(&search).unwrap();
+        assert_eq!(serde_json::from_str::<SearchSession>(&written).unwrap(), search);
+        // By hand, only what is said.
+        let short: SearchSession = serde_json::from_str(r#"{ "query": "x", "regex": true, "reach": { "hidden": false } }"#).unwrap();
+        assert!(short.how.regex && !short.how.case && !short.reach.hidden && short.reach.gitignore);
+    }
 
     /// A view's own answer, then its language's, then the settings'.
     #[test]

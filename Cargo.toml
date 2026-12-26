@@ -95,6 +95,9 @@ globset = "0.4.22"
 # which `syntect` does not say. The patched copy below.
 ferroni = { version = "2.9.2", default-features = false }
 memchr = "2.8.4"
+# What a letter is without its accents (`state::haystack`), at the version `url`
+# resolves, so it is one copy.
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 percent-encoding = "2.3.2"
 notify = "9.0.0"
 notify-debouncer-full = "0.8.0"

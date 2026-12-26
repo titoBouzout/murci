@@ -26,7 +26,8 @@ use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::filetree::{DirListing, FsEntry, Unlisted};
 use crate::state::found::{self, FileHits, LeftOut};
 use crate::user::find::Limits;
-use crate::state::shelf::Match;
+use crate::state::needle::{Matching, Place};
+use crate::state::shelf::{Match, Reach};
 use crate::workers::anything::SAY_EVERY;
 use crate::workers::check::Checker;
 use crate::workers::delete;
@@ -2858,14 +2859,15 @@ fn still_asked(asked: &Asked, generation: u64) -> bool {
 pub struct Search {
     pub roots: Vec<PathBuf>,
     pub query: String,
-    pub regex: bool,
-    pub case: bool,
-    pub whole_word: bool,
+    pub how: Matching,
     pub separators: String,
+    /// The files that do not hold it, rather than the lines that do.
+    pub without: bool,
     pub context: usize,
     /// Past which a file or a line is left out.
     pub limits: Option<Limits>,
     pub ignore: Vec<String>,
+    pub reach: Reach,
     /// Which files are looked in: [`Included`].
     pub include: String,
     /// The open documents under the roots, by path. Searched in place of their
@@ -2884,13 +2886,13 @@ fn search(search: Search, actions: Sender<Action>) {
     let Search {
         roots,
         query,
-        regex,
-        case,
-        whole_word,
+        how,
         separators,
+        without,
         context,
         limits,
         ignore,
+        reach,
         include,
         open,
         generation,
@@ -2914,7 +2916,7 @@ fn search(search: Search, actions: Sender<Action>) {
     }
     // A pattern that will not compile is refused before the walk is asked
     // for (`AppState::run_find_in_files`); this is the belt to those braces.
-    let Ok(pattern) = crate::state::needle::Pattern::new(&query, regex, case, whole_word, &separators) else {
+    let Ok(pattern) = crate::state::needle::Pattern::new(&query, how, &separators) else {
         send(Vec::new(), LeftOut::default(), true);
         return;
     };
@@ -2945,10 +2947,12 @@ fn search(search: Search, actions: Sender<Action>) {
                     // A file picked by itself is matched from its folder.
                     let folder = root.parent().filter(|_| root.is_file()).unwrap_or(&root);
                     let included = Included::new(include, folder).ok();
-                    included.into_iter().flat_map(move |included| files_included(&root, ignore, included))
+                    included.into_iter().flat_map(move |included| files_included(&root, ignore, reach, included))
                 });
                 let mut once = Once::new(roots.iter().map(|root| crate::disk::real(root).unwrap_or_else(|_| root.clone())));
-                let files = files.filter(|path| once.is_new(path));
+                // Through a link a file goes by another name, and may be met twice.
+                let files = files.map(|path| if reach.links { crate::disk::real(&path).unwrap_or(path) } else { path });
+                let files = files.filter(|path| if reach.links { once.met.insert(path.clone()) } else { once.is_new(path) });
                 for file in files.enumerate() {
                     if !current() || named.send(file).is_err() {
                         return;
@@ -2961,7 +2965,11 @@ fn search(search: Search, actions: Sender<Action>) {
             let (pattern, open, current) = (&pattern, &open, &current);
             scope.spawn(move || {
                 for (at, path) in names {
-                    if !current() || told.send((at, look(&path, open.get(&path), pattern, context, limits))).is_err() {
+                    let look = || match without {
+                        true => look_without(&path, open.get(&path), pattern),
+                        false => look(&path, open.get(&path), pattern, context, limits),
+                    };
+                    if !current() || told.send((at, look())).is_err() {
                         return;
                     }
                 }
@@ -2999,7 +3007,7 @@ fn search(search: Search, actions: Sender<Action>) {
             task.advance(1, || format!("{turn} files, {total} matches"));
             let Some(hits) = looked.hits else { continue };
             total += hits.matches;
-            batched += hits.lines.len();
+            batched += hits.lines.len().max(1);
             batch.push(hits);
             if total >= pause_at {
                 batched = 0;
@@ -3033,16 +3041,23 @@ fn search(search: Search, actions: Sender<Action>) {
 /// Every file under `root`, past what `.gitignore` names and the names in
 /// `ignore`. A folder named in either is not gone into at all.
 pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item = PathBuf> + use<> {
-    files_included(root, ignore, Included::default())
+    files_included(root, ignore, Reach::default(), Included::default())
 }
 
 /// The same, only those `included` names, and into no folder it leaves out.
-fn files_included(root: &Path, ignore: &[String], included: Included) -> impl Iterator<Item = PathBuf> + use<> {
+fn files_included(root: &Path, ignore: &[String], reach: Reach, included: Included) -> impl Iterator<Item = PathBuf> + use<> {
     let included = std::sync::Arc::new(included);
     let entered = included.clone();
     let skip = crate::user::find::Find { ignore: ignore.to_vec(), ..Default::default() };
+    // Asked of what is below the folder: where a rule above it leaves all of it
+    // out, that folder is what was asked for, and the rules start inside it.
+    let parents = !(reach.gitignore && is_left_out_whole(root));
     WalkBuilder::new(root)
-        .hidden(false)
+        .standard_filters(reach.gitignore)
+        .parents(reach.gitignore && parents)
+        .require_git(parents)
+        .hidden(!reach.hidden)
+        .follow_links(reach.links)
         .filter_entry(move |entry| {
             let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
             !skip.skips(&entry.file_name().to_string_lossy()) && !(folder && entered.leaves_out(entry.path(), true))
@@ -3052,6 +3067,28 @@ fn files_included(root: &Path, ignore: &[String], included: Included) -> impl It
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .map(|entry| entry.into_path())
         .filter(move |path| included.has(path))
+}
+
+/// Whether the rules above a folder leave out whatever is in it, by any name:
+/// `vendor/*` does, where `vendor` only names the folder.
+fn is_left_out_whole(folder: &Path) -> bool {
+    let inside = folder.join("\u{1}");
+    let mut in_repository = true;
+    for above in folder.ancestors() {
+        let rules = [Some(".ignore"), in_repository.then_some(".gitignore")];
+        for rules in rules.into_iter().flatten().map(|name| above.join(name)).filter(|_| above != folder) {
+            let (rules, _) = Gitignore::new(rules);
+            let said = [false, true].map(|is_folder| rules.matched(&inside, is_folder));
+            if said.iter().any(ignore::Match::is_ignore) {
+                return true;
+            }
+            if said.iter().any(ignore::Match::is_whitelist) {
+                return false;
+            }
+        }
+        in_repository &= !above.join(".git").exists();
+    }
+    false
 }
 
 /// The files of several folders, each once when one folder is in another.
@@ -3136,35 +3173,54 @@ struct Looked {
     left_out: LeftOut,
 }
 
+/// The text of a file that is not open, or what looking in it comes to when it
+/// has none to read.
+fn read_text(path: &Path) -> Result<String, Looked> {
+    let unread = || Looked { hits: None, left_out: LeftOut { unread: 1, ..LeftOut::default() } };
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
+        return Err(unread());
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // Deleted since the walk named it: there is nothing to have looked in.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Looked::default()),
+        Err(_) => return Err(unread()),
+    };
+    // A NUL in the first block is a binary, whose "lines" nobody reads.
+    let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
+    if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
+        return Err(Looked::default());
+    }
+    Ok(crate::state::encoding::detect(bytes).0)
+}
+
 /// Look for a pattern in one file, or in the buffer it is open in.
 ///
 /// Nearly every file of a project does not have it, so the text is asked as it
 /// was read, and a rope is only made of one that does.
 fn look(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern, context: usize, limits: Option<Limits>) -> Looked {
-    let found = |rope: &Rope| hits_in(path, rope, pattern, context, limits);
-    let unread = || Looked { hits: None, left_out: LeftOut { unread: 1, ..LeftOut::default() } };
     if let Some(rope) = open {
-        return found(rope);
+        return hits_in(path, rope, pattern, context, limits);
     }
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_FILE_BYTES) {
-        return unread();
+    match read_text(path) {
+        Ok(text) if pattern.is_in(&text) => hits_in(path, &Rope::from_str(&text), pattern, context, limits),
+        Ok(_) => Looked::default(),
+        Err(looked) => looked,
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        // Deleted since the walk named it: there is nothing to have looked in.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Looked::default(),
-        Err(_) => return unread(),
+}
+
+/// The other way round: a file that can be read and holds no match, by name.
+fn look_without(path: &Path, open: Option<&Rope>, pattern: &crate::state::needle::Pattern) -> Looked {
+    let holds_it = match open {
+        Some(rope) => !pattern.find_in(rope, 0, rope.len_chars(), 1).is_empty(),
+        None => match read_text(path) {
+            // What may match is asked again as the lines shown are found.
+            Ok(text) => pattern.is_in(&text) && !pattern.find_in(&Rope::from_str(&text), 0, usize::MAX, 1).is_empty(),
+            Err(looked) => return looked,
+        },
     };
-    // A NUL in the first block is a binary, whose "lines" nobody reads.
-    let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
-    if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
-        return Looked::default();
-    }
-    let (text, _) = crate::state::encoding::detect(bytes);
-    match pattern.is_in(&text) {
-        true => found(&Rope::from_str(&text)),
-        false => Looked::default(),
-    }
+    let hits = (!holds_it).then(|| FileHits { path: path.to_path_buf(), lines: Vec::new(), matches: 0 });
+    Looked { hits, left_out: LeftOut::default() }
 }
 
 /// The lines of `text` that hold a match, and `context` lines around each. But
@@ -3180,7 +3236,7 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
         }
         // Asked once a line, however many matches it holds.
         let mut asked = None;
-        at.retain(|&(line, _)| match asked {
+        let mut is_shown = |line: usize| match asked {
             Some((known, shown)) if known == line => shown,
             _ => {
                 let shown = shown(line);
@@ -3188,7 +3244,8 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
                 asked = Some((line, shown));
                 shown
             }
-        });
+        };
+        at.retain(|place| (place.line..=place.last).all(&mut is_shown));
     }
     if at.is_empty() {
         return Looked { hits: None, left_out };
@@ -3205,15 +3262,19 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
     let mut next = 0;
     let row = |row: usize, col| found::Line { line: row, text: crate::state::needle::row_text(text, row), col };
     let mut matched = at.iter().peekable();
-    while let Some(&(line, col)) = matched.next() {
-        // The first match on a line is where opening the line goes.
-        while matched.next_if(|(other, _)| *other == line).is_some() {}
+    while let Some(&Place { line, col, last: mut until }) = matched.next() {
+        // The first match on a line is where opening the line goes, and one
+        // that starts on the last line of another carries it on.
+        while let Some(more) = matched.next_if(|more| more.line <= until) {
+            until = until.max(more.last);
+        }
         lines.extend((line.saturating_sub(context).max(next)..line).filter(|before| shown(*before)).map(|before| row(before, None)));
         lines.push(row(line, Some(col)));
-        let until = matched.peek().map_or(usize::MAX, |(other, _)| *other);
-        let after = (line + context).min(last).min(until.saturating_sub(1));
-        lines.extend((line + 1..=after).filter(|after| shown(*after)).map(|after| row(after, None)));
-        next = after.max(line) + 1;
+        lines.extend((line + 1..=until).map(|of_the_match| row(of_the_match, None)));
+        let following = matched.peek().map_or(usize::MAX, |more| more.line);
+        let after = (until + context).min(last).min(following.saturating_sub(1));
+        lines.extend((until + 1..=after).filter(|after| shown(*after)).map(|after| row(after, None)));
+        next = after.max(until) + 1;
     }
     Looked { hits: Some(FileHits { path: path.to_path_buf(), lines, matches: at.len() }), left_out }
 }
@@ -4449,6 +4510,114 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// The folder a search is asked of is searched, whatever leaves it out; what
+    /// is below it is still held to the rules, by its path from there.
+    #[test]
+    fn a_folder_left_out_is_searched_when_it_is_the_one_asked_of() {
+        for rule in ["vendor", "/vendor/", "vendor/*", "vendor/**", "**/vendor/**", "vendor/*/\nvendor/*.js"] {
+            let root = crate::testing::temp_path("left-out");
+            for dir in [".git", "vendor/one/vendor", "vendor/two/out", "vendor/.cache"] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            std::fs::write(root.join(".gitignore"), format!("{rule}\n")).unwrap();
+            std::fs::write(root.join("vendor/two/.gitignore"), "out\n").unwrap();
+            for file in ["vendor/top.js", "vendor/one/a.js", "vendor/one/vendor/deep.js", "vendor/two/b.js", "vendor/two/out/c.js", "vendor/.cache/d.js"] {
+                std::fs::write(root.join(file), "").unwrap();
+            }
+            let found = |folder: &str, ignore: &[&str], reach: Reach| {
+                let folder = root.join(folder);
+                let ignore: Vec<String> = ignore.iter().map(|name| name.to_string()).collect();
+                let mut found: Vec<String> = files_included(&folder, &ignore, reach, Included::default())
+                    .filter(|path| path.extension().is_some_and(|end| end == "js"))
+                    .map(|path| slashed(path.strip_prefix(&folder).unwrap()).into_owned())
+                    .collect();
+                found.sort();
+                found
+            };
+            let all = Reach::default();
+            assert_eq!(found("", &[], all), [""; 0], "{rule}");
+            let inside = found("vendor", &["vendor"], all);
+            assert_eq!(inside, [".cache/d.js", "one/a.js", "top.js", "two/b.js"], "{rule}");
+            assert!(found("vendor/two", &["vendor", "two"], all).contains(&"b.js".to_string()), "{rule}");
+            // And each of the boxes about which files.
+            let every = found("", &[], Reach { gitignore: false, ..all });
+            assert_eq!(every.len(), 6, "{rule}: {every:?}");
+            assert_eq!(found("", &["vendor"], Reach { gitignore: false, ..all }), [""; 0]);
+            assert!(!found("vendor", &[], Reach { hidden: false, ..all }).contains(&".cache/d.js".to_string()));
+            assert_eq!(found("vendor/.cache", &[], Reach { hidden: false, ..all }), ["d.js"], "{rule}");
+            let _ = delete::dir_all(&root);
+        }
+    }
+
+    /// Followed, a link leads to its file, once, by the file's own name; and a
+    /// ring of them ends.
+    #[test]
+    #[cfg(unix)]
+    fn a_search_follows_links_when_told_to() {
+        let root = crate::testing::temp_path("follow-links");
+        std::fs::create_dir_all(root.join("in/deep")).unwrap();
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        std::fs::write(root.join("in/a.txt"), "x\n").unwrap();
+        std::fs::write(root.join("out/b.txt"), "x\n").unwrap();
+        std::os::unix::fs::symlink(root.join("out"), root.join("in/linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("in/a.txt"), root.join("in/again.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("in"), root.join("in/deep/ring")).unwrap();
+        for (links, expected) in [(false, vec!["in/a.txt"]), (true, vec!["in/a.txt", "out/b.txt"])] {
+            let (mut request, _resume, _asked) = asking(vec![root.join("in")], "x", HashMap::new());
+            request.reach.links = links;
+            let (tx, rx) = crossbeam_channel::unbounded();
+            search(request, tx);
+            let real = crate::disk::real(&root).unwrap();
+            let mut found: Vec<PathBuf> = answers(&rx).into_iter().map(|hits| hits.path).collect();
+            found.sort();
+            assert_eq!(found, expected.iter().map(|path| real.join(path)).collect::<Vec<_>>());
+        }
+        let _ = delete::dir_all(&root);
+    }
+
+    /// The files that do not hold it: the text of an open one is its buffer's,
+    /// and what is not text is in neither list.
+    #[test]
+    fn a_search_lists_the_files_without_a_text() {
+        let root = crate::testing::temp_path("without");
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, text) in [("has.txt", "a needle\n"), ("not.txt", "hay\n"), ("empty.txt", ""), ("open.txt", "needle\n"), ("bytes.bin", "\0\0")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let real = crate::disk::real(&root).unwrap();
+        let open = HashMap::from([(real.join("open.txt"), Rope::from_str("typed over\n"))]);
+        for (query, any) in [("needle", Matching::default()), (r"a needle\n|^needle", Matching { regex: true, ..Default::default() })] {
+            let (mut request, _resume, _asked) = asking(vec![root.clone()], query, open.clone());
+            request.how = any;
+            request.without = true;
+            let (tx, rx) = crossbeam_channel::unbounded();
+            search(request, tx);
+            let mut found: Vec<String> = answers(&rx).into_iter().map(|hits| hits.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            found.sort();
+            assert_eq!(found, ["empty.txt", "not.txt", "open.txt"]);
+        }
+        let _ = delete::dir_all(&root);
+    }
+
+    /// Every line of a match is shown, once, whatever is around it.
+    #[test]
+    fn a_match_across_lines_shows_all_of_them() {
+        let shown = |text: &str, query: &str, context: usize| {
+            let how = Matching { regex: true, ..Default::default() };
+            let pattern = crate::state::needle::Pattern::new(query, how, " ").unwrap();
+            let looked = hits_in(Path::new("/x"), &Rope::from_str(text), &pattern, context, None);
+            let hits = looked.hits.unwrap();
+            (hits.matches, hits.lines.iter().map(|line| (line.line, line.col)).collect::<Vec<_>>())
+        };
+        let text = "0\na\r\nb\n3\n4\na\nb a\nb\n";
+        assert_eq!(shown(text, r"a\nb", 0), (3, vec![(1, Some(0)), (2, None), (5, Some(0)), (6, None), (7, None)]));
+        assert_eq!(shown(text, r"a\nb", 1), (3, vec![(0, None), (1, Some(0)), (2, None), (3, None), (4, None), (5, Some(0)), (6, None), (7, None)]));
+        // One that ends with a break ends on the line after it, which has to be
+        // there for the break to go.
+        assert_eq!(shown("x\ny\nz\n", r"x\n", 0), (1, vec![(0, Some(0)), (1, None)]));
+        assert_eq!(shown("x\ny\n", r"y\n", 0), (1, vec![(1, Some(0)), (2, None)]));
+    }
+
     /// Which files a search looks in: any of the globs, none of those after a
     /// `!`, and still nothing git ignores.
     #[test]
@@ -4462,7 +4631,7 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         let found = |typed: &str| {
-            let mut found: Vec<String> = files_included(&root, &[], Included::new(typed, &root).unwrap())
+            let mut found: Vec<String> = files_included(&root, &[], Reach::default(), Included::new(typed, &root).unwrap())
                 .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
                 .collect();
             found.sort();
@@ -4698,13 +4867,13 @@ mod tests {
         let search = Search {
             roots,
             query: query.into(),
-            regex: false,
-            case: false,
-            whole_word: true,
+            how: Matching { whole_word: true, ..Default::default() },
             separators: " ;=".into(),
+            without: false,
             context: 1,
-            limits: crate::user::find::Find::default().limits(),
+            limits: crate::user::find::Find::default().limits(None),
             ignore: vec!["skipped".into()],
+            reach: Reach::default(),
             include: String::new(),
             open,
             generation: 1,
@@ -4859,8 +5028,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.rs"), "let x = 1;\nlet yy=22;\nnothing\n").unwrap();
         let (mut request, _resume, _asked) = asking(vec![root.clone()], r"(\w+)\s*=\s*\d+", HashMap::new());
-        request.regex = true;
-        request.whole_word = false;
+        request.how = Matching { regex: true, ..Default::default() };
         request.context = 0;
         let (tx, rx) = crossbeam_channel::unbounded();
         search(request, tx);
@@ -5008,12 +5176,12 @@ mod resolve_tests {
                 workers.fs.search(Search {
                     roots: vec![root.clone()],
                     query: query.into(),
-                    regex,
-                    case: false,
-                    whole_word: false,
+                    how: Matching { regex, ..Default::default() },
                     separators: String::new(),
+                    without: false,
+                    reach: Reach::default(),
                     context: 0,
-            limits: crate::user::find::Find::default().limits(),
+            limits: crate::user::find::Find::default().limits(None),
                     ignore: ignore.clone(),
                     include: String::new(),
                     open: Default::default(),
@@ -5052,7 +5220,7 @@ mod resolve_tests {
         let text = "    let value = something(argument, other);\n".repeat(400_000);
         let rope = Rope::from_str(&text);
         for query in ["zzqq", "other"] {
-            let needle = crate::state::needle::Pattern::new(query, false, false, false, "").unwrap();
+            let needle = crate::state::needle::Pattern::new(query, Default::default(), "").unwrap();
             let began = std::time::Instant::now();
             let found = needle.find_in(&rope, 0, rope.len_chars(), 100_000).len();
             say(&format!("find {query} in {} MB", text.len() >> 20), began.elapsed(), found);

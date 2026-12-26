@@ -1,5 +1,5 @@
 {
-  // Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: "node_modules", "dist", ".git". `*` matches anything. What .gitignore names is always left out.
+  // Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: "node_modules", "dist", ".git". `*` matches anything. What .gitignore names is left out too. A search can say otherwise, and always looks in the folder it is asked of.
   "ignore": [],
 
   // Lines shown above and below each match in a Find in Files tab. They can be edited and saved like the matches.

@@ -66,8 +66,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     ui.spacing_mut().button_padding.x = pad;
     ui.spacing_mut().item_spacing.x = metrics.shelf_gap;
 
-    // What is looked for, over what it becomes, over which files are looked in:
-    // side by side they were a form wider than the window.
+    // What is looked for, over what it becomes, over which files are looked in,
+    // over the boxes for the rest: side by side they were a form wider than the window.
     //
     // Dismissing goes down first and at the very end of the row, where the
     // close button of everything else in this editor already is — and it is the
@@ -123,11 +123,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         let which = match row {
-                            Row::Question => Which::Query,
-                            Row::Replacement => Which::Replacement,
-                            Row::Files => Which::Include,
+                            Row::Question => Some(Which::Query),
+                            Row::Replacement => Some(Which::Replacement),
+                            Row::Files => Some(Which::Include),
+                            Row::Choices => None,
                         };
-                        actions.extend(field(state, ui, view, shelf, which));
+                        if let Some(which) = which {
+                            actions.extend(field(state, ui, view, shelf, which));
+                        }
                         actions.extend(buttons(state, ui, view, shelf, row, true));
                         // Where it is looking goes beside which files there.
                         let said_on = if shelf.find().is_some() { Row::Files } else { Row::Question };
@@ -247,8 +250,8 @@ fn field(
     // about the `.` somebody typed to mean a full stop.
     let regex = which == Which::Query
         && (shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex)
-            || shelf.find().is_some_and(|f| f.regex)
-            || shelf.buffer().is_some_and(|b| b.regex));
+            || shelf.find().is_some_and(|f| f.how.regex)
+            || shelf.buffer().is_some_and(|b| b.how.regex));
     // A field is a line of text typed onto the scheme's page, in its colours,
     // so a pattern's colours read on any scheme.
     let page = state.scheme().globals();
@@ -497,6 +500,9 @@ mod tests {
             assert!((rect.top() - above - left).abs() < 1.01 / scale, "{which:?} at {scale}: {rect:?} in {band:?}, {above} above");
             above = rect.bottom();
         }
+        // Under them, the row of boxes a search in files has.
+        let boxes = state.shelves[view].rows().len() - fields.len();
+        let above = above + boxes as f32 * (row_height(state, &ctx) + state.theme().metrics.shelf_padding.top);
         assert!((band.bottom() - above - state.theme().metrics.shelf_padding.bottom).abs() < 1.01 / scale, "{band:?} {above}");
     }
 }

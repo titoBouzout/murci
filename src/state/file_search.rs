@@ -53,9 +53,7 @@ impl AppState {
         // the question it was last asked.
         let query = selected_words(editor, doc).or_else(|| self.searches.first().cloned()).unwrap_or_default();
         let buffer = shelf::Buffer {
-            case: self.buffer_case,
-            whole_word: self.buffer_whole_word,
-            regex: self.buffer_regex,
+            how: self.buffer_how,
             preserve: self.preserve_case,
             // Where the reader is, before a keystroke in the field moves them.
             origin: Some(origin_of(editor)),
@@ -63,6 +61,7 @@ impl AppState {
             waiting: None,
             within: None,
             asked: None,
+            replaced: false,
         };
         let row = self.buffer_row(&buffer, query, String::new(), true, None);
         self.shelves.insert(view, row);
@@ -102,7 +101,7 @@ impl AppState {
         }
         let Some(text) = self.doc_of(view).map(|doc| doc.text.clone()) else { return false };
         self.buffer_search(view)
-            .is_some_and(|search| search.replacement_at(&text, at.0, at.1, &search.pattern.replacement("", false)).is_some())
+            .is_some_and(|search| search.replacements_at(&text, &[at], &search.pattern.replacement("", false)) != [None])
     }
 
     /// Search what is selected and nothing else, or the whole file again.
@@ -155,16 +154,19 @@ impl AppState {
         // rewrite the file — on the replacement's own row, and never the
         // answer the keyboard starts on: the row goes up over what somebody
         // was reading (the tenth rule).
-        let buttons = vec![
+        let mut buttons = vec![
             shelf::Button::new("Aa", Command::ShelfCase)
-                .check(buffer.case)
+                .check(buffer.how.case)
                 .hinted("match capitals"),
             shelf::Button::new("Word", Command::ShelfWholeWord)
-                .check(buffer.whole_word)
+                .check(buffer.how.whole_word)
                 .hinted("only where the query is a whole word"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
-                .check(buffer.regex)
+                .check(buffer.how.regex)
                 .hinted("the query is a regular expression; $1 in the replacement is its first group, \\n a line break"),
+        ];
+        buttons.extend(shelf::Choice::OF_A_MATCH.map(|choice| choice_box(choice, chosen(choice, &buffer.how, None))));
+        buttons.extend([
             shelf::Button::new("Selection", Command::ShelfInSelection)
                 .check(buffer.within.is_some())
                 .hinted("only in what is selected"),
@@ -180,7 +182,7 @@ impl AppState {
             shelf::Button::new("Replace All", Command::ReplaceAll)
                 .hinted("rewrite every match")
                 .replacing(),
-        ];
+        ]);
         shelf::Shelf {
             kind: shelf::Kind::Buffer(buffer.clone()),
             field: Some(shelf::Field {
@@ -365,6 +367,7 @@ impl AppState {
         if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             buffer.seeking = looking;
             buffer.waiting = None;
+            buffer.replaced = false;
         }
         if !looking && let Some(origin) = origin {
             self.restore(view, origin);
@@ -609,18 +612,23 @@ impl AppState {
             self.set_status("read-only");
             return;
         }
+        let selected: Vec<Caret> = editor
+            .carets()
+            .iter()
+            .filter(|caret| {
+                let (start, end) = caret.range();
+                end > start && end <= doc.len_chars()
+            })
+            .copied()
+            .collect();
+        let asked: Vec<(usize, usize)> = selected.iter().map(Caret::range).collect();
         let mut on: Vec<Caret> = Vec::new();
         let mut fills: Vec<String> = Vec::new();
-        for caret in editor.carets() {
-            let (start, end) = caret.range();
-            if end <= start || end > doc.len_chars() {
-                continue;
+        for (caret, fill) in selected.iter().zip(search.replacements_at(&doc.text, &asked, &replacement)) {
+            if let Some(fill) = fill {
+                fills.push(fill);
+                on.push(*caret);
             }
-            let Some(fill) = search.replacement_at(&doc.text, start, end, &replacement) else {
-                continue;
-            };
-            fills.push(fill);
-            on.push(*caret);
         }
         if on.is_empty() {
             self.find_step(view, true, w);
@@ -700,6 +708,9 @@ impl AppState {
         // Refused, and the edit has said why.
         if self.docs.get(doc_id).is_some_and(|doc| doc.version == version) {
             return;
+        }
+        if let Some(shelf::Kind::Buffer(buffer)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            buffer.replaced = true;
         }
         self.set_status(match count {
             1 => "replaced 1 match".to_string(),
@@ -864,7 +875,80 @@ impl AppState {
     }
 }
 
+/// A box for one of the choices, ticked or not.
+pub(super) fn choice_box(choice: shelf::Choice, on: bool) -> shelf::Button {
+    shelf::Button::new(choice.caption(), Command::ShelfChoice(choice)).check(on).hinted(choice.hint())
+}
+
+/// Whether a choice is ticked on a row that matches like this and, when it
+/// searches files, looks there.
+pub(super) fn chosen(choice: shelf::Choice, how: &needle::Matching, looks: Option<(bool, shelf::Reach, bool)>) -> bool {
+    let (without, reach, search_minified) = looks.unwrap_or_default();
+    match choice {
+        shelf::Choice::Lines => how.lines,
+        shelf::Choice::AnyAccent => how.any_accent,
+        shelf::Choice::Without => without,
+        shelf::Choice::Gitignore => reach.gitignore,
+        shelf::Choice::SkipList => reach.skip_list,
+        shelf::Choice::Hidden => reach.hidden,
+        shelf::Choice::Minified => reach.minified.unwrap_or(search_minified),
+        shelf::Choice::Links => reach.links,
+    }
+}
+
 impl AppState {
+    /// Ask the row's question again as it now stands. What is on screen was
+    /// found the other way, so it is not left to disagree with the row over it;
+    /// nothing runs on an empty field.
+    pub(super) fn ask_again(&mut self, view: TabId, w: &Workers) {
+        self.rebuild_shelf_row(view);
+        let Some(shelf) = self.shelves.get(&view) else { return };
+        if shelf.buffer().is_some() {
+            self.seek(view);
+        } else if !shelf.query().is_empty() {
+            self.run_shelf(view, w);
+        }
+    }
+
+    /// What a match is has changed: the next row of its kind starts that way.
+    pub(super) fn match_otherwise(&mut self, view: TabId, change: impl Fn(&mut needle::Matching), w: &Workers) {
+        match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
+            Some(shelf::Kind::Buffer(buffer)) => {
+                change(&mut buffer.how);
+                self.buffer_how = buffer.how;
+            }
+            Some(shelf::Kind::Find(find)) => {
+                change(&mut find.how);
+                self.search_how = find.how;
+            }
+            _ => return,
+        }
+        self.ask_again(view, w);
+    }
+
+    pub(super) fn toggle_choice(&mut self, view: TabId, choice: shelf::Choice, w: &Workers) {
+        match choice {
+            shelf::Choice::Lines => return self.match_otherwise(view, |how| how.lines = !how.lines, w),
+            shelf::Choice::AnyAccent => return self.match_otherwise(view, |how| how.any_accent = !how.any_accent, w),
+            _ => {}
+        }
+        let preferred = self.find_settings.search_minified;
+        let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) else { return };
+        let reach = &mut find.reach;
+        match choice {
+            shelf::Choice::Without => find.without = !find.without,
+            shelf::Choice::Gitignore => reach.gitignore = !reach.gitignore,
+            shelf::Choice::SkipList => reach.skip_list = !reach.skip_list,
+            shelf::Choice::Hidden => reach.hidden = !reach.hidden,
+            shelf::Choice::Minified => reach.minified = Some(!reach.minified.unwrap_or(preferred)),
+            shelf::Choice::Links => reach.links = !reach.links,
+            shelf::Choice::Lines | shelf::Choice::AnyAccent => {}
+        }
+        self.search_without = find.without;
+        self.search_reach = find.reach;
+        self.ask_again(view, w);
+    }
+
     pub(super) fn toggle_preserve_case(&mut self, view: TabId) {
                 self.preserve_case = !self.preserve_case;
                 match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
@@ -900,7 +984,13 @@ impl AppState {
                 if let Some(editor) = self.views.get_mut(&view) {
                     editor.matches.accept(version, matches);
                 }
-                self.report_matches(view);
+                let is_said = self.shelves.get_mut(&view).is_some_and(|shelf| match &mut shelf.kind {
+                    shelf::Kind::Buffer(buffer) => std::mem::take(&mut buffer.replaced),
+                    _ => false,
+                });
+                if !is_said {
+                    self.report_matches(view);
+                }
                 let waiting = self.shelves.get_mut(&view).and_then(|shelf| match &mut shelf.kind {
                     shelf::Kind::Buffer(buffer) => buffer.waiting.take(),
                     _ => None,
@@ -935,13 +1025,8 @@ impl AppState {
                     files.mode = mode;
                     self.find_mode = mode;
                     // Picking how to match is picking it *for the query that is
-                    // there*: the answer on screen was found the other way, so
-                    // it is asked again rather than left to disagree with the
-                    // row above it. Nothing runs on an empty field.
-                    self.rebuild_files_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_files(view, w);
-                    }
+                    // there*.
+                    self.ask_again(view, w);
                 }
     }
 }
@@ -976,7 +1061,7 @@ mod tests {
                 let (mut state, w, view) = over(&text, vec![Caret::at(at)]);
                 let doc = state.views[&view].doc;
                 state.apply(Action::SetShelfQuery { view, text: query.clone() }, &w);
-                if !state.shelves[&view].buffer().unwrap().case {
+                if !state.shelves[&view].buffer().unwrap().how.case {
                     state.apply(Action::ToggleShelfCase { view }, &w);
                 }
                 state.apply(Action::SetShelfReplacement { view, text: by.clone() }, &w);
@@ -1084,5 +1169,64 @@ mod tests {
         state.apply(Action::SetShelfQuery { view, text: "one".into() }, &w);
         state.apply(Action::ReplaceAll { view }, &w);
         assert_eq!(state.win().status, "read-only");
+    }
+
+    /// Apply what the find worker says until it owes nothing.
+    fn answered(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>, view: TabId) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            state.apply(Action::FindMatches { view }, w);
+            let buffer = state.shelves[&view].buffer().unwrap();
+            if buffer.asked.is_none() && buffer.waiting.is_none() && !state.wants_matches(view) {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "the worker never answered");
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                state.apply(action, w);
+            }
+        }
+    }
+
+    /// The row over a file finds, steps and replaces across lines and accents,
+    /// with several carets as with one, and one undo takes it all back.
+    #[test]
+    fn a_file_is_searched_across_lines_and_accents() {
+        let text = "caf\u{e9}\r\nbar\r\nx\r\nCAFE\r\nbar\r\n";
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let mut document = Document::new(Some(crate::testing::temp_path("row.txt")), Rope::from_str(text));
+        document.line_ending = document::LineEnding::Crlf;
+        let doc = state.docs.insert(document);
+        state.open_doc_tab(doc);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        state.apply(Action::ToggleRegex { view }, &w);
+        state.apply(Action::ToggleChoice { view, choice: shelf::Choice::AnyAccent }, &w);
+        state.apply(Action::SetShelfQuery { view, text: r"(cafe)\n(bar)".into() }, &w);
+        answered(&mut state, &w, &rx, view);
+        assert_eq!(state.views[&view].primary().range(), (0, 9));
+        assert_eq!(state.win().status, "1 of 2");
+        state.apply(Action::FindStep { view, forward: true }, &w);
+        answered(&mut state, &w, &rx, view);
+        assert_eq!(state.views[&view].primary().range(), (14, 23));
+
+        // Both at once, each with its own groups, in the breaks of the file.
+        state.views.get_mut(&view).unwrap().set_carets(vec![
+            Caret { anchor: 0, cursor: 9, goal_col: None, primary: true },
+            Caret { anchor: 14, cursor: 23, goal_col: None, primary: false },
+        ]);
+        state.apply(Action::SetShelfReplacement { view, text: r"$2\n$1".into() }, &w);
+        let wanted = "bar\r\ncaf\u{e9}\r\nx\r\nbar\r\nCAFE\r\n";
+        state.apply(Action::ReplaceNext { view }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), wanted);
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), text);
+
+        state.apply(Action::ReplaceAll { view }, &w);
+        answered(&mut state, &w, &rx, view);
+        assert_eq!(state.docs[doc].text.to_string(), wanted);
+        assert_eq!(state.win().status, "replaced 2 matches");
+        state.apply(Action::Undo { tab: view }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), text);
     }
 }

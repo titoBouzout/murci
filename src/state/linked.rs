@@ -376,7 +376,7 @@ impl Linked {
     }
 
     /// Where block `index` starts and ends in the tab.
-    fn block(&self, index: usize) -> (usize, usize) {
+    pub fn block(&self, index: usize) -> (usize, usize) {
         let x = &self.excerpts[index];
         let start = self.sums.prefix(index) + x.gap;
         (start, start + x.len)
@@ -867,11 +867,11 @@ mod tests {
     use crate::state::found::Line;
 
     fn asked() -> Asked {
-        Asked { query: "x".into(), regex: false, case: false, whole_word: false, include: String::new(), roots: Vec::new() }
+        Asked { query: "x".into(), how: Default::default(), without: false, reach: Default::default(), include: String::new(), roots: Vec::new() }
     }
 
     fn table(head: &str) -> Linked {
-        Linked::new(asked(), Pattern::new("x", false, false, false, " ").unwrap(), head.into())
+        Linked::new(asked(), Pattern::new("x", Default::default(), " ").unwrap(), head.into())
     }
 
     fn hits(path: &str, lines: &[(usize, &str)]) -> FileHits {

@@ -2045,6 +2045,7 @@ dependencies = [
  "flate2",
  "getrandom",
  "globset",
+ "icu_normalizer",
  "ignore",
  "jiff",
  "libc",

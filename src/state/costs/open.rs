@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::needle::Query;
+use crate::state::needle::{Matching, Query};
 
 /// What the process holds and the most it held, in MB, since last asked.
 fn resident() -> String {
@@ -126,7 +126,7 @@ fn what_opening_a_file_costs() {
         let text = bench.state.docs[doc].text.clone();
         let separators = bench.state.settings().word_separators.clone();
         for (query, case, regex) in [("zzqqzzqq", false, false), ("zzqqzzqq", true, false), ("blogspot", false, false), ("é", false, false), ("e", false, false), (r"^zz.*\.org$", false, true)] {
-            let search = Query { text: query.into(), case, whole_word: false, regex, within: None }.search(&separators).unwrap();
+            let search = Query { text: query.into(), how: Matching { case, regex, ..Default::default() }, within: None }.search(&separators).unwrap();
             let start = Instant::now();
             let found = search.every(&text, crate::workers::find::MAX, &|| true).len();
             say(&format!("find {query} case {case}: {found}"), start.elapsed());

@@ -26,6 +26,7 @@ pub mod document;
 pub mod filetree;
 pub mod found;
 pub mod fold;
+mod haystack;
 pub mod history;
 pub mod jumps;
 pub mod linked;
@@ -830,30 +831,26 @@ pub struct AppState {
     /// that has not happened yet should be.
     pub find_mode: shelf::Match,
     pub find_case: bool,
-    /// The same, for the *contents* search: what was last said about capitals
-    /// there. A separate answer from `find_case`, because they are separate
+    /// The same, for the *contents* search: how a match was last decided there,
+    /// whether the files without one were asked for, and which files it looked
+    /// in. Separate answers from `find_case`, because they are separate
     /// questions — a name half remembered is remembered without its capitals,
     /// and a word looked for in code usually has the ones it was typed with.
-    pub search_case: bool,
-    /// And whether a match there has to be a whole word, and whether the
-    /// query is a regex.
-    pub search_whole_word: bool,
-    pub search_regex: bool,
+    pub search_how: needle::Matching,
+    pub search_without: bool,
+    pub search_reach: shelf::Reach,
     /// Whether it shows the lines around a match.
     pub search_context: bool,
-    /// And the same three answers for the search that is about *one file*:
-    /// whether capitals count, whether a match has to be a whole word, and
-    /// whether a replacement wears the capitals of what it lands on. Kept for
-    /// as long as the editor is open, like the two above and for the same
+    /// And the same for the search that is about *one file*, and whether a
+    /// replacement wears the capitals of what it lands on. Kept for
+    /// as long as the editor is open, like the ones above and for the same
     /// reason — a row is opened and closed dozens of times an hour, and one
     /// that forgot how it was last set would be answered by hand each time.
     ///
     /// `preserve_case` is one answer for both rows that can replace: it is
     /// about what a replacement *means*, which does not change between a
     /// buffer and a tree.
-    pub buffer_case: bool,
-    pub buffer_whole_word: bool,
-    pub buffer_regex: bool,
+    pub buffer_how: needle::Matching,
     pub preserve_case: bool,
     /// What has been searched for, most recent first, without repeats — what
     /// Up in a query box walks back through.
@@ -1336,13 +1333,11 @@ impl Default for AppState {
             format_settings: std::sync::Arc::new(crate::user::format::Format::default()),
             find_mode: shelf::Match::Plain,
             find_case: false,
-            search_case: false,
-            search_whole_word: false,
-            search_regex: false,
+            search_how: needle::Matching::default(),
+            search_without: false,
+            search_reach: shelf::Reach::default(),
             search_context: true,
-            buffer_case: false,
-            buffer_whole_word: false,
-            buffer_regex: false,
+            buffer_how: needle::Matching::default(),
             preserve_case: false,
             searches: Vec::new(),
             find_generation: 0,
@@ -3467,58 +3462,14 @@ impl AppState {
             Action::FindStep { view, forward } => self.find_step(view, forward, w),
             Action::ReplaceNext { view } => self.replace_next(view, w),
             Action::TogglePreserveCase { view } => self.toggle_preserve_case(view),
-            Action::ToggleWholeWord { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-                Some(shelf::Kind::Buffer(buffer)) => {
-                    buffer.whole_word = !buffer.whole_word;
-                    self.buffer_whole_word = buffer.whole_word;
-                    // What a match *is* has changed, so what is banded, marked
-                    // and counted was found under the other rule: the view goes
-                    // back to the first match of the question as it now stands,
-                    // exactly as the capitals box does.
-                    self.rebuild_shelf_row(view);
-                    self.seek(view);
-                }
-                // Asked again, as the capitals box does: the hits on screen
-                // were found under the other rule.
-                Some(shelf::Kind::Find(find)) => {
-                    find.whole_word = !find.whole_word;
-                    self.search_whole_word = find.whole_word;
-                    self.rebuild_find_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_in_files(view, w);
-                    }
-                }
-                _ => {}
-            },
-            Action::ToggleRegex { view } => match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
-                Some(shelf::Kind::Find(find)) => {
-                    find.regex = !find.regex;
-                    self.search_regex = find.regex;
-                    // Asked again, as the other boxes do: the hits on screen
-                    // were found the other way.
-                    self.rebuild_find_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_in_files(view, w);
-                    }
-                }
-                // What a match *is* has changed: back to the first match of
-                // the question as it now stands, as the other boxes do.
-                Some(shelf::Kind::Buffer(buffer)) => {
-                    buffer.regex = !buffer.regex;
-                    self.buffer_regex = buffer.regex;
-                    self.rebuild_shelf_row(view);
-                    self.seek(view);
-                }
-                _ => {}
-            },
+            Action::ToggleWholeWord { view } => self.match_otherwise(view, |how| how.whole_word = !how.whole_word, w),
+            Action::ToggleRegex { view } => self.match_otherwise(view, |how| how.regex = !how.regex, w),
+            Action::ToggleChoice { view, choice } => self.toggle_choice(view, choice, w),
             Action::ToggleContext { view } => {
                 if let Some(shelf::Kind::Find(find)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
                     find.context = !find.context;
                     self.search_context = find.context;
-                    self.rebuild_find_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_in_files(view, w);
-                    }
+                    self.ask_again(view, w);
                 }
             }
             Action::ToggleInSelection { view } => self.toggle_in_selection(view),
@@ -3555,37 +3506,9 @@ impl AppState {
                 Some(shelf::Kind::Files(files)) => {
                     files.case = !files.case;
                     self.find_case = files.case;
-                    // Asked again with the answer that changed, for the reason
-                    // the mode buttons are: the list on screen was found the
-                    // other way round.
-                    self.rebuild_files_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_files(view, w);
-                    }
+                    self.ask_again(view, w);
                 }
-                // The same again for what is *in* the files, and for the same
-                // reason: the hits on screen were found the other way round,
-                // so they are asked for again rather than left to disagree
-                // with the box above them.
-                Some(shelf::Kind::Find(find)) => {
-                    find.case = !find.case;
-                    self.search_case = find.case;
-                    self.rebuild_find_shelf(view, false);
-                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
-                        self.run_find_in_files(view, w);
-                    }
-                }
-                // And once more for the file under the row. Nothing is asked
-                // of a worker here — the answer on screen is thrown away by
-                // the same rule, and the view goes back to the first match of
-                // the question as it now stands.
-                Some(shelf::Kind::Buffer(buffer)) => {
-                    buffer.case = !buffer.case;
-                    self.buffer_case = buffer.case;
-                    self.rebuild_shelf_row(view);
-                    self.seek(view);
-                }
-                _ => {}
+                _ => self.match_otherwise(view, |how| how.case = !how.case, w),
             },
             Action::ShelfFieldFocused { view } => {
                 if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
@@ -5893,7 +5816,10 @@ impl AppState {
         match self.shelves.get(&view).map(|s| &s.kind) {
             Some(shelf::Kind::Files(_)) => self.stop_find_files(view),
             Some(shelf::Kind::Find(find)) => {
-                let found = find.found;
+                let found = match find.without {
+                    true => found::plural(find.files, "file", "files"),
+                    false => found::plural(find.found, "match", "matches"),
+                };
                 let asked = find.asked.clone();
                 // A walk waiting to be told whether to go on is told no; one
                 // still walking sees the generation move.
@@ -5910,7 +5836,7 @@ impl AppState {
                     find.then_replace = false;
                 }
                 self.rebuild_find_shelf(view, false);
-                self.set_status(format!("stopped at {found} matches"));
+                self.set_status(format!("stopped at {found}"));
             }
             _ => {}
         }

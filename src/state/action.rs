@@ -974,12 +974,12 @@ pub enum Action {
     /// then the same as pressing Next, which is what every editor does and the
     /// only answer that cannot rewrite the wrong text.
     ReplaceNext { view: TabId },
-    /// Whether a match has to be a whole word. About the row on screen, and
-    /// only the one that searches this file: the two that walk a tree match
-    /// what was typed wherever it appears.
+    /// Whether a match has to be a whole word, on a row that searches text.
     ToggleWholeWord { view: TabId },
-    /// Whether the query on a find-in-files row is a regex.
+    /// Whether the query on such a row is a regex.
     ToggleRegex { view: TabId },
+    /// One of the other boxes of such a row.
+    ToggleChoice { view: TabId, choice: shelf::Choice },
     /// Whether a search in files shows the lines around a match.
     ToggleContext { view: TabId },
     /// Whether the search is of what is selected and nothing else.

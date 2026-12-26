@@ -511,29 +511,36 @@ impl AppState {
         let replacement = shelf.replacement().to_string();
         let preserve = shelf.find().is_some_and(|f| f.preserve);
         let Some(linked) = self.docs.get(results).and_then(|d| d.linked.as_deref()) else { return };
-        let pattern = linked.pattern.clone();
-        let replacement = pattern.replacement(&replacement, preserve);
+        let replacement = linked.pattern.replacement(&replacement, preserve);
         let left = linked.closed().len();
-        let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
+        // Two blocks an edit made overlap must not replace one match twice.
+        let mut places: Vec<(DocId, Vec<(usize, usize)>)> = Vec::new();
         let mut slot_of: HashMap<DocId, usize> = HashMap::new();
-        // Two blocks an edit made overlap must not replace one line twice.
-        let mut seen: HashSet<(DocId, usize)> = HashSet::new();
         for (doc, start, end) in linked.blocks() {
-            let Some((text, ending)) = self.docs.get(doc).map(|d| (&d.text, d.line_ending)) else { continue };
-            let (first, last) = (text.char_to_line(start), text.char_to_line(end));
-            let mut list = Vec::new();
-            for line in (first..=last).filter(|line| seen.insert((doc, *line))) {
-                let (from, to) = needle::content_range(text, line);
-                let now: String = text.slice(from..to).chars().collect();
-                if let Some(new) = needle::replaced(&now, &pattern, &replacement) {
-                    list.push(crate::workers::format::Splice { start: from, end: to, text: editing::ended(new, ending) });
+            let slot = *slot_of.entry(doc).or_insert_with(|| {
+                places.push((doc, Vec::new()));
+                places.len() - 1
+            });
+            places[slot].1.push((start, end));
+        }
+        let mut splices: Vec<(DocId, Vec<crate::workers::format::Splice>)> = Vec::new();
+        for (doc, mut blocks) in places {
+            let Some(document) = self.docs.get(doc) else { continue };
+            blocks.sort_unstable();
+            let mut disjoint: Vec<(usize, usize)> = Vec::with_capacity(blocks.len());
+            for (start, end) in blocks {
+                match disjoint.last_mut() {
+                    Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                    _ => disjoint.push((start, end)),
                 }
             }
-            let slot = *slot_of.entry(doc).or_insert_with(|| {
-                splices.push((doc, Vec::new()));
-                splices.len() - 1
-            });
-            splices[slot].1.extend(list);
+            let search = needle::Search { pattern: linked.pattern.clone(), within: Some(disjoint.into()) };
+            let found = search.replacements(&document.text, None, &replacement);
+            let list = found
+                .into_iter()
+                .map(|((start, end), text)| crate::workers::format::Splice { start, end, text: editing::ended(text, document.line_ending) })
+                .collect();
+            splices.push((doc, list));
         }
         let before = self.views.get(&view).map(|v| v.carets().to_vec()).unwrap_or_default();
         let before: Vec<(DocId, Caret)> = self
@@ -560,7 +567,10 @@ impl AppState {
         {
             linked.record(step, &[]);
         }
-        let mut said = format!("replaced in {files} files, unsaved: save this tab to write them");
+        let mut said = match files {
+            0 => "nothing left to replace".to_string(),
+            files => format!("replaced in {}, unsaved: save this tab to write", found::plural(files, "file", "files")) + if files == 1 { " it" } else { " them" },
+        };
         if left > 0 {
             said.push_str(&format!("; {left} could not be opened and were left alone"));
         }
@@ -650,9 +660,9 @@ impl AppState {
         }
         Some(found::Asked {
             query: shelf.query().to_string(),
-            regex: find.regex,
-            case: find.case,
-            whole_word: find.whole_word,
+            how: find.how,
+            without: find.without,
+            reach: find.reach,
             include: find.include.clone(),
             roots,
         })
@@ -678,6 +688,10 @@ impl AppState {
         }
         if shelf.query().is_empty() {
             self.set_status("nothing to replace");
+            return;
+        }
+        if shelf.find().is_some_and(|find| find.without) {
+            self.set_status("nothing to replace: these are the files without it");
             return;
         }
         let busy = shelf.busy;

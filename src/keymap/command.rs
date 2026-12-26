@@ -340,6 +340,8 @@ pub enum Command {
     ShelfRegex,
     /// Whether a search in files shows the lines around a match.
     ShelfContext,
+    /// One of the other boxes of a find row.
+    ShelfChoice(shelf::Choice),
     /// Whether the search in this file is of what is selected and nothing else.
     ShelfInSelection,
     /// Whether a replacement wears the capitals of what it replaces.
@@ -1076,9 +1078,7 @@ impl Command {
             ("Find Next".into(), Command::FindNext),
             ("Find Previous".into(), Command::FindPrevious),
             ("Replace Next".into(), Command::ReplaceNext),
-            // The three boxes on the find row, all by name. `ShelfCase` is
-            // the one that had no row and no chord while its two neighbours
-            // had rows — the "Aa" button was the only way to reach it.
+            // The boxes on the find row, all by name; the rest are added below.
             ("Match Case".into(), Command::ShelfCase),
             ("Match Whole Words".into(), Command::ShelfWholeWord),
             ("Find: Regexp".into(), Command::ShelfRegex),
@@ -1338,6 +1338,7 @@ impl Command {
             ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
             ("Edit Status Line Menu…".into(), Command::OpenMenu(MenuId::Status)),
         ];
+        out.extend(shelf::Choice::ALL.map(|choice| (choice.title().into(), Command::ShelfChoice(choice))));
         out.extend(
             StatusItem::ALL
                 .iter()
@@ -1686,6 +1687,10 @@ impl Command {
             "shelf_whole_word" | "whole_word" => Command::ShelfWholeWord,
             "shelf_regex" | "find_regex" => Command::ShelfRegex,
             "shelf_context" | "find_context" => Command::ShelfContext,
+            "shelf_choice" | "find_choice" => {
+                let name = string("choice")?;
+                Command::ShelfChoice(shelf::Choice::from_name(&name).ok_or_else(|| format!("unknown choice `{name}`"))?)
+            }
             "shelf_in_selection" | "find_in_selection" => Command::ShelfInSelection,
             "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
             "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
@@ -2487,6 +2492,13 @@ impl Command {
                 view: find_shelf(state).or_else(|| buffer_shelf(state))?,
             },
             Command::ShelfContext => Action::ToggleContext { view: find_shelf(state)? },
+            Command::ShelfChoice(choice) => Action::ToggleChoice {
+                view: match shelf::Choice::OF_A_MATCH.contains(choice) {
+                    true => replacing_shelf(state)?,
+                    false => find_shelf(state)?,
+                },
+                choice: *choice,
+            },
             Command::ShelfInSelection => Action::ToggleInSelection { view: buffer_shelf(state)? },
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state)? }

@@ -151,9 +151,9 @@ impl AppState {
                             search: Some(session::SearchSession {
                                 query: shelf.query().to_string(),
                                 replacement: shelf.replacement().to_string(),
-                                regex: find.regex,
-                                case: find.case,
-                                whole_word: find.whole_word,
+                                how: find.how,
+                                without: find.without,
+                                reach: find.reach,
                                 include: find.include.clone(),
                                 context: find.context,
                                 context_lines: find.context_lines,
@@ -742,9 +742,9 @@ impl AppState {
     /// not put back: the answer is new, and its lines are not the old ones.
     pub(super) fn restore_search_tab(&mut self, search: session::SearchSession, w: &Workers) {
         let find = shelf::Find {
-            case: search.case,
-            whole_word: search.whole_word,
-            regex: search.regex,
+            how: search.how,
+            without: search.without,
+            reach: search.reach,
             preserve: self.preserve_case,
             include: search.include,
             context: search.context,

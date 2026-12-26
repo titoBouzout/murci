@@ -1687,19 +1687,26 @@ impl Page<'_> {
         // files it shows, as the search under the tab bar does, worked out from
         // the text as it is now: edited or not, the marks never disagree with the line.
         if let Some(found) = doc.linked.as_deref()
-            && found.line_in(&doc.text, line.line).is_some()
+            && let Some((excerpt, _)) = found.line_in(&doc.text, line.line)
         {
-            let (_, line_end) = crate::state::needle::content_range(&doc.text, line.line);
+            // A match that may cross lines is looked for from the start of an
+            // earlier line, and as far as the lines shown of the file go.
+            let crosses_lines = found.pattern.crosses_lines();
+            let (start, end) = match crosses_lines {
+                true => found.block(excerpt),
+                false => crate::state::needle::content_range(&doc.text, line.line),
+            };
             // A window around the row rather than the whole line: a result can
             // be a minified file's whole line, and only the row is drawn. A
             // match longer than the reach, cut by the window, is marked short.
-            let from = abs_start.saturating_sub(FOUND_REACH).max(line.start);
-            let to = (abs_end + FOUND_REACH).min(line_end);
+            let near = abs_start.saturating_sub(FOUND_REACH).max(start);
+            let from = if crosses_lines { doc.text.line_to_char(doc.text.char_to_line(near)) } else { near };
+            let to = (abs_end + FOUND_REACH).min(end);
             if from < to {
                 // A character more each side, so that neither cut looks like
                 // the end of the line or of a word.
-                let cut = from.saturating_sub(1).max(line.start);
-                let window: String = doc.text.slice(cut..(to + 1).min(line_end)).chars().collect();
+                let cut = from.saturating_sub(1).max(start);
+                let window: String = doc.text.slice(cut..(to + 1).min(end)).chars().collect();
                 row_matches.extend(
                     found
                         .pattern
@@ -1754,7 +1761,11 @@ impl Page<'_> {
         // I am" and "where else it is" never look the same.
         for &(at, end) in &row_matches {
             let x1 = x_of(at.clamp(abs_start, abs_end) - line.start);
-            let x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
+            let mut x2 = x_of(end.clamp(abs_start, abs_end) - line.start);
+            // A break matched is seen as one selected is.
+            if end > line.end && abs_end >= line.end {
+                x2 += char_w * 0.5;
+            }
             if x2 > x1 {
                 let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
                 painter.rect_filled(band, 0.0, g.find_highlight);

@@ -101,10 +101,10 @@ impl Find {
         self.context_lines.min(MAX_CONTEXT)
     }
 
-    /// `None` where everything is shown.
-    pub fn limits(&self) -> Option<Limits> {
+    /// `None` where everything is shown: as a search says, or as this does.
+    pub fn limits(&self, search_minified: Option<bool>) -> Option<Limits> {
         let within = |size: usize, range: std::ops::RangeInclusive<usize>| size.clamp(*range.start(), *range.end());
-        (!self.search_minified).then(|| Limits {
+        (!search_minified.unwrap_or(self.search_minified)).then(|| Limits {
             file_size: within(self.minified_file_size, FILE_SIZES),
             average_line: within(self.minified_line_length, AVERAGE_LINES),
             line: within(self.long_line_length, LONG_LINES),
@@ -150,7 +150,7 @@ impl Find {
 pub const DOCS: &[(&str, &str)] = &[
     (
         "ignore",
-        "Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: \"node_modules\", \"dist\", \".git\". `*` matches anything. What .gitignore names is always left out.",
+        "Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: \"node_modules\", \"dist\", \".git\". `*` matches anything. What .gitignore names is left out too. A search can say otherwise, and always looks in the folder it is asked of.",
     ),
     (
         "context_lines",
@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_file_is_minified_by_its_lines_and_not_by_one_of_them() {
-        let limits = Find::default().limits().unwrap();
+        let limits = Find::default().limits(None).unwrap();
         let is_minified = |text: &ropey::Rope| limits.is_minified(text);
         let lines = |n: usize, len: usize| ropey::Rope::from_str(&format!("{}\n", "x".repeat(len)).repeat(n));
         assert!(is_minified(&lines(1, 50_000)));
@@ -238,10 +238,10 @@ mod tests {
         code.push('\n');
         code.push_str(&"let x = 1;\n".repeat(2_000));
         assert!(!is_minified(&ropey::Rope::from_str(&code)));
-        let own = Find { minified_file_size: 60_000, long_line_length: 0, ..Find::default() }.limits().unwrap();
+        let own = Find { minified_file_size: 60_000, long_line_length: 0, ..Find::default() }.limits(None).unwrap();
         assert!(!own.is_minified(&lines(1, 50_000)));
         assert!(!own.is_long(ropey::Rope::from_str("let x = 1;").slice(..)), "held to what makes sense");
-        assert!(Find { search_minified: true, ..Find::default() }.limits().is_none());
+        assert!(Find { search_minified: true, ..Find::default() }.limits(None).is_none());
     }
 
     #[test]
