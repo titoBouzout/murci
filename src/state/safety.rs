@@ -1610,3 +1610,108 @@ fn any_session_comes_back_as_it_was_left() {
         }
     }
 }
+
+/// Folders moved and copied with files open in them: a save lands where its
+/// file is now, and nowhere it was.
+#[test]
+fn no_order_of_moves_and_saves_puts_a_file_in_two_places() {
+    use std::collections::BTreeMap;
+    fn on_disk(folder: &Path, found: &mut BTreeMap<PathBuf, String>) {
+        // Any of it may be on its way somewhere else.
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.path() {
+                path if path.is_dir() => on_disk(&path, found),
+                path => drop(std::fs::read_to_string(&path).map(|text| found.insert(path, text))),
+            }
+        }
+    }
+    let mut roll = crate::testing::dice(101);
+    for round in 0..6 {
+        let root = temp_path("moves");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        let root = crate::disk::real(&root).unwrap();
+        let mut said: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for name in ["a/1.txt", "a/b/2.txt", "a/b/3.txt", "c/4.txt", "5.txt"] {
+            let path = root.join(name);
+            std::fs::write(&path, format!("{name}\n")).unwrap();
+            said.insert(path, format!("{name}\n"));
+        }
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+        // What is typed and not saved yet, by where its file is.
+        let mut typed: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut did: Vec<String> = Vec::new();
+        let mut next = 3;
+        for step in 0..25 {
+            let files: Vec<PathBuf> = said.keys().cloned().collect();
+            let file = files[roll(files.len())].clone();
+            // A file, or a folder above one that is not the root.
+            let above: Vec<PathBuf> = file.ancestors().take_while(|path| **path != root).map(Path::to_path_buf).collect();
+            let from = above[roll(above.len())].clone();
+            let homes: Vec<PathBuf> = files.iter().filter_map(|path| Some(path.parent()?.to_path_buf())).filter(|home| !home.starts_with(&from)).collect();
+            let home = if homes.is_empty() { root.clone() } else { homes[roll(homes.len())].clone() };
+            let to = home.join(format!("n{step}"));
+            let carried = |map: &BTreeMap<PathBuf, String>| -> BTreeMap<PathBuf, String> {
+                let under = map.iter().filter_map(|(path, text)| Some((path.strip_prefix(&from).ok()?, text.clone())));
+                under.map(|(rest, text)| (if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, text)).collect()
+            };
+            let what = next;
+            did.push(format!("{what} {from:?} {to:?} {file:?}"));
+            match what {
+                0 | 1 => {
+                    state.apply(Action::MovePath { from: from.clone(), to: to.clone() }, &w);
+                    for map in [&mut said, &mut typed] {
+                        let moved = carried(map);
+                        map.retain(|path, _| !path.starts_with(&from));
+                        map.extend(moved);
+                    }
+                }
+                2 => {
+                    state.apply(Action::CopyPathTo { from: from.clone(), to: to.clone() }, &w);
+                    let copied = carried(&said);
+                    said.extend(copied);
+                }
+                3 | 4 => {
+                    state.apply(Action::OpenPath(file.clone()), &w);
+                    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&file).is_some() && state.opening.is_empty());
+                    let view = view_of(&state, &file);
+                    type_in(&mut state, &w, view, &format!("<{step}>"));
+                    typed.insert(file.clone(), state.doc_of(view).unwrap().text.to_string());
+                }
+                _ => {
+                    let views: Vec<TabId> = typed.keys().map(|path| view_of(&state, path)).collect();
+                    for view in views {
+                        state.write_now(view, &w);
+                    }
+                    said.append(&mut typed);
+                }
+            }
+            // What moves or copies next does not wait for a save or a move to be done.
+            next = roll(7);
+            if what != 3 && what != 4 && next < 3 && step < 24 {
+                continue;
+            }
+            let wait = |state: &AppState| {
+                let mut found = BTreeMap::new();
+                on_disk(&root, &mut found);
+                found == said && state.saving.is_empty() && typed.keys().all(|path| state.doc_by_path(path).is_some())
+            };
+            let end = Instant::now() + Duration::from_secs(5);
+            while !wait(&state) {
+                let mut found = BTreeMap::new();
+                if Instant::now() > end {
+                    on_disk(&root, &mut found);
+                    panic!("round {round}: {found:#?}\nand not {said:#?}: {did:#?}");
+                }
+                if let Ok(action) = rx.recv_timeout(Duration::from_millis(5)) {
+                    state.apply(action, &w);
+                }
+            }
+            for (path, text) in &typed {
+                assert_eq!(state.docs[state.doc_by_path(path).unwrap()].text.to_string(), *text, "round {round}: {did:#?}");
+            }
+        }
+    }
+}
