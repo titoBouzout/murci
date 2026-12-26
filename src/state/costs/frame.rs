@@ -73,3 +73,30 @@ fn what_a_frame_costs() {
     let at = |percent| percentile(lags.iter().copied(), percent);
     println!("a key to its colours: {:.0} us (p90 {:.0})", at(50), at(90));
 }
+
+/// The same over a file that is one enormous line, as a bundled script is.
+#[test]
+#[ignore = "a measurement, not an assertion: make bench-frame"]
+fn what_a_frame_costs_on_one_line() {
+    let mut bench = Bench::new();
+    let (doc, tab) = bench.open("one-line.json", Rope::from_str(&"{\"pear\": [1, 2.5, \"ripe\"]}, ".repeat(100_000)));
+    for (what, wrap) in [("plain", false), ("wrapped", true)] {
+        bench.state.views.get_mut(&tab).unwrap().prefs.word_wrap = Some(wrap);
+        let first = bench.frame();
+        println!("one line, {what}: the first frame {:.0} us", us(first.sync + first.pass));
+        let idle: Vec<_> = (0..20).map(|_| bench.frame()).collect();
+        report("idle", &idle);
+        let middle = bench.state.docs[doc].len_chars() / 2;
+        bench.apply(Action::PlaceCursor { tab, pos: middle, extend: false });
+        let typed: Vec<_> = (0..10)
+            .map(|_| {
+                let start = Instant::now();
+                bench.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) });
+                let edit = start.elapsed();
+                let frame = bench.frame();
+                Took { sync: frame.sync + edit, ..frame }
+            })
+            .collect();
+        report("type", &typed);
+    }
+}
