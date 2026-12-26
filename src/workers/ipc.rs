@@ -320,14 +320,12 @@ fn registry_dir() -> Option<PathBuf> {
         None => match crate::user::portable_root() {
             Some(root) => root.join("run"),
             None => {
-                let base = std::env::var_os("XDG_RUNTIME_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir);
                 let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-                base.join(format!("murci-{user}"))
+                runtime_dir().join(format!("murci-{user}"))
             }
         },
     };
+    let dir = reachable(dir, runtime_dir);
     std::fs::create_dir_all(dir.join("open")).ok()?;
     #[cfg(unix)]
     {
@@ -337,20 +335,36 @@ fn registry_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// The folder, or where one too deep for a socket's name to be bound meets:
+/// a name every run from it comes to.
+fn reachable(dir: PathBuf, near: impl FnOnce() -> PathBuf) -> PathBuf {
+    /// The least any Unix leaves for the whole path, its terminator counted.
+    const LONGEST: usize = 104;
+    let longest = dir.join(format!("w-{}.sock", u32::MAX));
+    match cfg!(unix) && longest.as_os_str().len() >= LONGEST {
+        true => near().join(format!("murci-{:016x}", spread(&dir))),
+        false => dir,
+    }
+}
+
 /// The registry entry for a path: named by a hash of it, because a path is
 /// longer than a file name may be, and holding the path itself so a collision
 /// is something we can see rather than something we act on.
 fn entry(dir: &Path, path: &Path) -> PathBuf {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    // FNV-1a. Not for security — only for spreading names — and written out
-    // rather than taken from the standard hasher so the name a window writes
-    // is the same name every other build of it looks for.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    dir.join("open").join(format!("{hash:016x}"))
+    dir.join("open").join(format!("{:016x}", spread(path)))
+}
+
+/// FNV-1a. Not for security — only for spreading names — and written out
+/// rather than taken from the standard hasher so the name a window writes
+/// is the same name every other build of it looks for.
+fn spread(path: &Path) -> u64 {
+    path.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
@@ -573,6 +587,21 @@ fn hear(mut stream: impl Read + Write + Send + 'static, actions: &Sender<Action>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An install in a folder too deep for a socket still meets itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_too_deep_for_a_socket_has_somewhere_to_meet() {
+        let deep = temp_dir("deep").join("d".repeat(60)).join("e".repeat(60));
+        std::fs::create_dir_all(&deep).unwrap();
+        let (tx, _rx) = unbounded();
+        assert!(!listen(&deep.join("w-1.sock"), tx.clone()), "this system binds a longer one");
+        let near = reachable(deep, || crate::testing::temp_root().to_path_buf());
+        std::fs::create_dir_all(&near).unwrap();
+        let socket = near.join("w-1.sock");
+        assert!(listen(&socket, tx));
+        assert!(say(&socket, "ping\n"));
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         // Short: a Mac's socket path holds about a hundred bytes, and its temp folder takes most.

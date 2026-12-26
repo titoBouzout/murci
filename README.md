@@ -133,7 +133,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
 | `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
 | `MURCI_SERVERS_DIR` | where language servers are installed; otherwise `servers/` beside the binary |
-| `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary |
+| `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary, or a folder of the login session where that path is too long for a socket |
 | `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, with quotes around what has a space in it. Empty disables that language's server |
 | `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |
 | `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
