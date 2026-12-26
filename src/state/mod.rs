@@ -6494,17 +6494,17 @@ impl AppState {
         if target >= doc.len_lines() {
             return;
         }
-        let (start, end) = doc.line_range(target);
         // A column of carets is a *line* gesture — one caret per line — so the
         // column is the one in the line. A view that wraps carries a goal
         // measured inside a visual row instead (`resolve_motion`), which is a
         // different number, so it is not the one to carry across here.
-        let column = edge.cursor - doc.text.line_to_char(line);
+        let tab_width = self.tab_width(doc);
+        let column = crate::tabs::editor::column_at(doc, tab_width, line, edge.cursor - doc.text.line_to_char(line));
         let goal = match view.prefs.word_wrap(self.settings(), self.syntax_of(view.doc)) {
             true => column,
             false => edge.goal_col.unwrap_or(column),
         };
-        let pos = (start + goal).min(end);
+        let pos = doc.text.line_to_char(target) + crate::tabs::editor::place_at(doc, tab_width, target, goal);
 
         let mut carets = view.carets().to_vec();
         for caret in &mut carets {
@@ -7637,6 +7637,7 @@ fn resolve_motion(
     tab_width: usize,
     separators: &str,
 ) -> (usize, Option<usize>) {
+    use crate::tabs::editor::{column_at, place_at};
     let text = &doc.text;
     let len = text.len_chars();
     let pos = caret.cursor.min(len);
@@ -7667,9 +7668,8 @@ fn resolve_motion(
                 return (end, None);
             }
         }
-        let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
-        let (start, end) = doc.line_range(target);
-        ((start + col).min(end), Some(col))
+        let col = goal.unwrap_or_else(|| column_at(doc, tab_width, line, pos - text.line_to_char(line)));
+        (text.line_to_char(target) + place_at(doc, tab_width, target, col), Some(col))
     };
 
     // And with word wrap on, a row is not a line either: a line worth three
@@ -7691,7 +7691,11 @@ fn resolve_motion(
         // The goal is kept *within the row*, so walking down a wrapped
         // paragraph stays under itself instead of sliding to the left edge the
         // moment a line wraps.
-        let col = goal.unwrap_or(pos - text.line_to_char(at) - ranges[row].0);
+        let left_edge = |line: usize, row_start: usize| match row_start {
+            0 => 0,
+            _ => column_at(doc, tab_width, line, row_start).saturating_sub(doc.hang(line)),
+        };
+        let col = goal.unwrap_or_else(|| column_at(doc, tab_width, at, pos - text.line_to_char(at)).saturating_sub(left_edge(at, ranges[row].0)));
         let mut left = rows.unsigned_abs();
         let mut moved = 0usize;
         while left > 0 {
@@ -7731,6 +7735,7 @@ fn resolve_motion(
             }
         }
         let (row_start, row_end) = ranges[row];
+        let line_start = doc.line_range(at).0;
         // The furthest along this row the caret may land: the end of the line
         // on its last row, and one short of the break on any other. A caret
         // sitting exactly on a wrap point is drawn at the *start of the next
@@ -7738,9 +7743,10 @@ fn resolve_motion(
         // which is the jump this whole arm is about.
         let limit = match row + 1 == ranges.len() {
             true => row_end,
-            false => row_end.saturating_sub(1).max(row_start),
+            false => (grapheme_step(text, line_start + row_end, false) - line_start).max(row_start),
         };
-        (doc.line_range(at).0 + (row_start + col).min(limit), Some(col))
+        let place = place_at(doc, tab_width, at, left_edge(at, row_start) + col);
+        (line_start + place.clamp(row_start, limit), Some(col))
     };
 
     let vertical = |rows: isize, goal: Option<usize>| match wrap {

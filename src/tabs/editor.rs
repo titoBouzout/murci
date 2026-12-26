@@ -4584,10 +4584,23 @@ impl Layout {
     }
 }
 
+/// Whether a line may be broken between these two, with no space there: on
+/// either side of an ideograph or a kana, but for the marks that go with what
+/// is before or after them. Korean is written with spaces, and breaks at them.
+fn breaks_between(before: char, after: char) -> bool {
+    const NEVER_FIRST: &str = "、。，．・：；？！）」』】〕〉》〗〙〛｝］｠ー々〻ゝゞヽヾぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ…‥’”)]},.:;!?%";
+    const NEVER_LAST: &str = "（「『【〔〈《〖〘〚｛［｟‘“([{";
+    let wide = |c: char| {
+        matches!(c, '\u{2e80}'..='\u{312f}' | '\u{3190}'..='\u{a4cf}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+    };
+    (wide(before) || wide(after)) && !NEVER_LAST.contains(before) && !NEVER_FIRST.contains(after)
+}
+
 /// Break one line into rows no wider than `width` display columns, preferring
 /// to break after a space so words stay whole. A word longer than the width is
 /// cut, because the alternative is a row wider than the window. Rows after the
-/// first are `hang` narrower.
+/// first are `hang` narrower. The space a row is broken after may be past its
+/// end, where there is nothing of it to see.
 fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize, hang: usize) -> Vec<(usize, usize)> {
     if n == 0 || (cols[n] as usize) <= width {
         return vec![(0, n)];
@@ -4596,13 +4609,21 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize, hang: usize) -> Ve
     // `i` only ever steps forward by one, so the chars are walked alongside it.
     let mut chars = raw.chars();
     let mut ch = chars.next();
+    let mut before = None;
     let mut rows = Vec::new();
     let mut start = 0usize;
     let mut last_break: Option<usize> = None;
     let mut i = 0usize;
     while i < n {
         let room = if start == 0 { width } else { width - hang };
-        if (cols[i + 1] - cols[start]) as usize > room && i > start {
+        if let (Some(before), Some(after)) = (before, ch)
+            && breaks_between(before, after)
+        {
+            last_break = Some(i);
+        }
+        let past = (cols[i + 1] - cols[start]) as usize;
+        let unseen = ch == Some(' ') && past == room + 1 && i + 1 < n;
+        if past > room && !unseen && i > start {
             let cut = last_break.filter(|b| *b > start && *b <= i).unwrap_or(i);
             // Never inside a grapheme: before it, or after it when it is wider
             // than the row on its own.
@@ -4615,6 +4636,7 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize, hang: usize) -> Ve
             last_break = None;
             while i < cut {
                 i += 1;
+                before = ch;
                 ch = chars.next();
             }
             continue;
@@ -4623,6 +4645,7 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize, hang: usize) -> Ve
             last_break = Some(i + 1);
         }
         i += 1;
+        before = ch;
         ch = chars.next();
     }
     rows.push((start, n));
@@ -4865,6 +4888,47 @@ fn tail(doc: &Document, folds: &Folds, tab_width: usize, wrap: Option<usize>, ro
         let row = tail_row(doc, folds, tab_width, width.max(1), rows, line);
         (line, line_position(doc, folds, tab_width, wrap, (line, row)))
     })
+}
+
+/// The columns of the first characters of a line, `most` of them at the most.
+/// Far along a line a character is taken for one column, so that moving in a
+/// file of one enormous line does not lay all of it out.
+fn first_columns(doc: &Document, tab_width: usize, line: usize, most: usize) -> Vec<u32> {
+    const LAID: usize = 10_000;
+    let (start, end) = doc.line_range(line);
+    expand(&doc.text.slice(start..end.min(start + most.min(LAID))).to_string(), tab_width.max(1), false).cols
+}
+
+/// The column of the screen the character `at` places into a line starts at,
+/// were the line one row.
+pub fn column_at(doc: &Document, tab_width: usize, line: usize, at: usize) -> usize {
+    let cols = first_columns(doc, tab_width, line, at);
+    let laid = cols.len() - 1;
+    cols[laid] as usize + at.saturating_sub(laid)
+}
+
+/// And back: how far into a line the place nearest to a column is.
+pub fn place_at(doc: &Document, tab_width: usize, line: usize, column: usize) -> usize {
+    let (start, end) = doc.line_range(line);
+    let mut most = column + 1;
+    let cols = loop {
+        let cols = first_columns(doc, tab_width, line, most);
+        // Several characters may be in one column, so more may be needed.
+        if cols.len() <= most || cols[cols.len() - 1] as usize > column {
+            break cols;
+        }
+        most *= 2;
+    };
+    let laid = cols.len() - 1;
+    let after = cols.partition_point(|&col| col as usize <= column);
+    if after > laid {
+        return (laid + column - cols[laid] as usize).min(end - start);
+    }
+    let before = grapheme_start(&cols, after.saturating_sub(1));
+    match column - cols[before] as usize > cols[after] as usize - column {
+        true => after,
+        false => before,
+    }
 }
 
 /// The character ranges of the visual rows one line wraps to at `width`,
@@ -7386,10 +7450,32 @@ cccc"),
         assert_eq!(check("short", 10), ["short"]);
         // No break opportunity: cut rather than overflow the window.
         assert_eq!(check("aaaaaaaaaaaa", 5), ["aaaaa", "aaaaa", "aa"]);
-        // Every row fits.
+        // Every row fits, but for the space it was broken after.
         for row in check("some reasonably long line of prose here", 12) {
-            assert!(row.chars().count() <= 12, "{row:?}");
+            assert!(row.trim_end().chars().count() <= 12 && row.chars().count() <= 13, "{row:?}");
         }
+    }
+
+    #[test]
+    fn wrapping_fills_the_row_and_keeps_marks_with_their_words() {
+        let check = |text: &str, width: usize| -> Vec<String> {
+            let chars: Vec<char> = text.chars().collect();
+            let rows = wrap_rows(text, &expand(text, 4, false).cols, chars.len(), width, 0);
+            rows.iter().map(|(s, e)| chars[*s..*e].iter().collect()).collect()
+        };
+        // A word that just fits stays, and the space after it takes no room.
+        assert_eq!(check("ripe pears here", 10), ["ripe pears ", "here"]);
+        assert_eq!(check("ripe pears  here", 10), ["ripe pears ", " here"]);
+        // Between ideographs is as good a place as after a space.
+        assert_eq!(check("my 梨と李と桃 jam", 8), ["my 梨と", "李と桃 ", "jam"]);
+        assert_eq!(check("梨pears李", 7), ["梨pears", "李"]);
+        // Not before what closes or ends, nor after what opens.
+        assert_eq!(check("梨と李。桃", 6), ["梨と", "李。桃"]);
+        assert_eq!(check("梨と「李」", 6), ["梨と", "「李」"]);
+        // Korean has its own spaces.
+        assert_eq!(check("배와 사과나무", 10), ["배와 ", "사과나무"]);
+        // Brackets and quotes go with the word they are around.
+        assert_eq!(check("some (ripe) \"pears\"", 9), ["some ", "(ripe) ", "\"pears\""]);
     }
 
     /// A wrapped line still hit-tests to the character that was painted: the

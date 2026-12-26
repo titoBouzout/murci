@@ -29,7 +29,7 @@ pub struct Caret {
     pub cursor: usize,
     /// Character index of the selection anchor; equal to `cursor` when empty.
     pub anchor: usize,
-    /// Remembered column for vertical movement across short lines. Per caret,
+    /// Remembered column of the screen for vertical movement across short lines. Per caret,
     /// because two carets moving down together each remember their own column.
     pub goal_col: Option<usize>,
     /// The one the view scrolls to follow and the status bar reports. Exactly

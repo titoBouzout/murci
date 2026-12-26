@@ -2785,6 +2785,8 @@ fn search(search: Search, actions: Sender<Action>) {
                     let included = Included::new(include, folder).ok();
                     included.into_iter().flat_map(move |included| files_included(&root, ignore, included))
                 });
+                let mut once = Once::new(roots.iter().map(|root| crate::disk::real(root).unwrap_or_else(|_| root.clone())));
+                let files = files.filter(|path| once.is_new(path));
                 for file in files.enumerate() {
                     if !current() || named.send(file).is_err() {
                         return;
@@ -2888,6 +2890,26 @@ fn files_included(root: &Path, ignore: &[String], included: Included) -> impl It
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .map(|entry| entry.into_path())
         .filter(move |path| included.has(path))
+}
+
+/// The files of several folders, each once when one folder is in another.
+struct Once {
+    /// The folders that are in another, whose files are met twice.
+    within: Vec<PathBuf>,
+    met: std::collections::HashSet<PathBuf>,
+}
+
+impl Once {
+    fn new(roots: impl Iterator<Item = PathBuf>) -> Once {
+        let roots: Vec<PathBuf> = roots.collect();
+        let is_within = |(at, root): &(usize, &PathBuf)| roots.iter().enumerate().any(|(other, outer)| other != *at && root.starts_with(outer));
+        let within = roots.iter().enumerate().filter(is_within).map(|(_, root)| root.clone()).collect();
+        Once { within, met: Default::default() }
+    }
+
+    fn is_new(&mut self, path: &Path) -> bool {
+        !self.within.iter().any(|root| path.starts_with(root)) || self.met.insert(path.to_path_buf())
+    }
 }
 
 /// Which files a search in files looks in: globs with commas between them, each
@@ -3093,6 +3115,7 @@ fn find_files(
         .start(&actions);
     let mut batch: Vec<String> = Vec::new();
     let mut said = Instant::now();
+    let mut once = Once::new(roots.iter().cloned());
 
     for root in roots {
         for path in files_under(root, ignore) {
@@ -3111,7 +3134,7 @@ fn find_files(
                     return;
                 }
             }
-            if !matcher.matches(&slashed(path.strip_prefix(root).unwrap_or(&path))) {
+            if !matcher.matches(&slashed(path.strip_prefix(root).unwrap_or(&path))) || !once.is_new(&path) {
                 continue;
             }
             batch.push(path.to_string_lossy().into_owned());
@@ -4461,6 +4484,45 @@ mod tests {
                 }
                 _ => panic!("not an answer about a search"),
             }
+        }
+    }
+
+    /// Two folders on show, one inside the other: what is in both is one file.
+    #[test]
+    fn a_folder_inside_another_is_not_looked_in_twice() {
+        let orchard = crate::testing::temp_path("nested");
+        let (shed, attic) = (orchard.join("shed"), orchard.join("shed/attic"));
+        std::fs::create_dir_all(&attic).unwrap();
+        std::fs::create_dir(orchard.join(".git")).unwrap();
+        std::fs::write(orchard.join(".gitignore"), "attic\n").unwrap();
+        for file in [orchard.join("tree.txt"), shed.join("box.txt"), attic.join("jar.txt")] {
+            std::fs::write(file, "pear\n").unwrap();
+        }
+        let named = |paths: Vec<PathBuf>| {
+            let mut names: Vec<String> = paths.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        // What the outer one leaves out is looked in when it is asked for.
+        for (roots, expected) in [
+            (vec![orchard.clone(), shed.clone()], vec!["box.txt", "tree.txt"]),
+            (vec![attic.clone(), orchard.clone(), shed.clone(), attic.join("jar.txt")], vec!["box.txt", "jar.txt", "tree.txt"]),
+        ] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let (asked, _resume, _generation) = asking(roots.clone(), "pear", HashMap::new());
+            search(asked, tx.clone());
+            assert_eq!(named(answers(&rx).into_iter().map(|hits| hits.path).collect()), expected);
+
+            let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+            find_files(&roots, "txt", Match::Plain, false, &[], 1, &Arc::downgrade(&generation), tx);
+            let mut found = Vec::new();
+            while let Some(Action::FilesNamed { paths, done, .. }) = said(&rx, Duration::from_secs(10)) {
+                found.extend(paths.into_iter().map(PathBuf::from));
+                if done {
+                    break;
+                }
+            }
+            assert_eq!(named(found), expected);
         }
     }
 

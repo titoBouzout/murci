@@ -1384,6 +1384,42 @@
         assert_eq!(state.docs[doc].text.to_string(), "9fn 5() {}1\n");
     }
 
+    /// Up and down keep the place on the screen, not the count of characters:
+    /// a tab is one and a wide character is half of what it looks.
+    #[test]
+    fn up_and_down_stay_in_the_same_column_of_the_screen() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.docs.get_mut(doc).unwrap().text = Rope::from_str("\t\tpear\n        plum\n梨と李と桃\n\n\t\tfig\n");
+        for wrap in [false, true] {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.prefs.word_wrap = Some(wrap);
+            view.cols = 40;
+            // Before the `p` of `pear`, which is eight columns in.
+            state.apply(Action::PlaceCursor { tab, pos: 2, extend: false }, &w);
+            let mut places = Vec::new();
+            for _ in 0..4 {
+                state.apply(Action::MoveCursor { tab, motion: Motion::Down, extend: false }, &w);
+                let at = state.views[&tab].cursor();
+                let text = &state.docs[doc].text;
+                let line = text.char_to_line(at);
+                places.push((line, at - text.line_to_char(line)));
+            }
+            assert_eq!(places, [(1, 8), (2, 4), (3, 0), (4, 2)], "wrapped: {wrap}");
+        }
+        state.views.get_mut(&tab).unwrap().prefs.word_wrap = Some(false);
+        state.apply(Action::PlaceCursor { tab, pos: 2, extend: false }, &w);
+        for _ in 0..2 {
+            state.apply(Action::AddCaretVertical { tab, down: true }, &w);
+        }
+        let starts: Vec<usize> = (0..3).map(|line| state.docs[doc].text.line_to_char(line)).collect();
+        let columns: Vec<usize> = state.views[&tab].carets().iter().zip(starts).map(|(caret, start)| caret.cursor - start).collect();
+        assert_eq!(columns, [2, 8, 4]);
+    }
+
     /// Undone to look at how it was, saved there, and wanted back.
     #[test]
     fn what_was_undone_can_be_redone_after_a_save_that_tidies() {

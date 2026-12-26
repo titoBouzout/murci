@@ -505,6 +505,24 @@ pub fn detect_indent(text: &Rope) -> SyntaxIndent {
     SyntaxIndent { tabs, width }
 }
 
+/// The text up to a bracket that closes one opened before it: `(see URL)`.
+fn own_brackets(url: &str) -> &str {
+    let mut open = 0usize;
+    let end = url.char_indices().find(|(_, c)| match c {
+        '(' => {
+            open += 1;
+            false
+        }
+        ')' if open == 0 => true,
+        ')' => {
+            open -= 1;
+            false
+        }
+        _ => false,
+    });
+    end.map_or(url, |(at, _)| &url[..at])
+}
+
 /// The lines that could have picked up trailing whitespace since the buffer
 /// last agreed with the disk.
 ///
@@ -1847,7 +1865,7 @@ impl Document {
             }
         }
         let is_url = |c: char| {
-            !c.is_whitespace() && !c.is_control() && !"()<>\"'`{}|\\^[]".contains(c)
+            !c.is_whitespace() && !c.is_control() && !"<>\"'`{}|\\^[]".contains(c)
         };
         let mut start = at;
         let floor = line_start.max(at.saturating_sub(MAX_LINK));
@@ -1874,37 +1892,40 @@ impl Document {
 
         // A URL is what follows a scheme, so the run is cut back to where the
         // scheme begins: `see(https://x` is a link to `https://x`, not to the
-        // whole run.
-        let (offset, url) = match run.find("://") {
-            Some(colon) => {
-                let scheme: String = run[..colon]
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '-' || *c == '.')
-                    .collect();
-                if scheme.is_empty() {
-                    return None;
-                }
-                let begin = colon - scheme.len();
-                (begin, run[begin..].to_string())
-            }
+        // whole run. Past one that ends short of here there may be another.
+        let mut from = 0;
+        loop {
+            let rest = &run[from..];
+            let scheme = rest.find("://").map(|colon| {
+                let is_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+                rest[..colon].trim_end_matches(is_scheme).len()..colon
+            });
             // `www.example.com` is what everybody means by a link, written
             // without the part nobody types any more.
-            None => {
-                let begin = run.find("www.")?;
-                (begin, format!("https://{}", &run[begin..]))
-            },
-        };
-
-        // Prose puts punctuation after a link; the link does not include it.
-        let trimmed = url.trim_end_matches(|c| ".,;:!?'\"".contains(c));
-        let cut = url.chars().count() - trimmed.chars().count();
-        let start = start + run[..offset].chars().count();
-        let end = end - cut;
-        if end <= start || at < start || at >= end {
-            return None;
+            let bare = rest.find("www.").filter(|www| scheme.as_ref().is_none_or(|scheme| *www < scheme.start));
+            let (begin, before) = match (bare, scheme) {
+                (Some(www), _) => (www, "https://"),
+                (None, Some(scheme)) if scheme.is_empty() => {
+                    from += scheme.end + "://".len();
+                    continue;
+                }
+                (None, Some(scheme)) => (scheme.start, ""),
+                (None, None) => return None,
+            };
+            let url = own_brackets(&rest[begin..]);
+            // Prose puts punctuation after a link; the link does not include it.
+            let url = url.trim_end_matches(|c| ".,;:!?'\"(".contains(c));
+            let first = start + run[..from + begin].chars().count();
+            let last = first + url.chars().count();
+            if at < first {
+                return None;
+            }
+            if at < last {
+                return Some((first, last, format!("{before}{url}")));
+            }
+            // Never empty: a scheme or a `www.` is still in it.
+            from += begin + url.len().max(1);
         }
-        Some((start, end, trimmed.to_string()))
     }
 
     /// The runs on one line that carry a URL of their own, as a contiguous
@@ -2598,6 +2619,31 @@ mod tests {
         assert_eq!(Diagnostics::default().count(Severity::Error), 0);
     }
     use super::*;
+
+    /// Its own brackets are a link's, and those it was written in are not.
+    #[test]
+    fn a_link_keeps_the_brackets_that_are_its_own() {
+        let link = |text: &str| {
+            let doc = Document::new(None, Rope::from_str(text));
+            let at = text[..text.find("fruit").unwrap()].chars().count();
+            doc.url_at(at).map(|(_, _, url)| url)
+        };
+        for (text, url) in [
+            ("https://a.test/fruit_(pear)", "https://a.test/fruit_(pear)"),
+            ("[pears](https://a.test/fruit_(pear)) and more", "https://a.test/fruit_(pear)"),
+            ("(see https://a.test/fruit)", "https://a.test/fruit"),
+            ("(see https://a.test/fruit_(pear).)", "https://a.test/fruit_(pear)"),
+            ("open(https://a.test/fruit), then", "https://a.test/fruit"),
+            ("https://a.test/fruit(", "https://a.test/fruit"),
+            ("https://a.test/(ripe)/fruit?x=(1)&y", "https://a.test/(ripe)/fruit?x=(1)&y"),
+            ("<https://a.test/fruit>", "https://a.test/fruit"),
+        ] {
+            assert_eq!(link(text).as_deref(), Some(url), "{text}");
+        }
+        // What is after the bracket that closes around it is not in it.
+        let doc = Document::new(None, Rope::from_str("(https://a.test)fruit"));
+        assert_eq!(doc.url_at(18), None);
+    }
 
     /// A place is where walking every edit puts it, however they were ordered.
     #[test]
