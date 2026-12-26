@@ -4,7 +4,7 @@ use super::*;
 
 /// What the primary caret has selected, as a question: a selection spanning
 /// lines is not one anybody typed.
-fn selected_words(editor: &EditorView, doc: &Document) -> Option<String> {
+pub(super) fn selected_words(editor: &EditorView, doc: &Document) -> Option<String> {
     let (start, end) = editor.primary().range();
     let selected = (end > start && end <= doc.len_chars()).then(|| doc.text.slice(start..end))?;
     (!selected.chars().any(|c| matches!(c, '\n' | '\r'))).then(|| selected.to_string())

@@ -24,6 +24,8 @@ pub const DEFAULT_FIND: &str = include_str!("../../assets/settings/find.json");
 pub struct Find {
     /// Names both searches walk past, folder and file alike.
     pub ignore: Vec<String>,
+    /// Whether a find in files starts with what is selected.
+    pub find_selection: bool,
     /// Lines shown above and below each match in a find in files.
     pub context_lines: usize,
     /// Whether text on lines nobody wrote by hand is looked in too: minified
@@ -41,6 +43,7 @@ impl Default for Find {
     fn default() -> Find {
         Find {
             ignore: Vec::new(),
+            find_selection: true,
             context_lines: 2,
             search_minified: false,
             minified_file_size: 10_000,
@@ -153,6 +156,10 @@ pub const DOCS: &[(&str, &str)] = &[
         "Files and folders to leave out of Find in Files and Find Files Named, by name rather than path: \"node_modules\", \"dist\", \".git\". `*` matches anything. What .gitignore names is left out too. A search can say otherwise, and always looks in the folder it is asked of.",
     ),
     (
+        "find_selection",
+        "Start Find in Files with the selected text. A selection of several lines is not used.",
+    ),
+    (
         "context_lines",
         "Lines shown above and below each match in a Find in Files tab. They can be edited and saved like the matches.",
     ),
@@ -177,6 +184,7 @@ pub const DOCS: &[(&str, &str)] = &[
 /// Where the settings window puts a heading in this file.
 pub const SECTIONS: &[(&str, &str)] = &[
     ("ignore", "Ignored Files"),
+    ("find_selection", "Search"),
     ("context_lines", "Results"),
     ("search_minified", "Minified Files"),
 ];

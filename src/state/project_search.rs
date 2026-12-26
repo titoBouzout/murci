@@ -1,6 +1,6 @@
 //! Searches over the folders on show: by name, and by what is in the files.
 
-use super::file_search::{chosen, choice_box};
+use super::file_search::{chosen, choice_box, selected_words};
 use super::*;
 
 impl AppState {
@@ -431,8 +431,16 @@ impl AppState {
             self.shelves.insert(view, shelf);
             return;
         }
-        let shelf = self.find_shelf(&find, String::new(), String::new(), true, false);
-        self.open_shelf_tab(find_title(""), shelf, w);
+        // All of it is selected in the field, so typing asks something else.
+        let selected = self
+            .active_tab_id()
+            .filter(|_| self.find_settings.find_selection)
+            .and_then(|view| self.views.get(&view))
+            .and_then(|editor| selected_words(editor, self.docs.get(editor.doc)?))
+            .unwrap_or_default();
+        let title = find_title(&selected);
+        let shelf = self.find_shelf(&find, selected, String::new(), true, false);
+        self.open_shelf_tab(title, shelf, w);
     }
 
     /// The tab whose shelf is asking a contents question, if it is still open.
@@ -1050,6 +1058,29 @@ mod tests {
         settle(&mut state, &w, &rx, view);
         assert!(text(&state).starts_with("1 match in 1 file\n"), "{}", text(&state));
         crate::workers::delete::dir_all(&root).unwrap();
+    }
+
+    /// A new search starts with what is selected on one line, unless told not
+    /// to; the one already asking keeps its question.
+    #[test]
+    fn a_search_in_files_starts_with_the_selection() {
+        for (wanted, selected, asks) in [(true, (4, 7), "two"), (false, (4, 7), ""), (true, (4, 4), ""), (true, (0, 7), "")] {
+            let (w, _rx) = Workers::new();
+            let find_settings = std::sync::Arc::new(crate::user::find::Find { find_selection: wanted, ..Default::default() });
+            let mut state = AppState { find_settings, ..Default::default() };
+            let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("picked.txt")), Rope::from_str("one\ntwo\n")));
+            state.open_doc_tab(doc);
+            let editor = state.active_tab_id().unwrap();
+            let caret = Caret { anchor: selected.0, cursor: selected.1, goal_col: None, primary: true };
+            state.views.get_mut(&editor).unwrap().set_carets(vec![caret]);
+            state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
+            let view = state.active_tab_id().unwrap();
+            assert_eq!(state.shelves[&view].query(), asks);
+            assert!(!state.shelves[&view].busy, "nothing is walked before Enter");
+            state.apply(Action::SetShelfQuery { view, text: "typed".into() }, &w);
+            state.apply(Action::StartSearch { scopes: Vec::new() }, &w);
+            assert_eq!(state.shelves[&view].query(), "typed");
+        }
     }
 
     /// Every box changes its own answer and no other, is drawn as it stands, is
