@@ -849,6 +849,10 @@ mod tests {
             mac.contains("application:openURLs:") && mac.contains("platform::macos::opened("),
             "vendor/winit drops the files Finder and the Dock open the program with"
         );
+        assert!(
+            mac.contains("applicationShouldTerminate:") && mac.contains("platform::macos::quit_asked("),
+            "vendor/winit ends the program from a Mac's menu without a question"
+        );
         // The device has to be taken for each seat, and the delegate wired up,
         // or the handlers above are code the compositor never calls.
         let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");

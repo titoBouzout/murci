@@ -101,8 +101,7 @@ fn staged(path: &std::path::Path, encoding: Option<Enc>) -> Result<String, Strin
     let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
     let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let out = command(&root)
-        .args(["cat-file", "--filters", &format!(":{}", rel.join("/"))])
-        .output()
+        .and_then(|mut git| git.args(["cat-file", "--filters", &format!(":{}", rel.join("/"))]).output())
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
             _ => format!("git: {err}"),
@@ -130,9 +129,7 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
             if remotes {
                 argv.push("--all".into());
             }
-            let out = command(&root)
-                .args(&argv)
-                .output();
+            let out = command(&root).and_then(|mut git| git.args(&argv).output());
             let (ok, text) = match out {
                 Ok(out) => {
                     let text = match out.status.success() {
@@ -164,8 +161,8 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
 /// it does not need, or write a name with an accent in it as a string of
 /// escapes, which is a name nothing could be opened by. Nor may the user's own
 /// configuration colour what lands in a buffer, or rename the sides of a patch.
-fn command(root: &std::path::Path) -> Command {
-    let mut command = program::quiet("git");
+fn command(root: &std::path::Path) -> std::io::Result<Command> {
+    let mut command = program::git()?;
     command
         .args(
             [
@@ -184,7 +181,7 @@ fn command(root: &std::path::Path) -> Command {
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
-    command
+    Ok(command)
 }
 
 /// One `git` invocation in a directory, streaming what it says.
@@ -197,15 +194,16 @@ fn invoke(
     cancel: &Arc<AtomicBool>,
     budget: &Arc<AtomicUsize>,
 ) -> Outcome {
-    let mut git = command(root);
-    // What was picked is a file, not a pattern: one named `*.rs` must not
-    // revert the others. Unless the user's own words in `git.json` say
-    // otherwise, with the magic that starts a pathspec with a colon.
-    if !argv.iter().any(|arg| arg.starts_with(':')) {
-        git.env("GIT_LITERAL_PATHSPECS", "1");
-    }
-    git.args(argv).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match program::Running::start(&mut git) {
+    let started = command(root).and_then(|mut git| {
+        // What was picked is a file, not a pattern: one named `*.rs` must not
+        // revert the others. Unless the user's own words in `git.json` say
+        // otherwise, with the magic that starts a pathspec with a colon.
+        if !argv.iter().any(|arg| arg.starts_with(':')) {
+            git.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        program::Running::start(git.args(argv).stdout(Stdio::piped()).stderr(Stdio::piped()))
+    });
+    let mut child = match started {
         Ok(child) => child,
         Err(err) => {
             let said = match err.kind() == std::io::ErrorKind::NotFound {
@@ -353,6 +351,7 @@ fn say(actions: &Sender<Action>, req: u64, budget: &Arc<AtomicUsize>, text: &str
 /// "no".
 fn git_says(root: &std::path::Path, argv: &[&str]) -> Option<bool> {
     command(root)
+        .ok()?
         .args(argv)
         .env("GIT_LITERAL_PATHSPECS", "1")
         .stdout(Stdio::null())
@@ -482,7 +481,7 @@ mod tests {
     fn the_staged_copy_reads_as_the_file_does() {
         let root = crate::testing::temp_root().join("murci-staged");
         std::fs::create_dir_all(&root).unwrap();
-        let git = |args: &[&str]| assert!(command(&root).args(args).output().unwrap().status.success(), "{args:?}");
+        let git = |args: &[&str]| assert!(command(&root).unwrap().args(args).output().unwrap().status.success(), "{args:?}");
         git(&["init", "-q"]);
         std::fs::write(root.join(".gitattributes"), "crlf.txt text eol=crlf\nlatin.txt -text\n").unwrap();
         std::fs::write(root.join("crlf.txt"), "one\r\ntwo\r\n").unwrap();
@@ -499,7 +498,7 @@ mod tests {
         let root = crate::testing::temp_root().join("murci-patch");
         std::fs::create_dir_all(&root).unwrap();
         let git = |args: &[&str]| {
-            let out = command(&root).args(args).output().unwrap();
+            let out = command(&root).unwrap().args(args).output().unwrap();
             assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         };

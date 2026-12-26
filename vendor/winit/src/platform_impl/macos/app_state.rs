@@ -4,9 +4,10 @@ use std::rc::Weak;
 use std::time::Instant;
 
 use objc2::rc::Retained;
-use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
+use objc2::{class, declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSRunningApplication,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSRunningApplication,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
 
@@ -79,8 +80,35 @@ declare_class!(
             let paths = files.filter_map(|url| unsafe { url.path() });
             crate::platform::macos::opened(paths.map(|path| path.to_string().into()).collect());
         }
+
+        // MURCI PATCH: Quit in the menu, on ⌘Q and in the Dock is the program's to
+        // answer, which may have something to ask. The end of the session is not.
+        #[method(applicationShouldTerminate:)]
+        fn app_should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if !is_session_ending() && crate::platform::macos::quit_asked() {
+                NSApplicationTerminateReply::NSTerminateCancel
+            } else {
+                NSApplicationTerminateReply::NSTerminateNow
+            }
+        }
     }
 );
+
+/// MURCI PATCH: whether the quit being answered is a log out, a restart or a shut
+/// down: only those say why (`kAEQuitReason`).
+fn is_session_ending() -> bool {
+    const WHY: u32 = u32::from_be_bytes(*b"why?");
+    // SAFETY: plain questions, on the main thread, and nil answers nil.
+    unsafe {
+        let events: Option<Retained<NSObject>> =
+            msg_send_id![class!(NSAppleEventManager), sharedAppleEventManager];
+        let event: Option<Retained<NSObject>> =
+            events.and_then(|events| msg_send_id![&events, currentAppleEvent]);
+        let why: Option<Retained<NSObject>> =
+            event.and_then(|event| msg_send_id![&event, attributeDescriptorForKeyword: WHY]);
+        why.is_some()
+    }
+}
 
 impl ApplicationDelegate {
     pub(super) fn new(

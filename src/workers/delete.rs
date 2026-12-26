@@ -40,7 +40,7 @@ use std::path::{Component, Path};
 ///   directly in `/home`, `/Users`, `/var/home` or `C:\Users`. Everything *in* one is
 ///   deletable, as it must be; the folder is the account, and the account
 ///   next to ours is no more ours to delete than the system's;
-/// * likewise a directory directly in `/mnt`, `/media` or `/run/media`: that
+/// * likewise a directory directly in `/mnt`, `/media`, `/run/media` or `/Volumes`: that
 ///   is where a whole disk is attached, and it is one whether or not it
 ///   happens to be mounted at this second;
 /// * the root of a mounted filesystem, which is a top-level directory wearing
@@ -55,6 +55,7 @@ use std::path::{Component, Path};
 /// where it lies, not by where it aims.
 pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
     let real = &resolve(path);
+    let real = &by_its_short_name(real);
     let looks_wrong = |what: &str| {
         Some(format!(
             "refusing to delete {}: {what}. That is a path built wrong, not a \
@@ -85,6 +86,19 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
     None
 }
 
+/// A Mac's root is made of two disks, and what may be written is on the second:
+/// `/Users` is `/System/Volumes/Data/Users`, and `/etc` a link to `/private/etc`.
+#[cfg(target_os = "macos")]
+fn by_its_short_name(real: &Path) -> std::path::PathBuf {
+    let on_root = real.strip_prefix("/System/Volumes/Data").map_or_else(|_| real.to_path_buf(), |rest| Path::new("/").join(rest));
+    on_root.strip_prefix("/private").map(|rest| Path::new("/").join(rest)).unwrap_or(on_root)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn by_its_short_name(real: &Path) -> std::path::PathBuf {
+    real.to_path_buf()
+}
+
 /// Whether a path is one the system is made of, directly under a root.
 #[cfg(unix)]
 fn is_the_systems(real: &Path) -> bool {
@@ -108,8 +122,7 @@ fn is_the_systems(real: &Path) -> bool {
 /// Whether a folder directly in this one is a whole account.
 #[cfg(unix)]
 fn holds_accounts(dir: &Path) -> bool {
-    // The last is what `/home` is a link to on a Mac.
-    ["/home", "/Users", "/var/home", "/System/Volumes/Data/home"].iter().any(|holds| dir == Path::new(holds))
+    ["/home", "/Users", "/var/home"].iter().any(|holds| dir == Path::new(holds))
 }
 
 /// `C:\Users`, wherever it was put: `PUBLIC` is the one account always in it.
@@ -124,7 +137,7 @@ fn holds_accounts(dir: &Path) -> bool {
 /// And the ones under which a folder is a whole disk — refused whether or not
 /// anything is mounted there right now, because an unmounted mount point is
 /// the same folder with the disk about to come back to it.
-const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
+const HOLDS_A_DISK: [&str; 4] = ["/mnt", "/media", "/run/media", "/Volumes"];
 
 /// What deleting `path` would actually remove, as a path: the directories
 /// above it resolved, and the last component too unless it is a link, since one
@@ -276,6 +289,7 @@ mod tests {
             "/mnt/disk",
             "/media/backup",
             "/run/media/somebody",
+            "/Volumes/somebody",
         ] {
             assert!(
                 too_dangerous_to_delete(Path::new(path)).is_some(),
@@ -324,6 +338,32 @@ mod tests {
         ] {
             assert!(refusal.contains("refusing to delete"), "{refusal}");
         }
+    }
+
+    /// One folder has several names there. Only asked about.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_folders_are_protected_by_each_of_their_names() {
+        for path in [
+            "/private/etc",
+            "/private/var",
+            "/etc",
+            "/System/Volumes/Data",
+            "/System/Volumes/Data/Users",
+            "/System/Volumes/Data/Users/somebody",
+            "/System/Volumes/Data/private/etc",
+            "/System/Volumes/Data/Volumes/somebody",
+            "/users/somebody",
+        ] {
+            assert!(too_dangerous_to_delete(Path::new(path)).is_some(), "{path} should be refused");
+        }
+        for path in ["/System/Volumes/Data/Users/somebody/notes.txt", "/private/tmp/notes.txt", "/Volumes/somebody/notes.txt"] {
+            assert!(too_dangerous_to_delete(Path::new(path)).is_none(), "{path} should be allowed");
+        }
+        let home = crate::disk::real(&std::env::home_dir().unwrap()).unwrap();
+        let other = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap());
+        assert!(other.exists() && too_dangerous_to_delete(&other).is_some());
+        assert!(too_dangerous_to_delete(&home.with_file_name(home.file_name().unwrap().to_ascii_uppercase())).is_some());
     }
 
     /// A share has no recycle bin: said, and not destroyed as if it were one.

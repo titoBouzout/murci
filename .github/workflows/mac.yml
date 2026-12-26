@@ -34,6 +34,8 @@ jobs:
         run: make syntax-tests SYNTAX_ALSO_SKIP="--skip a_live_server_finds"
       - if: '!cancelled()'
         run: make clipboard
+      - if: '!cancelled()'
+        run: make mac
 
   probe:
     if: inputs.probe || github.ref == 'refs/heads/macos'

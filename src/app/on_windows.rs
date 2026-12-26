@@ -131,7 +131,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
 }
 
 /// Where what is printed goes when nobody is reading: a program with windows
-/// has no console. Kept short by starting over.
+/// has no console.
 pub fn print_to(log: &Path) {
     // SAFETY: a plain question.
     let held = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
@@ -139,16 +139,7 @@ pub fn print_to(log: &Path) {
     if !held.is_null() && held != INVALID_HANDLE_VALUE {
         return;
     }
-    const ENOUGH: u64 = 1024 * 1024;
-    let is_long = std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH);
-    // The first run of all has no user folder yet.
-    if let Some(folder) = log.parent()
-        && let Err(why) = std::fs::create_dir_all(folder)
-    {
-        eprintln!("{}: {why}", folder.display());
-    }
-    let file = std::fs::OpenOptions::new().create(true).append(!is_long).write(true).truncate(is_long).open(log);
-    if let Ok(file) = file {
+    if let Ok(file) = super::open_log(log) {
         // SAFETY: the handle is never closed: it is what is printed to from here on.
         unsafe { SetStdHandle(STD_ERROR_HANDLE, OwnedHandle::from(file).into_raw_handle()) };
     }

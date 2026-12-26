@@ -120,6 +120,20 @@ pub(crate) fn opened(paths: Vec<std::path::PathBuf>) {
     }
 }
 
+/// MURCI PATCH: what is done when the program is asked to quit.
+static QUIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// MURCI PATCH: answer Quit in the menu and in the Dock with this instead of
+/// ending, on the main thread. The first one set stays.
+pub fn set_quit_handler(handler: impl Fn() + Send + Sync + 'static) {
+    let _ = QUIT.set(Box::new(handler));
+}
+
+/// MURCI PATCH: ask the program, if it wants to be.
+pub(crate) fn quit_asked() -> bool {
+    QUIT.get().map(|handler| handler()).is_some()
+}
+
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
     /// Returns whether or not the window is in simple fullscreen mode.

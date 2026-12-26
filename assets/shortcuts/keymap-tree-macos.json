@@ -1,0 +1,5 @@
+// Read after keymap-tree.json on macOS: only where a Mac's habits differ.
+[
+  // What Finder deletes with: a laptop's Delete key is Backspace here.
+  { "keys": "cmd+backspace", "command": "delete" }
+]

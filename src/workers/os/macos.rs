@@ -31,6 +31,17 @@ pub fn spend(pasted: &[PathBuf]) {
     spend_on(&NSPasteboard::generalPasteboard(), pasted);
 }
 
+/// What `open` does with these arguments. It ends once the application has
+/// been told, and says so when none could be.
+pub fn open<'a>(args: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> io::Result<()> {
+    let mut command = crate::workers::program::quiet("/usr/bin/open");
+    let said = super::detached(command.args(args)).stderr(std::process::Stdio::piped()).output()?;
+    match said.status.success() {
+        true => Ok(()),
+        false => Err(io::Error::other(String::from_utf8_lossy(&said.stderr).trim().to_string())),
+    }
+}
+
 fn put_files_on(board: &NSPasteboard, cut: bool, paths: &[PathBuf], plain: &str) -> io::Result<()> {
     let refused = || io::Error::other("the clipboard refused it");
     let mut items: Vec<Retained<ProtocolObject<dyn objc2_app_kit::NSPasteboardWriting>>> = Vec::new();
@@ -175,8 +186,6 @@ mod tests {
         assert!(std::panic::catch_unwind(fails).is_err());
         assert!(edit().is_none(), "nor does it stay when one fails");
     }
-    use std::process::Command;
-
     /// Files with names that take some care, on the disk.
     fn some_files() -> Vec<PathBuf> {
         let folder = crate::testing::temp_path("pasteboard");
@@ -190,6 +199,19 @@ mod tests {
         }
         paths.push(folder.join("a folder"));
         paths
+    }
+
+    /// Said and not left to somebody waiting for a window.
+    #[test]
+    fn what_nothing_opens_is_said() {
+        let folder = crate::testing::temp_path("open");
+        std::fs::create_dir_all(&folder).unwrap();
+        let unknown = folder.join("a.murci-no-such-kind");
+        std::fs::write(&unknown, [0u8, 159, 146, 150]).unwrap();
+        for args in [vec![unknown.as_os_str()], vec![folder.join("gone.txt").as_os_str()], vec!["-a".as_ref(), "no such application".as_ref(), folder.as_os_str()]] {
+            let why = open(args.iter().copied()).unwrap_err().to_string();
+            assert!(!why.is_empty() && !why.contains("Usage"), "{why}");
+        }
     }
 
     /// On a clipboard of this test's own; the user's is not touched.
@@ -249,7 +271,7 @@ mod tests {
     #[ignore = "takes the clipboard; run by `make clipboard`"]
     fn another_program_and_we_agree_through_the_real_clipboard() {
         let script = |lines: &[&str], path: &std::path::Path| {
-            let mut asked = Command::new("osascript");
+            let mut asked = crate::workers::program::quiet("osascript");
             for line in lines {
                 asked.args(["-e", line]);
             }

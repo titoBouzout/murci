@@ -5,6 +5,9 @@ use super::*;
 use crate::testing::temp_path;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+mod on_a_mac;
+
 type Replies = crossbeam_channel::Receiver<Action>;
 
 /// Apply what comes back until `done`, or fail saying what was waited for.

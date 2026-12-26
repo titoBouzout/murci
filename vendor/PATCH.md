@@ -222,6 +222,13 @@ is winit's and answered none. `application:openURLs:` in
 `platform/macos.rs` is where the program takes them. They come before the first
 window when they are what started it, so they wait for the handler.
 
+## Quit on a Mac
+
+Quit in winit's own menu, which has ⌘Q before any window sees it, and in the
+Dock end the program from inside AppKit. `applicationShouldTerminate:` in the
+same delegate calls them off and tells the handler of `set_quit_handler`. A log
+out, a restart and a shut down are let through: calling one off would stop it.
+
 ## Updating to a new winit version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,

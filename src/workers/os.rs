@@ -68,7 +68,7 @@ fn detached(command: &mut Command) -> &mut Command {
 
 /// Run a detached command, reporting only failure to *start* it. Whether the
 /// file manager then liked the path is its business, not ours.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
     let result = detached(&mut command).spawn();
     match result {
@@ -85,7 +85,7 @@ fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
 
 /// The first of several commands that starts. Desktops disagree about which
 /// terminal, which opener and which clipboard tool exist.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
         if let Ok(mut child) = detached(&mut command).spawn() {
@@ -101,12 +101,16 @@ fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
 /// command, and the address came out of a document.
 fn hand_over(task: &mut Reporter, target: impl AsRef<std::ffi::OsStr>, what: &str) {
     #[cfg(windows)]
-    if let Err(err) = windows::open(Path::new(&target)) {
+    let handed = windows::open(Path::new(&target));
+    #[cfg(target_os = "macos")]
+    let handed = macos::open([target.as_ref()]);
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Err(err) = handed {
         task.fail(format!("{what}: {err}"));
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let mut command = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        let mut command = Command::new("xdg-open");
         command.arg(target);
         spawn(task, command, what);
     }
@@ -156,16 +160,16 @@ fn select(task: &mut Reporter, paths: &[PathBuf]) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn select(task: &mut Reporter, paths: &[PathBuf]) {
+    if let Err(err) = macos::open(std::iter::once("-R".as_ref()).chain(paths.iter().map(|path| path.as_os_str()))) {
+        task.fail(format!("reveal: {err}"));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn select(task: &mut Reporter, paths: &[PathBuf]) {
     let Some(path) = paths.first() else { return };
-        if cfg!(target_os = "macos") {
-            let mut c = Command::new("open");
-            c.arg("-R");
-            c.args(paths.iter().map(|p| p.as_os_str()));
-            spawn(task, c, "reveal");
-            return;
-        }
         // Freedesktop: ask the file manager to show and select the items, and
         // fall back to simply opening the folder when no one answers.
         let uris = paths
@@ -234,7 +238,17 @@ fn terminal_in(task: &mut Reporter, path: &Path) {
     task.fail(format!("open terminal: {why}"));
 }
 
-#[cfg(not(windows))]
+/// An application by its name, `TERMINAL` where somebody says which: a Mac's
+/// are no programs on the `PATH`.
+#[cfg(target_os = "macos")]
+fn terminal_in(task: &mut Reporter, path: &Path) {
+    let program = std::env::var_os("TERMINAL").unwrap_or_else(|| "Terminal".into());
+    if let Err(err) = macos::open(["-a".as_ref(), program.as_os_str(), path.as_os_str()]) {
+        task.fail(format!("open terminal: {err}"));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn terminal_in(task: &mut Reporter, path: &Path) {
             let mut candidates: Vec<Command> = Vec::new();
             let mut add = |program: &str| {
@@ -286,7 +300,7 @@ fn terminal_in(task: &mut Reporter, path: &Path) {
 /// in this list gets nothing rather than a guess: an unknown flag is a terminal
 /// that starts, prints a usage message and exits, which looks exactly like the
 /// menu entry doing nothing.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn where_it_starts(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
     // What it *is*, rather than what it was called: `x-terminal-emulator` is
     // the system's alternative and is a symlink to one of the others, and
@@ -315,7 +329,7 @@ fn where_it_starts(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
 /// The name of the program a command line would actually run: found on `PATH`
 /// when it is a bare name, then followed to the end of its symlinks. Falls back
 /// to the name as written, which is all a lookup that finds nothing can say.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn real_name(program: &str) -> String {
     let written = Path::new(program);
     let found = if written.components().count() > 1 {

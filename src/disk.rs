@@ -323,6 +323,32 @@ fn has_attributes(_path: &Path) -> bool {
     false
 }
 
+/// What a file is on a Mac beyond its text, as much of it as `which` says.
+#[cfg(target_os = "macos")]
+pub fn copy_attributes(from: &std::fs::File, to: &std::fs::File, which: libc::copyfile_flags_t) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: two open files that outlive the call, and no state to keep.
+    match unsafe { libc::fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), which) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// When it was made, and whether Finder shows it: neither is in what
+/// [`copy_attributes`] copies without the times of the text.
+#[cfg(target_os = "macos")]
+fn keep_looks(file: &std::fs::File, held: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::macos::fs::{FileTimesExt, MetadataExt};
+    file.set_times(std::fs::FileTimes::new().set_created(held.created()?))?;
+    let is_hidden = held.st_flags() & libc::UF_HIDDEN;
+    // SAFETY: an open file and a number.
+    if is_hidden != 0 && unsafe { libc::fchflags(file.as_raw_fd(), is_hidden) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Give the new file the old one's owner, permissions and, on a Mac, access
 /// list, tags and other attributes, or say it cannot be.
 fn dress(file: &std::fs::File, old: &Path, held: &std::fs::Metadata) -> bool {
@@ -340,13 +366,8 @@ fn dress(file: &std::fs::File, old: &Path, held: &std::fs::Metadata) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        use std::os::fd::AsRawFd;
         let Ok(old) = std::fs::File::open(old) else { return false };
-        // SAFETY: two open files that outlive the call, and no state to keep.
-        let copied = unsafe {
-            libc::fcopyfile(old.as_raw_fd(), file.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL | libc::COPYFILE_XATTR)
-        };
-        if copied != 0 {
+        if copy_attributes(&old, file, libc::COPYFILE_ACL | libc::COPYFILE_XATTR).is_err() || keep_looks(file, held).is_err() {
             return false;
         }
     }
@@ -409,6 +430,45 @@ mod tests {
         access.set_readonly(false);
         std::fs::set_permissions(&hard, access).unwrap();
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing left beside them");
+    }
+
+    /// What a file is beyond its text on a Mac: Finder's tags, who may do what
+    /// with it, when it was made, being hidden or locked.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_finder_shows_of_a_file_survives() {
+        use std::os::macos::fs::{FileTimesExt, MetadataExt};
+        use std::os::unix::fs::MetadataExt as _;
+        let folder = folder("disk-mac");
+        let path = folder.join("ünï a.txt");
+        std::fs::write(&path, "old").unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let out = std::process::Command::new(program).args(args).arg(&path).output().unwrap();
+            assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        run("xattr", &["-w", "com.apple.metadata:_kMDItemUserTags", "red"]);
+        run("chmod", &["+a", "everyone allow read"]);
+        run("chflags", &["hidden"]);
+        let made = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_created(made)).unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        for text in ["new", "newer"] {
+            write(&path, text.as_bytes()).unwrap();
+            let now = std::fs::metadata(&path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert_eq!(run("xattr", &["-p", "com.apple.metadata:_kMDItemUserTags"]).trim(), "red");
+            assert!(run("ls", &["-le"]).contains("everyone allow read"));
+            assert_eq!(now.st_flags(), before.st_flags());
+            assert_eq!(now.created().unwrap(), made);
+            assert!(now.modified().unwrap() > made);
+            assert_ne!(now.ino(), before.ino(), "put in its place whole, and not written over");
+        }
+        run("chflags", &["uchg"]);
+        assert!(write(&path, b"no").is_err(), "a locked file is refused");
+        run("chflags", &["nouchg"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "newer");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "nothing left beside it");
     }
 
     /// Another program reading it without letting it be replaced: written where

@@ -2059,7 +2059,8 @@ pub const TABLES: &str = "tables.list";
 /// of references is git's own format, and its `HEAD` file is a placeholder.
 fn head_from_git(dir: &Path) -> Option<String> {
     let ask = |args: &[&str]| {
-        let out = crate::workers::program::quiet("git")
+        let out = crate::workers::program::git()
+            .ok()?
             .args(args)
             .current_dir(dir)
             .stdin(std::process::Stdio::null())
@@ -2815,8 +2816,11 @@ fn copy_file(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<(
     }
     // `std::fs::copy` carries the permissions over and the chunked path has to
     // as well, or a script copied because it was big would arrive unrunnable.
-    let permissions = reader.metadata()?.permissions();
-    writer.set_permissions(permissions)?;
+    #[cfg(not(target_os = "macos"))]
+    writer.set_permissions(reader.metadata()?.permissions())?;
+    // A Mac's carries the tags, the access list and the dates too.
+    #[cfg(target_os = "macos")]
+    crate::disk::copy_attributes(&reader, &writer, libc::COPYFILE_METADATA)?;
     Ok(())
 }
 
@@ -4730,6 +4734,35 @@ mod tests {
         copy_path(&root.join("pair"), &root.join("pair-copy"), &mut Copying::new(&mut task, &going)).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("pair-copy/folder/deep/a.txt")).unwrap(), "a");
         assert!(root.join("pair-copy/folder").is_symlink());
+    }
+
+    /// Long enough to be copied in pieces or not, a file keeps what Finder knows of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_keeps_the_tags_and_the_dates() {
+        let root = crate::testing::temp_path("copied-whole");
+        std::fs::create_dir_all(&root).unwrap();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut task = Work::new("Copying").start(&tx);
+        let going = AtomicBool::new(false);
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for long in [10, 9 * 1024 * 1024] {
+            let (from, to) = (root.join(format!("{long}")), root.join(format!("{long} copy")));
+            std::fs::write(&from, vec![b'x'; long]).unwrap();
+            std::fs::File::options().write(true).open(&from).unwrap().set_modified(at).unwrap();
+            let ask = |program: &str, args: &[&str], path: &Path| {
+                let out = std::process::Command::new(program).args(args).arg(path).output().unwrap();
+                assert!(out.status.success(), "{program}: {}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap()
+            };
+            ask("xattr", &["-w", "com.apple.metadata:_kMDItemUserTags", "red"], &from);
+            ask("chmod", &["+a", "everyone allow read"], &from);
+            copy_path(&from, &to, &mut Copying::new(&mut task, &going)).unwrap();
+            assert_eq!(std::fs::metadata(&to).unwrap().len(), long as u64);
+            assert_eq!(ask("xattr", &["-p", "com.apple.metadata:_kMDItemUserTags"], &to).trim(), "red", "{long}");
+            assert!(ask("ls", &["-le"], &to).contains("everyone allow read"), "{long}");
+            assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), at, "{long}");
+        }
     }
 
     /// A copy that is stopped takes back what it made and nothing else: what

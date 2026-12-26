@@ -138,15 +138,43 @@ pub fn executable_in(dir: &Path, program: &str, endings: &[&str]) -> Option<Path
             true => dir.join(program),
             false => dir.join(format!("{program}{ending}")),
         })
-        .find(|path| path.is_file() && !only_opens_the_store(path))
+        .find(|path| path.is_file() && !is_a_stand_in(path))
 }
 
 #[cfg(windows)]
-use windows::only_opens_the_store;
+use windows::only_opens_the_store as is_a_stand_in;
 
-#[cfg(not(windows))]
-fn only_opens_the_store(_: &Path) -> bool {
+/// Without Apple's tools, what a Mac has under their names, `git` and `python3`
+/// among them, only asks in a window whether to install them.
+#[cfg(target_os = "macos")]
+fn is_a_stand_in(path: &Path) -> bool {
+    path.starts_with("/usr/bin") && !has_developer_tools() && asks_for_developer_tools(path)
+}
+
+/// Whether there are any, where the stand-ins themselves look.
+#[cfg(target_os = "macos")]
+fn has_developer_tools() -> bool {
+    std::env::var_os("DEVELOPER_DIR").is_some()
+        || ["/var/db/xcode_select_link", "/Applications/Xcode.app", "/Library/Developer/CommandLineTools/usr/bin"].iter().any(|at| Path::new(at).exists())
+}
+
+/// Each is the same small program, told from others by the library it uses.
+#[cfg(target_os = "macos")]
+fn asks_for_developer_tools(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|program| memchr::memmem::find(&program, b"libxcselect").is_some())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn is_a_stand_in(_: &Path) -> bool {
     false
+}
+
+/// Git, or that there is none.
+pub fn git() -> std::io::Result<Command> {
+    match cfg!(target_os = "macos") {
+        true => on_path("git").map(quiet).ok_or_else(|| std::io::ErrorKind::NotFound.into()),
+        false => Ok(quiet("git")),
+    }
 }
 
 /// Where `PATH` has a program of this name. Windows itself looks for `.exe`
@@ -545,6 +573,17 @@ mod tests {
             }
         }
         assert!(strays.is_empty(), "start these with `program::quiet`:\n{}", strays.join("\n"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_only_offers_apples_tools_is_told_from_a_program() {
+        let of = |name: &str| asks_for_developer_tools(&Path::new("/usr/bin").join(name));
+        assert!(of("git") && of("python3") && of("clang"));
+        assert!(!of("ssh") && !of("osascript") && !of("no-such-program"));
+        let has = std::process::Command::new("xcode-select").arg("-p").output().unwrap().status.success();
+        assert_eq!(has_developer_tools(), has);
+        assert_eq!(executable_in(Path::new("/usr/bin"), "git", ENDINGS).is_some(), has);
     }
 
     #[cfg(windows)]

@@ -397,8 +397,9 @@ the platform config dir only if the install folder is read-only), laid out as
   `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders
   on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
-- `log.txt`: on Windows, where a program with windows has no stderr, what the
-  editor printed there (`app::on_windows::print_to`).
+- `log.txt`: what the editor printed, on Windows, where a program with windows
+  has no stderr, and on a Mac when Finder or the Dock started it
+  (`app::native::print_to`).
 
 All files are JSON with comments, read by `user::jsonc`. Every file of answers
 is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted

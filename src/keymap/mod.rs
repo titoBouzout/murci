@@ -104,7 +104,7 @@ pub enum Trigger {
 }
 
 /// The built-in text of a platform overlay the editor has nothing to put in.
-const NO_OVERLAY: &str = "[]";
+pub(crate) const NO_OVERLAY: &str = "[]";
 
 const MAC: bool = cfg!(target_os = "macos");
 /// The Control key, in the shape the backend reports it: off a Mac it is also
@@ -371,7 +371,7 @@ impl Layer {
             Layer::Tree => &[
                 (user::KEYMAP_TREE, user::DEFAULT_KEYMAP_TREE),
                 (user::MOUSEMAP_TREE, user::DEFAULT_MOUSEMAP_TREE),
-                (user::KEYMAP_TREE_OS, NO_OVERLAY),
+                (user::KEYMAP_TREE_OS, user::DEFAULT_KEYMAP_TREE_OS),
                 (user::MOUSEMAP_TREE_OS, NO_OVERLAY),
             ],
             Layer::Palette => &[
@@ -1261,6 +1261,38 @@ mod tests {
         assert!(keymap.has_wheel);
     }
 
+    /// What a Mac keeps for itself never reaches a program, or hides it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_command_is_on_a_chord_the_system_takes() {
+        let taken = [
+            "cmd+space", "cmd+alt+space", "ctrl+cmd+space", "cmd+tab", "cmd+shift+tab", "cmd+`", "cmd+h", "cmd+alt+h", "cmd+alt+d", "cmd+alt+escape",
+            "ctrl+cmd+q", "cmd+shift+q", "cmd+shift+3", "cmd+shift+4", "cmd+shift+5", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "f11",
+        ];
+        for layer in Layer::ALL {
+            let keymap = Keymap::built_in(layer);
+            for chord in taken {
+                let (modifiers, Trigger::Key(on)) = parse_chord(chord).unwrap() else { panic!("{chord}") };
+                let runs = keymap.bindings().iter().rev().find(|bound| bound.struck() == Some(vec![(modifiers, on).into()])).map(|bound| &bound.command);
+                assert!(matches!(runs, None | Some(Command::None)), "{chord} is {runs:?}");
+            }
+        }
+    }
+
+    /// The keys a Mac's own programs have for these.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_own_chords_do_what_they_do_elsewhere() {
+        let runs = |layer: Layer, chord: &str| {
+            let (modifiers, Trigger::Key(on)) = parse_chord(chord).unwrap() else { panic!("{chord}") };
+            fire(&Keymap::built_in(layer), &editing(), vec![key(on, on, modifiers)], &command::Target::None, false).0
+        };
+        assert!(matches!(runs(Layer::Main, "cmd+m").as_slice(), [Action::MinimizeWindow(_)]));
+        assert!(matches!(runs(Layer::Main, "cmd+q").as_slice(), [Action::Quit]));
+        let tree = Keymap::built_in(Layer::Tree);
+        assert_eq!(shown(&tree, &Command::Delete), Some(Shortcut::of([(CMD, Key::Backspace)])));
+    }
+
     /// The sidebar's pair the same way, and with the clicks it needs actually
     /// bound: the tree resolves a click by asking this map what it is, so a
     /// map with no `click` in it is a tree that cannot be selected in.
@@ -1920,6 +1952,7 @@ mod tests {
     fn every_platforms_keymap_parses() {
         for (os, text) in [
             ("macos", include_str!("../../assets/shortcuts/keymap-macos.json")),
+            ("macos tree", include_str!("../../assets/shortcuts/keymap-tree-macos.json")),
             ("linux", include_str!("../../assets/shortcuts/keymap-linux.json")),
             ("windows", include_str!("../../assets/shortcuts/keymap-windows.json")),
         ] {

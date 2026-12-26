@@ -11,8 +11,25 @@
 pub mod on_macos;
 #[cfg(windows)]
 pub mod on_windows;
+#[cfg(target_os = "macos")]
+pub use on_macos as native;
+#[cfg(windows)]
+pub use on_windows as native;
 
 use crossbeam_channel::Receiver;
+
+/// What is printed there goes after what was, until that is long: then it
+/// starts over.
+#[cfg(any(windows, target_os = "macos"))]
+fn open_log(log: &std::path::Path) -> std::io::Result<std::fs::File> {
+    const ENOUGH: u64 = 1024 * 1024;
+    let is_long = std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH);
+    // The first run of all has no user folder yet.
+    if let Some(folder) = log.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::OpenOptions::new().create(true).append(!is_long).write(true).truncate(is_long).open(log)
+}
 
 use crate::state::action::{Action, ClipOp};
 use crate::state::{AppState, ClipboardJob};
@@ -84,7 +101,7 @@ pub struct App {
     /// nothing is in the air.
     #[cfg(target_os = "linux")]
     compositor_drag: Option<CompositorDrag>,
-    /// The windows there were when `on_windows::look_after` last looked.
+    /// The windows there were when new ones were last looked for.
     #[cfg(any(windows, target_os = "macos"))]
     looked_after: Vec<WindowId>,
 }
@@ -211,7 +228,10 @@ impl App {
                 .apply(Action::WindowGeometry(first, geometry), &app.workers);
         }
         #[cfg(target_os = "macos")]
-        on_macos::take_files(app.workers.actions.clone());
+        {
+            on_macos::take_files(app.workers.actions.clone());
+            on_macos::take_quit(app.workers.actions.clone());
+        }
         let wanted = launch.is_bare();
         if !wanted && let Some(session) = session.take() {
             app.state.restore_unsaved(session, &app.workers);

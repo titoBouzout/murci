@@ -31,9 +31,9 @@ fn main() -> eframe::Result<()> {
     {
         std::process::exit(workers::os::administrator::write_for(text.as_ref(), path.as_ref()));
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(folder) = user::dir() {
-        app::on_windows::print_to(&folder.join("log.txt"));
+        app::native::print_to(&folder.join("log.txt"));
     }
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
@@ -57,7 +57,10 @@ fn main() -> eframe::Result<()> {
     }
     launch::leave_folder();
     #[cfg(target_os = "macos")]
-    app::on_macos::refuse_the_unwanted();
+    {
+        app::on_macos::refuse_the_unwanted();
+        app::on_macos::open_many_files();
+    }
 
     // Handed on whole, complaints included: the running editor has a status
     // line to say them on, and does not read the files again.
@@ -130,9 +133,9 @@ fn main() -> eframe::Result<()> {
     );
 
     // Drivers with no OpenGL, nearly always: a remote desktop, a bare machine.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Err(why) = &result {
-        app::on_windows::say(state::window::NAME, &format!("No window could be opened: {why}\n\nMurci draws with OpenGL, which this computer's graphics driver has to offer."));
+        app::native::say(state::window::NAME, &format!("No window could be opened: {why}\n\nMurci draws with OpenGL, which this computer's graphics driver has to offer."));
     }
     // A preference changed that is answered when a window is *made* — the
     // decorations, the display server — so the editor is starting again to
