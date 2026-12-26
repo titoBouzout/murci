@@ -905,9 +905,9 @@ impl Panel for FileTreePanel {
                     egui::pos2(x, at.y - held.grab.y),
                     Vec2::new(width, row_h * carried_lines(&held) as f32),
                 );
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 let what = crate::ui::Carrying::Paths(held.paths.clone());
-                crate::ui::carried(ui.ctx(), state.win().id, block, at, #[cfg(target_os = "linux")] what, |painter, block| {
+                crate::ui::carried(ui.ctx(), state.win().id, block, at, #[cfg(any(target_os = "linux", windows))] what, |painter, block| {
                     paint_carried(painter, block, row_h, &held, metrics, theme);
                 });
             }
@@ -1736,7 +1736,7 @@ mod tests {
                 frame(&mut state, vec![Event::PointerMoved(end + vec2(30.0, 0.0)), Event::ModifiersChanged(ctrl)]);
                 end = pos2(-50.0, end.y);
                 frame(&mut state, vec![Event::PointerMoved(end)]);
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 assert!(ctx.data(|d| d.get_temp::<crate::ui::Ghost>(crate::ui::ghost_id())).is_some_and(|ghost| ghost.hand_over));
             }
             frame(&mut state, vec![button(end, false, ctrl)]);

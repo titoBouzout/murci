@@ -482,7 +482,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state.win().id,
             rect,
             pointer,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             super::Carrying::Tab(index),
             |painter, rect| {
                 paint_tab(
@@ -918,4 +918,66 @@ fn paint_tab(
     }
 
     actions
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    /// The desktop carries it from here on: nothing was let go of in the
+    /// window it left, so no window opens and the tab or row stays.
+    #[test]
+    fn a_drag_handed_to_the_desktop_ends_here_and_does_nothing() {
+        use crate::state::action::Action;
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+        let (w, _rx) = crate::workers::Workers::new();
+        for held in ["a.rs", "dragged.rs"] {
+            let mut state = crate::state::AppState::default();
+            let root = std::path::PathBuf::from("/dragged");
+            state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+            let entry = crate::state::filetree::FsEntry { path: root.join("a.rs"), name: "a.rs".into(), is_dir: false, is_link: false };
+            let listing = crate::state::filetree::DirListing { entries: vec![std::sync::Arc::new(entry)], ..Default::default() };
+            state.apply(Action::DirListed { path: root.clone(), listing }, &w);
+            for name in ["other.rs", "dragged.rs"] {
+                state.apply(Action::FileLoaded { path: root.join(name), text: "text".into(), disk: None }, &w);
+            }
+            let ctx = egui::Context::default();
+            crate::ui::icon::install(&ctx, None, &[]);
+            let clock = std::cell::Cell::new(0.0);
+            let frame = |state: &mut crate::state::AppState, events: Vec<Event>| {
+                clock.set(clock.get() + 0.1);
+                state.sync_tree_rows();
+                state.sync_tab_labels();
+                let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+                out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                    _ => None,
+                }).collect::<Vec<_>>()
+            };
+            frame(&mut state, vec![]);
+            let shown = frame(&mut state, vec![]);
+            let at = shown.iter().find(|(text, _)| text == held).unwrap_or_else(|| panic!("no {held}: {shown:?}")).1;
+            let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+            let ghost = || ctx.data(|d| d.get_temp::<crate::ui::Ghost>(crate::ui::ghost_id()));
+
+            frame(&mut state, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+            frame(&mut state, vec![Event::PointerMoved(at + vec2(30.0, 0.0)), Event::ModifiersChanged(ctrl)]);
+            frame(&mut state, vec![Event::PointerMoved(pos2(-50.0, 300.0))]);
+            assert!(ghost().is_some_and(|ghost| ghost.hand_over), "{held}");
+
+            ctx.data_mut(|d| d.remove::<crate::ui::Ghost>(crate::ui::ghost_id()));
+            state.apply(Action::Carrying(None), &w);
+            crate::ui::handed_over_drag_of(&ctx, egui::ViewportId::ROOT);
+            for _ in 0..3 {
+                frame(&mut state, vec![]);
+                assert!(ghost().is_none() && state.carrying().is_none() && !state.dropped_waiting(), "{held}");
+            }
+            // The pointer back over the window, and the next press is a new one.
+            frame(&mut state, vec![Event::PointerMoved(at)]);
+            assert_eq!((state.windows().len(), state.win().tabs.len()), (1, 2), "{held}");
+        }
+    }
 }

@@ -876,10 +876,17 @@ impl eframe::App for App {
         // immediate one would be a child of it, closing when it does.
         // On Wayland it cannot be shown that way, and `ghost` hands it back
         // rather than dropping it: there the compositor carries the picture.
-        if let Some(ghost) = ui::ghost(&ctx) {
+        // On Windows only a drag for another program is the desktop's.
+        #[cfg(windows)]
+        let is_for_another = |ghost: &ui::Ghost| !handed_files(state, ghost).is_empty();
+        #[cfg(not(windows))]
+        let is_for_another = |_: &ui::Ghost| false;
+        if let Some(ghost) = ui::ghost(&ctx, is_for_another) {
             #[cfg(target_os = "linux")]
             hand_to_compositor(&ctx, state, workers, compositor_drag, ghost);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            hand_to_windows(&ctx, state, workers, ghost);
+            #[cfg(not(any(target_os = "linux", windows)))]
             let _ = ghost;
         }
         #[cfg(target_os = "linux")]
@@ -1359,6 +1366,15 @@ fn hand_to_compositor(
     ui::handed_over_drag_of(ctx, from);
 }
 
+/// Let Windows carry files to another program. The drag here is over at once:
+/// let go of over a window of ours, they arrive as files dropped by anybody.
+#[cfg(windows)]
+fn hand_to_windows(ctx: &egui::Context, state: &mut AppState, workers: &Workers, ghost: ui::Ghost) {
+    on_windows::drag_out(handed_files(state, &ghost));
+    state.apply(Action::Carrying(None), workers);
+    ui::handed_over_drag_of(ctx, viewport_of(state, ghost.window));
+}
+
 /// Notice that a drag the compositor was carrying is over.
 ///
 /// Polled rather than delivered: a drag *source* has no place in winit's event
@@ -1411,7 +1427,7 @@ struct CompositorDrag {
 
 /// The files another program is offered: none unless the drag is for one, or it
 /// would open what becomes a window here. A tab never saved is no file.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn handed_files(state: &AppState, ghost: &ui::Ghost) -> Vec<std::path::PathBuf> {
     if !ghost.hand_over {
         return Vec::new();
@@ -1506,7 +1522,7 @@ mod tests {
 
     /// Let go of over a browser, a tab or a row of the tree becomes a window and
     /// the browser is offered no file. With Ctrl it is the other way round.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn only_ctrl_hands_a_drag_to_another_program() {
         use crate::state::action::Action;
@@ -1542,9 +1558,12 @@ mod tests {
             assert!(super::handed_files(&state, &ghost(what.clone(), false)).is_empty());
             assert_eq!(super::handed_files(&state, &ghost(what, true)), files);
         }
-        let types = |files: &[PathBuf]| super::offered(files).into_iter().map(|data| data.mime_type).collect::<Vec<_>>();
-        assert_eq!(types(&[]), [super::OURS]);
-        assert_eq!(types(&[file]), [super::OURS, "text/uri-list"]);
+        #[cfg(target_os = "linux")]
+        {
+            let types = |files: &[PathBuf]| super::offered(files).into_iter().map(|data| data.mime_type).collect::<Vec<_>>();
+            assert_eq!(types(&[]), [super::OURS]);
+            assert_eq!(types(&[file]), [super::OURS, "text/uri-list"]);
+        }
 
         // Handed over, it opens nothing here and the tab stays.
         state.apply(Action::DropTab(0), &workers);

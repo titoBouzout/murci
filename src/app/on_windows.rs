@@ -2,8 +2,9 @@
 //! there is, that it hears of the session ending, and that what went wrong
 //! before there was a window is said somewhere.
 
+use std::cell::RefCell;
 use std::os::windows::io::{IntoRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,7 +14,7 @@ use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetWindowLongPtrW, GetWindowRect, IsIconic, MessageBoxW, SendMessageW, SetWindowPos, GWL_STYLE, MB_ICONERROR, SWP_NOACTIVATE, SWP_NOZORDER,
+    EnumThreadWindows, GetWindowLongPtrW, GetWindowRect, IsIconic, MessageBoxW, PostMessageW, SendMessageW, SetWindowPos, GWL_STYLE, MB_ICONERROR, SWP_NOACTIVATE, SWP_NOZORDER, WM_APP,
     WM_ENDSESSION, WM_PAINT, WS_CAPTION,
 };
 
@@ -90,7 +91,34 @@ pub fn is_ending() -> bool {
     IS_ENDING.swap(false, Ordering::Relaxed)
 }
 
+/// Asks for the drag in `DRAGGED`. Above what `winit` uses, which are names.
+const DRAG_OUT: u32 = WM_APP + 1;
+
+thread_local! {
+    static DRAGGED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Have the files carried to another program, once this frame is over: a drag
+/// lasts until the button is let go of, and frames are drawn meanwhile.
+pub fn drag_out(files: Vec<PathBuf>) {
+    let Some(window) = windows().first().copied() else { return };
+    DRAGGED.set(files);
+    // SAFETY: a window of this thread, and nothing goes with the message.
+    if unsafe { PostMessageW(window, DRAG_OUT, 0, 0) } == 0 {
+        eprintln!("drag: {}", std::io::Error::last_os_error());
+    }
+}
+
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    if message == DRAG_OUT {
+        let files = DRAGGED.take();
+        if !files.is_empty()
+            && let Err(why) = crate::workers::os::windows::drag(window, &files)
+        {
+            eprintln!("drag: {why}");
+        }
+        return 0;
+    }
     // The session ends as soon as this is answered, so the frame that writes
     // everything is drawn before it is, and asked for in case one is going on.
     if message == WM_ENDSESSION && w != 0 {

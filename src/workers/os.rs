@@ -19,7 +19,7 @@ use crate::state::progress::{Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
 
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 
 /// What a file cut/copy put on the clipboard, remembered in case the desktop
 /// has no clipboard tool we can drive (or we cannot read back what we wrote).

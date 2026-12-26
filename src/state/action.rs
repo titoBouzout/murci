@@ -383,7 +383,7 @@ pub enum Action {
     /// where it says where the pointer is instead, the drop already knows.
     DropGaveUp { at_top: bool },
     /// It was for the program it was let go of over: nothing opens here.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only a compositor carries a drag"))]
+    #[cfg_attr(not(any(target_os = "linux", all(windows, test))), expect(dead_code, reason = "only a compositor carries a drag"))]
     DropHandedOver,
     /// Reopen the most recently closed file.
     ReopenClosedTab,
