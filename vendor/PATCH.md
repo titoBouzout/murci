@@ -36,7 +36,7 @@ copy beside ours.
 # vendor/winit
 
 A copy of the `winit` crate with **three modules added and a handful of edits
-around them**, all in the Wayland backend. Every change site is marked `MURCI PATCH`, so
+around them**, nearly all in the Wayland backend. Every change site is marked `MURCI PATCH`, so
 `grep -rn "MURCI PATCH" vendor/winit` is the diff. Everything else is
 upstream 0.30.13 byte for byte.
 
@@ -173,6 +173,11 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    takes a token only for a window being made, by the attributes `eframe`
    builds. A launch handed to a running editor brings the desktop's token, and
    without it the window can only ask for attention.
+
+10. **`src/platform_impl/windows/event_loop.rs`** — `short_of_hidden_bars`, used
+   by `WM_NCCALCSIZE`: a window without decorations that is maximized leaves a
+   sliver at an edge where a taskbar hides. The work area is the whole screen
+   there, and a window over all of it keeps the taskbar from coming back.
 
 Reading the list, and writing the answer to a target that asks for one, both
 happen on the event loop's own thread, so both are bounded: `poll` with a

@@ -94,6 +94,35 @@ use runner::{EventLoopRunner, EventLoopRunnerShared};
 use super::window::set_skip_taskbar;
 use super::SelectedCursor;
 
+/// MURCI PATCH: a window over the whole screen keeps a taskbar that hides from
+/// coming back, so what is maximized leaves it a sliver of its edge.
+fn short_of_hidden_bars(mut area: RECT, screen: RECT) -> RECT {
+    use windows_sys::Win32::UI::Shell::{
+        SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA,
+    };
+    const SLIVER: i32 = 2;
+    let hides_at = |edge: u32| {
+        let mut asked: APPBARDATA = unsafe { mem::zeroed() };
+        asked.cbSize = mem::size_of::<APPBARDATA>() as u32;
+        asked.uEdge = edge;
+        asked.rc = screen;
+        unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut asked) != 0 }
+    };
+    if hides_at(ABE_LEFT) {
+        area.left += SLIVER;
+    }
+    if hides_at(ABE_TOP) {
+        area.top += SLIVER;
+    }
+    if hides_at(ABE_RIGHT) {
+        area.right -= SLIVER;
+    }
+    if hides_at(ABE_BOTTOM) {
+        area.bottom -= SLIVER;
+    }
+    area
+}
+
 /// some backends like macos uses an uninhabited `Never` type,
 /// on windows, `UserEvent`s are also dispatched through the
 /// WNDPROC callback, and due to the re-entrant nature of the
@@ -1177,7 +1206,9 @@ unsafe fn public_window_callback_inner(
                 // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/2549
                 let monitor = unsafe { MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL) };
                 if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
-                    params.rgrc[0] = monitor_info.monitorInfo.rcWork;
+                    // MURCI PATCH: and short of the edges with a taskbar that hides.
+                    let info = monitor_info.monitorInfo;
+                    params.rgrc[0] = short_of_hidden_bars(info.rcWork, info.rcMonitor);
                 }
             } else if window_flags.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) {
                 // Extend the client area to cover the whole non-client area.

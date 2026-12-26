@@ -839,6 +839,11 @@ mod tests {
                 "the Wayland drop no longer produces {event}"
             );
         }
+        let windows = include_str!("../../vendor/winit/src/platform_impl/windows/event_loop.rs");
+        assert!(
+            windows.contains("= short_of_hidden_bars("),
+            "vendor/winit maximizes over a taskbar that hides, which then never comes back"
+        );
         // The device has to be taken for each seat, and the delegate wired up,
         // or the handlers above are code the compositor never calls.
         let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");
