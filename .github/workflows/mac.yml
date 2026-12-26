@@ -1,0 +1,51 @@
+# On its own, so that nothing waits for it: a Mac may be long in coming.
+name: mac
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Also say what this Mac's desktop allows
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Each step runs whatever the ones before it said: a run is waited for.
+  tests:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets
+      - if: '!cancelled()'
+        run: make test
+      - if: '!cancelled()'
+        run: make syntax-tests SYNTAX_ALSO_SKIP="--skip a_live_server_finds"
+      - if: '!cancelled()'
+        run: make clipboard
+
+  probe:
+    if: inputs.probe || github.ref == 'refs/heads/macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build
+      - run: tools/mac-probe/probe.sh target/debug/murci
+      - if: '!cancelled()'
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe
+          path: target/probe
