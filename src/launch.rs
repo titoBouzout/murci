@@ -65,8 +65,9 @@ impl Named {
     }
 
     /// `main.rs:12:3`, unless that is what a file is called. `None` for what
-    /// is no file and could not be one.
-    fn typed(arg: OsString) -> Option<Named> {
+    /// is no file and could not be one, or an option there is not, unless it
+    /// `is_name` for sure.
+    fn typed(arg: OsString, is_name: bool) -> Option<Named> {
         let path = match arg.into_string() {
             Ok(text) => crate::app::path_arg(&text),
             Err(arg) => arg.into(),
@@ -80,7 +81,7 @@ impl Named {
             return Some(Named { place: Some((line, col.unwrap_or(1))), ..Named::of(name.into()) });
         }
         // Anything else that is not a path is not for us.
-        let is_option = path.as_os_str().as_encoded_bytes().starts_with(b"-");
+        let is_option = !is_name && path.as_os_str().as_encoded_bytes().starts_with(b"-");
         (!is_option && makeable(&path)).then(|| Named::of(path))
     }
 }
@@ -107,7 +108,7 @@ impl Launch {
                 _ => {
                     let several = if patterns { matching(Path::new(&arg)) } else { Vec::new() };
                     match several.is_empty() {
-                        true => launch.named.extend(Named::typed(arg)),
+                        true => launch.named.extend(Named::typed(arg, only_names)),
                         false => launch.named.extend(several.into_iter().map(Named::of)),
                     }
                 }
@@ -232,7 +233,8 @@ mod tests {
         assert!(launch.new_window && launch.wait && launch.named.len() == 1);
         assert_eq!(parsed(&["-".as_ref()]).text.as_deref(), Some("from a pipe"));
         assert!(parsed(&[]).is_bare() && !parsed(&["-".as_ref()]).is_bare());
-        assert_eq!(parsed(&["--".as_ref(), "-n".as_ref()]), Launch::default());
+        let dashed = parsed(&["--".as_ref(), "-n".as_ref()]);
+        assert!(!dashed.new_window && dashed.named[0].path.ends_with("-n") && dashed.named[0].what == What::Missing);
     }
 
     #[test]

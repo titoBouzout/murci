@@ -240,7 +240,8 @@ impl AppState {
             self.window = self.open_window();
         }
         let is_placed = has_folder || launch.new_window;
-        self.pending_goto.clear();
+        // Another launch's places still hold: its files may be on their way.
+        self.pending_goto.retain(|goto| !files.contains(&goto.0));
         for named in launch.files() {
             if !is_placed {
                 self.window = self.window_for(&named.path);
