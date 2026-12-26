@@ -665,23 +665,76 @@ fn a_git_run_finds_its_repository_off_this_thread() {
 }
 
 #[test]
-fn a_session_comes_back_without_the_folders_that_are_gone() {
+fn a_session_keeps_a_folder_that_is_not_there_and_forgets_one_deleted_in_another() {
     let there = temp_path("there");
     std::fs::create_dir_all(there.join("in")).unwrap();
     let gone = there.join("gone");
     let session = Session {
         tree_roots: vec![there.clone(), gone.clone()],
-        open: vec![(there.clone(), there.clone()), (there.clone(), gone.clone()), (there.clone(), there.join("in"))],
+        open: vec![
+            (there.clone(), there.clone()),
+            (there.clone(), gone.clone()),
+            (there.clone(), there.join("in")),
+            (gone.clone(), gone.clone()),
+            (gone.clone(), gone.join("in")),
+        ],
         last_dir: Some(gone.clone()),
-        windows: vec![session::WindowSession { tree_roots: vec![gone], last_dir: Some(there.clone()), ..Default::default() }],
+        windows: vec![session::WindowSession { tree_roots: vec![gone.clone()], last_dir: Some(there.clone()), ..Default::default() }],
         ..Default::default()
     };
     let kept = session.without_missing();
-    assert_eq!(kept.tree_roots, std::slice::from_ref(&there));
-    assert_eq!(kept.open, [(there.clone(), there.clone()), (there.clone(), there.join("in"))]);
+    // Its disk may only be unplugged, and what was open in it comes back with it.
+    assert_eq!(kept.tree_roots, [there.clone(), gone.clone()]);
+    assert_eq!(
+        kept.open,
+        [(there.clone(), there.clone()), (there.clone(), there.join("in")), (gone.clone(), gone.clone()), (gone.clone(), gone.join("in"))]
+    );
     assert_eq!(kept.last_dir, None);
-    assert!(kept.windows[0].tree_roots.is_empty());
+    assert_eq!(kept.windows[0].tree_roots, [gone]);
     assert_eq!(kept.windows[0].last_dir, Some(there));
+}
+
+/// A tab whose disk is not there when the editor starts can be reopened when
+/// it is, in this session or the next, and is not in the way of the others.
+#[test]
+fn a_tab_whose_file_cannot_be_read_can_be_reopened() {
+    let (mut state, w, rx, paths) = opened(&[("here.txt", b"plum\n"), ("stays.txt", b"fig\n")]);
+    let disk = temp_path("unplugged");
+    let far = disk.join("pear.txt");
+    let tab = |path: &Path| session::TabSession { path: Some(path.to_path_buf()), ..Default::default() };
+    let session = Session { tabs: vec![tab(&far)], ..Default::default() };
+    state.restore_session(session, &w);
+    until(&mut state, &w, &rx, "the refusal", |state| !state.win().closed.is_empty());
+    assert_eq!(state.session().closed[0].path.as_ref(), Some(&far));
+
+    // Asked for too early, behind one closed since: both can still be had.
+    let index = state.win().tabs.iter().position(|tab| state.doc_of(tab.id).unwrap().path.as_ref() == Some(&paths[0])).unwrap();
+    state.apply(Action::CloseTab(index), &w);
+    assert_eq!(state.win().closed.len(), 2);
+    let closed = |state: &AppState| state.win().closed.iter().map(|closed| closed.path.clone().unwrap()).collect::<Vec<_>>();
+    assert_eq!(closed(&state), [far.clone(), paths[0].clone()]);
+    state.win_mut().closed.rotate_left(1);
+    state.apply(Action::ReopenClosedTab, &w);
+    until(&mut state, &w, &rx, "the second refusal", |state| state.win().closed.len() == 2);
+    assert_eq!(closed(&state), [far.clone(), paths[0].clone()]);
+
+    std::fs::create_dir_all(&disk).unwrap();
+    std::fs::write(&far, "pear\n").unwrap();
+    state.win_mut().closed.rotate_left(1);
+    state.apply(Action::ReopenClosedTab, &w);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&far).is_some());
+}
+
+/// What was typed for a file is kept when its name is a folder's by now.
+#[test]
+fn text_kept_for_a_file_outlives_a_folder_taking_its_name() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let path = temp_path("now-a-folder");
+    std::fs::create_dir_all(&path).unwrap();
+    let tab = session::TabSession { path: Some(path), text: Some(Rope::from_str("pear")), ..Default::default() };
+    state.restore_session(Session { tabs: vec![tab], ..Default::default() }, &w);
+    until(&mut state, &w, &rx, "the text", |state| state.docs.values().any(|doc| doc.path.is_none() && doc.text == "pear" && doc.is_dirty()));
 }
 
 /// Whatever is done to a text, with however many carets, undoing all of it is

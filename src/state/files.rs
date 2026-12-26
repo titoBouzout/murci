@@ -56,7 +56,13 @@ impl AppState {
             // manager, or handed over by another process, and every one of
             // those is "and this one too".
             let waiting = self.opening.get(&asked).cloned().unwrap_or_default();
+            // Text the session held for a file whose name a folder has now.
+            let text = self.restoring.remove(&asked);
             self.abandon_open(&asked);
+            if let Some(text) = text {
+                self.window = waiting.first().copied().filter(|id| self.win_by(*id).is_some()).unwrap_or(here);
+                self.apply(Action::RestoreBuffer { path: None, text }, w);
+            }
             for window in waiting {
                 self.show_tree_root_in(window, path.clone(), w);
             }
@@ -521,32 +527,14 @@ impl AppState {
                 rel: run.rel.clone(),
             });
         if let Some(git) = git {
-            let closed = &mut self.win_mut().closed;
-            closed.retain(|c| c.git.as_ref() != Some(&git));
-            closed.push(session::ClosedSession {
-                path: None,
-                git: Some(git),
-                view,
-            });
-            if closed.len() > session::MAX_CLOSED {
-                closed.remove(0);
-            }
+            self.win_mut().remember_closed(session::ClosedSession { path: None, git: Some(git), view });
         } else if let Some(path) = doc
             .and_then(|d| self.docs.get(d))
             .and_then(|d| d.path.clone())
             .filter(|_| !composed)
         {
             self.places.record(path.clone(), view.clone());
-            let closed = &mut self.win_mut().closed;
-            closed.retain(|c| c.path.as_deref() != Some(path.as_path()));
-            closed.push(session::ClosedSession {
-                path: Some(path),
-                git: None,
-                view,
-            });
-            if closed.len() > session::MAX_CLOSED {
-                closed.remove(0);
-            }
+            self.win_mut().remember_closed(session::ClosedSession { path: Some(path), git: None, view });
         }
 
         if let Some(doc) = doc {
@@ -1157,6 +1145,21 @@ impl AppState {
                 }
                 self.set_status(said);
                 self.replace_when_ready(w);
+    }
+
+    /// A tab wanted back whose file cannot be read, its disk unplugged as like
+    /// as not, is a closed one. One of the session's is the next to reopen;
+    /// one that was just reopened goes behind the others, not in their way.
+    pub(super) fn keep_unread(&mut self, path: &Path) {
+        for win in &mut self.windows {
+            let Some(view) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
+            let closed = session::ClosedSession { path: Some(path.to_path_buf()), git: None, view };
+            match win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if at == path)) {
+                true => win.remember_closed(closed),
+                false if win.closed.len() < session::MAX_CLOSED => win.closed.insert(0, closed),
+                false => {}
+            }
+        }
     }
 
     pub(super) fn file_is_binary(&mut self, path: PathBuf, w: &Workers) {

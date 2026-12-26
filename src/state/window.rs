@@ -277,6 +277,17 @@ impl Window {
         tab
     }
 
+    /// The newest of what this window can reopen, once in the list however
+    /// often it is closed.
+    pub fn remember_closed(&mut self, closed: crate::user::session::ClosedSession) {
+        use crate::user::session::MAX_CLOSED;
+        self.closed.retain(|other| (&other.path, &other.git) != (&closed.path, &closed.git));
+        self.closed.push(closed);
+        if self.closed.len() > MAX_CLOSED {
+            self.closed.remove(0);
+        }
+    }
+
     /// A window is a shell and nothing more: how it is drawn and how it
     /// behaves are the program's, not its own — one answer for the editor,
     /// read through `AppState::settings`. What is *in* it starts empty.

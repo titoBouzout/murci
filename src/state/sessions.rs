@@ -385,8 +385,8 @@ impl AppState {
     /// two windows both showing the first one's folders is one of them lost.
     ///
     /// Costs one listing per remembered directory, which is what the user
-    /// clicking them open would have cost, and is capped the same way. The
-    /// folders that are gone were left out by `Session::without_missing`.
+    /// clicking them open would have cost, and is capped the same way. One
+    /// that is not there has its row, as it does when it goes while on show.
     pub(super) fn restore_tree(&mut self, window: &session::WindowSession, w: &Workers) {
         let roots: Vec<PathBuf> = window
             .tree_roots
@@ -782,7 +782,7 @@ impl AppState {
         let ids: Vec<WindowId> = self
             .windows
             .iter()
-            .filter(|win| win.pending_active.is_some() || win.pending_tab_scroll.is_some())
+            .filter(|win| win.pending_active.is_some() || win.pending_tab_scroll.is_some() || !win.pending_order.is_empty())
             .map(|win| win.id)
             .collect();
         for id in ids {

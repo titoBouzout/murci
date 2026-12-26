@@ -3916,6 +3916,29 @@ delete::file(&a.join("one")).unwrap();
         }
     }
 
+    /// A folder on a disk that was not there when the editor started: its row
+    /// is there, the next session has it, and plugging it in fills it.
+    #[test]
+    fn a_session_opened_without_its_disk_has_it_when_it_is_back() {
+        let mut shown = ShownFolder::followed(EITHER[0], "session-unplugged", &[]);
+        let outer = shown.root.clone();
+        shown.state.apply(Action::RemoveTreeRoot(outer.clone()), &shown.w);
+        shown.root = outer.join("disk/orchard");
+        let session = Session {
+            tree_roots: vec![shown.root.clone()],
+            open: vec![(shown.root.clone(), shown.root.clone()), (shown.root.clone(), shown.root.join("a"))],
+            ..Default::default()
+        };
+        shown.state.restore_session(session.without_missing(), &shown.w);
+        shown.until("missing", |shown| shown.state.tree_cache.listing(&shown.root).is_some_and(|listing| listing.is_missing()));
+        let next = shown.state.session();
+        assert_eq!(next.tree_roots, [shown.root.clone()]);
+        assert_eq!(next.open, [(shown.root.clone(), shown.root.clone()), (shown.root.clone(), shown.root.join("a"))]);
+
+        std::fs::create_dir_all(shown.root.join("a/b")).unwrap();
+        shown.until_rows(&["a", "a/b"]);
+    }
+
     /// A folder taken off the list leaves the sidebar of every window, and the
     /// ones still on it, or not on it yet, stay.
     #[test]

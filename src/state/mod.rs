@@ -3580,6 +3580,7 @@ impl AppState {
                 self.path_found(asked, path, folder, elsewhere, w)
             }
             Action::FileFailed { path, error } => {
+                self.keep_unread(&path);
                 self.abandon_open(&path);
                 // The claim was taken on the way in and bought nothing, so it
                 // goes back: a file this window never opened must not be a file
