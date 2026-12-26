@@ -1147,9 +1147,11 @@ pub enum Action {
     /// its terminators — not a preference, which is what a *new* file starts
     /// as.
     SetIndentTabs { view: TabId, tabs: bool },
-    /// How wide a tab stop is, everywhere. A preference, so it is written back
-    /// to `settings.json` like the rest.
-    SetTabWidth(usize),
+    /// How wide a tab stop is: in the file of this view when that says so
+    /// itself, and else everywhere, as a preference written to its file.
+    SetTabWidth { view: Option<TabId>, width: usize },
+    /// Text went from a view to the clipboard, in these parts.
+    Copied(crate::state::tab::Copied),
     /// Stop checking the prose in this view's file — or start again. Written
     /// to `language-tool.json`, so it outlives the tab.
     ToggleFileChecked { view: TabId },

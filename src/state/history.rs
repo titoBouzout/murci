@@ -77,6 +77,9 @@ pub enum Grouping {
     /// the user never saw, so they are one step back to the text they last
     /// touched, whether the writes were a second or an hour apart.
     Reloading,
+    /// What a save tidies by itself. A step of its own like [`Grouping::Alone`],
+    /// and nobody typed it, so what had been undone can still be redone.
+    Tidying,
 }
 
 impl Grouping {
@@ -164,6 +167,13 @@ impl Carets {
         match self {
             Carets::Of(view, _, _) => Some(*view),
             _ => None,
+        }
+    }
+
+    fn set_before(&mut self, carets: Vec<Caret>) {
+        match self {
+            Carets::Of(_, before, _) | Carets::Anyones(before, _) => *before = carets,
+            Carets::Nobodys => {}
         }
     }
 
@@ -429,7 +439,7 @@ impl History {
         let now = Instant::now();
         self.next_id += 1;
         tx.id = self.next_id;
-        let joins = group != Grouping::Alone
+        let joins = !matches!(group, Grouping::Alone | Grouping::Tidying)
             && self.open_group.is_some_and(|(kind, at)| {
                 kind == group && (!group.timed() || now.duration_since(at) < GROUP_IDLE)
             })
@@ -452,7 +462,10 @@ impl History {
                     && last.carets.after() == tx.carets.before()
             });
         self.open_group = Some((group, now));
-        self.redo.clear();
+        match group {
+            Grouping::Tidying => self.keep_redo_past(&tx.edits),
+            _ => self.redo.clear(),
+        }
         if joins {
             let id = tx.id;
             let last = self.undo.last_mut().expect("checked by `joins`");
@@ -481,6 +494,24 @@ impl History {
         self.bytes += tx.weight();
         self.undo.push(tx);
         self.trim();
+    }
+
+    /// The next step forward starts by taking these edits back, so it goes from
+    /// the text they left to the very text it went to before.
+    fn keep_redo_past(&mut self, edits: &[Edit]) {
+        let Some(next) = self.redo.last_mut() else { return };
+        let moved = crate::state::document::Moved::by(edits);
+        let before = next
+            .carets
+            .before()
+            .iter()
+            .map(|caret| Caret { anchor: moved.map(caret.anchor), cursor: moved.map(caret.cursor), ..*caret })
+            .collect();
+        next.carets.set_before(before);
+        next.edits.splice(0..0, edits.iter().rev().map(Edit::inverse));
+        next.bytes = Transaction::weigh_edits(&next.edits)
+            + Transaction::weigh_carets(next.carets.before())
+            + Transaction::weigh_carets(next.carets.after());
     }
 
     /// Whether the step that left the buffer at `state` is still done.

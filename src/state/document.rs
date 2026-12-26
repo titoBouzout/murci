@@ -9,6 +9,7 @@ use ropey::Rope;
 use super::derived::Derived;
 use super::history::{Carets, History, Transaction};
 use crate::syntax::{HighlightMap, Language};
+use crate::user::settings::SyntaxIndent;
 
 slotmap::new_key_type! {
     pub struct DocId;
@@ -450,25 +451,58 @@ impl LineEnding {
     }
 }
 
-/// Does this file indent with tabs? `None` if it has no indentation to read.
+/// What this file is indented with, as its own lines say it: what most of them
+/// begin with, and the step most of those with spaces go in by. The search is
+/// capped: a file is consistent about this from early on, and scanning a whole
+/// document to find out is exactly the cost this editor does not pay.
 ///
-/// The first indented line answers it, and the search is capped: a file is
-/// consistent about this or it is a file nobody can read anyway, and scanning
-/// a whole document to find out is exactly the cost this editor does not pay.
-///
-/// `None` is the load-bearing case and is why this is not a `bool`: a file with
-/// nothing indented in it — a new one, a flat one — has said nothing, and what
-/// answers instead is the language (`indent_by_syntax`). A file that *has* said
-/// is never argued with, whatever the settings prefer.
-pub fn detect_indent_tabs(text: &Rope) -> Option<bool> {
-    for line in text.lines().take(200) {
-        match line.chars().next() {
-            Some('\t') => return Some(true),
-            Some(' ') => return Some(false),
-            _ => {}
+/// Nothing said in either is a file with nothing indented in it — a new one, a
+/// flat one — or one that does not settle it, and what answers instead is the
+/// language (`indent_by_syntax`) and the settings. A file that *has* said is
+/// never argued with, whatever the settings prefer.
+pub fn detect_indent(text: &Rope) -> SyntaxIndent {
+    const LINES: usize = 1000;
+    // Deeper than this is a table or a banner, and a line may be all blanks.
+    const DEEPEST: usize = 100;
+    const STEPS: std::ops::RangeInclusive<usize> = 2..=8;
+    let (mut tabbed, mut spaced) = (0usize, 0usize);
+    let mut steps = [0usize; *STEPS.end() + 1];
+    // How far in the last line with text was, when spaces say it.
+    let mut above = Some(0);
+    for line in text.lines().take(LINES) {
+        let mut chars = line.chars().take(DEEPEST);
+        let mut spaces = 0usize;
+        let first = loop {
+            match chars.next() {
+                Some(' ') => spaces += 1,
+                other => break other,
+            }
+        };
+        match first {
+            None | Some('\n' | '\r') => {}
+            Some('\t') => {
+                tabbed += usize::from(spaces == 0);
+                above = None;
+            }
+            // The stars down the side of a comment, lined up with its opening.
+            Some('*') if spaces > 0 => {}
+            Some(_) => {
+                spaced += usize::from(spaces > 1);
+                if let Some(step) = above.and_then(|above| spaces.checked_sub(above)).filter(|step| STEPS.contains(step)) {
+                    steps[step] += 1;
+                }
+                above = Some(spaces);
+            }
         }
     }
-    None
+    let tabs = (tabbed + spaced > 0).then_some(tabbed > spaced);
+    let most = steps.iter().copied().max().unwrap_or(0);
+    let mut widest = STEPS.filter(|step| steps[*step] == most);
+    let width = match (widest.next(), widest.next()) {
+        (Some(step), None) if tabs == Some(false) => Some(step),
+        _ => None,
+    };
+    SyntaxIndent { tabs, width }
 }
 
 /// The lines that could have picked up trailing whitespace since the buffer
@@ -1093,6 +1127,9 @@ pub struct Document {
     /// [`crate::state::AppState::indent_tabs`], which is the only place the two
     /// are put together; never read this expecting an answer.
     pub indent_tabs: Option<bool>,
+    /// How many spaces it goes in by, as *this file* answers it, in the same way
+    /// and with the same `None`. Resolved by [`crate::state::AppState::tab_width`].
+    pub indent_width: Option<usize>,
     /// Which of the answers above the user gave by hand, rather than the file.
     /// Those come back with the session; the rest are found out again.
     pub chosen: Chosen,
@@ -1145,7 +1182,7 @@ impl Document {
 
     pub fn new(path: Option<PathBuf>, text: Rope) -> Self {
         let line_ending = LineEnding::detect(&text).unwrap_or_default();
-        let indent_tabs = detect_indent_tabs(&text);
+        let SyntaxIndent { tabs: indent_tabs, width: indent_width } = detect_indent(&text);
         let language = path
             .as_deref()
             .map(Language::from_path)
@@ -1196,6 +1233,7 @@ impl Document {
             shifts: Default::default(),
             line_ending,
             indent_tabs,
+            indent_width,
             read_only: false,
             git_branch: None,
             git: None,
@@ -1288,13 +1326,14 @@ impl Document {
     }
 
     /// Put back what was chosen for it by hand.
-    pub fn choose(&mut self, syntax: Option<&str>, indent_tabs: Option<bool>) {
+    pub fn choose(&mut self, syntax: Option<&str>, indent: SyntaxIndent) {
         if let Some(syntax) = syntax {
             self.syntax_choice = Some(syntax.into());
             self.chosen.syntax = true;
         }
-        if indent_tabs.is_some() {
-            self.indent_tabs = indent_tabs;
+        if !indent.is_empty() {
+            self.indent_tabs = indent.tabs;
+            self.indent_width = indent.width;
             self.chosen.indent = true;
         }
     }

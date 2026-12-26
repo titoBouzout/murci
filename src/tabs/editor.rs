@@ -10,7 +10,7 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
-use crate::state::tab::{Caret, EditOp, EditorView, Matches, Meant, TabId};
+use crate::state::tab::{Caret, Copied, EditOp, EditorView, Matches, Meant, TabId};
 use crate::ui::caret;
 use crate::ui::theme::Theme;
 use crate::user::color_scheme::{Font, Style, Underline};
@@ -6340,9 +6340,9 @@ fn hrail_input(
 /// What a copy puts on the clipboard when something is selected: every caret's
 /// selection, in document order, one per line. Every caret — a copy that took
 /// only the primary's would be a copy of a document nobody is looking at.
-pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> String {
+pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> Copied {
     let len = doc.len_chars();
-    let parts: Vec<String> = view
+    let parts = view
         .carets()
         .iter()
         .filter(|c| c.has_selection())
@@ -6351,7 +6351,7 @@ pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> String {
             doc.text.slice(a.min(len)..b.min(len)).to_string()
         })
         .collect();
-    parts.join("\n")
+    Copied { parts, lines: false }
 }
 
 /// And when nothing is selected: the line each caret is on, terminator
@@ -6359,29 +6359,32 @@ pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> String {
 /// share is one line, not two copies of it, and the last line of a file gets
 /// the terminator it does not have on disk — a line pasted back without one is
 /// not a line.
-fn copied_lines(view: &EditorView, doc: &Document) -> String {
+fn copied_lines(view: &EditorView, doc: &Document) -> Copied {
     let len = doc.len_chars();
     let text = &doc.text;
-    let mut out = String::new();
+    let mut parts = Vec::new();
     let mut last: Option<usize> = None;
     for caret in view.carets() {
         let line = text.char_to_line(caret.cursor.min(len));
-        if last == Some(line) {
+        if last.is_some_and(|last| line <= last) {
             continue;
         }
-        last = Some(line);
+        // With what is folded into it, as a cut takes that away too.
+        let through = view.folds.fold_at(line).unwrap_or(line);
+        last = Some(through);
         let start = text.line_to_char(line);
-        let end = if line + 1 < text.len_lines() {
-            text.line_to_char(line + 1)
+        let end = if through + 1 < text.len_lines() {
+            text.line_to_char(through + 1)
         } else {
             len
         };
-        out.push_str(&text.slice(start..end).to_string());
-        if !out.ends_with('\n') {
-            out.push('\n');
+        let mut part = text.slice(start..end).to_string();
+        if !part.ends_with('\n') {
+            part.push('\n');
         }
+        parts.push(part);
     }
-    out
+    Copied { parts, lines: true }
 }
 
 /// Where a view keeps what an input method is composing into it.
@@ -6442,10 +6445,10 @@ fn typed(
     let mut actions = Vec::new();
     let events = ui.input(|i| i.events.clone());
 
-    // Every caret's selection, in document order, one per line — the shape a
-    // paste back into the same carets round-trips through.
-    let selected_text = || copied_selection(view, doc);
-    let caret_lines = || copied_lines(view, doc);
+    let copied = || match view.has_selection() {
+        true => copied_selection(view, doc),
+        false => copied_lines(view, doc),
+    };
 
     for event in events {
         match event {
@@ -6473,26 +6476,20 @@ fn typed(
             egui::Event::Copy => {
                 if let Some(text) = cx.state.selected_aside() {
                     ui.ctx().copy_text(text);
-                } else if view.has_selection() {
-                    ui.ctx().copy_text(selected_text());
                 } else {
-                    ui.ctx().copy_text(caret_lines());
+                    let copied = copied();
+                    ui.ctx().copy_text(copied.text());
+                    actions.push(Action::Copied(copied));
                 }
             }
             egui::Event::Cut => {
-                if view.has_selection() {
-                    ui.ctx().copy_text(selected_text());
-                    actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::DeleteSelection,
-                    });
-                } else {
-                    ui.ctx().copy_text(caret_lines());
-                    actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::DeleteLines,
-                    });
-                }
+                let copied = copied();
+                ui.ctx().copy_text(copied.text());
+                let op = match copied.lines {
+                    true => EditOp::DeleteLines,
+                    false => EditOp::DeleteSelection,
+                };
+                actions.extend([Action::Copied(copied), Action::Edit { tab, op }]);
             }
             _ => {}
         }
@@ -7530,27 +7527,32 @@ cccc"),
             Caret { cursor: 3, anchor: 0, goal_col: None, primary: true },
             Caret { cursor: 7, anchor: 4, goal_col: None, primary: false },
         ]);
-        assert_eq!(copied_selection(&view, &doc), "one\ntwo");
+        assert_eq!(copied_selection(&view, &doc).text(), "one\ntwo");
 
         // Nothing selected is not nothing to copy: it is the line the caret is
         // on, terminator included — so pasting it back puts a line back.
         view.set_carets(vec![Caret { cursor: 5, anchor: 5, goal_col: None, primary: true }]);
-        assert_eq!(copied_selection(&view, &doc), "");
-        assert_eq!(copied_lines(&view, &doc), "two\n");
+        assert_eq!(copied_selection(&view, &doc).text(), "");
+        assert_eq!(copied_lines(&view, &doc).text(), "two\n");
+
+        // Folded, the line is all it hides: a cut takes that much away.
+        view.folds.fold(&doc.text, doc.version, 1, 2);
+        assert_eq!(copied_lines(&view, &doc).text(), "two\nthree\n");
+        view.folds = Default::default();
 
         // Two carets on one line are one line, not two copies of it…
         view.set_carets(vec![
             Caret { cursor: 4, anchor: 4, goal_col: None, primary: true },
             Caret { cursor: 6, anchor: 6, goal_col: None, primary: false },
         ]);
-        assert_eq!(copied_lines(&view, &doc), "two\n");
+        assert_eq!(copied_lines(&view, &doc).text(), "two\n");
 
         // …and two carets on two lines are both, in the order they are read.
         view.set_carets(vec![
             Caret { cursor: 1, anchor: 1, goal_col: None, primary: true },
             Caret { cursor: 10, anchor: 10, goal_col: None, primary: false },
         ]);
-        assert_eq!(copied_lines(&view, &doc), "one\nthree\n");
+        assert_eq!(copied_lines(&view, &doc).text(), "one\nthree\n");
     }
 
     /// The bar and the minimap are two strips side by side, not two drawn on

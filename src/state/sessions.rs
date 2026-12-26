@@ -184,7 +184,10 @@ impl AppState {
                         path: doc.path.clone(),
                         encoding: doc.encoding.map(|e| e.name().to_string()),
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
-                        indent_tabs: doc.indent_tabs.filter(|_| doc.chosen.indent),
+                        indent: match doc.chosen.indent {
+                            true => crate::user::settings::SyntaxIndent { tabs: doc.indent_tabs, width: doc.indent_width },
+                            false => Default::default(),
+                        },
                         sender: doc.path.as_deref().and_then(|path| self.sender_of(path)),
                         text,
                         // Where it was looking and how it was reading —
@@ -224,7 +227,7 @@ impl AppState {
                         path: document.path.clone(),
                         encoding: document.encoding.map(|e| e.name().to_string()),
                         syntax: None,
-                        indent_tabs: None,
+                        indent: Default::default(),
                         sender: document.path.as_deref().and_then(|path| self.sender_of(path)),
                         text: Some(text),
                         view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
@@ -238,14 +241,14 @@ impl AppState {
         // Tabs whose files have not landed yet: a disk may never answer, and
         // the only other copy of these is the session this one is written over.
         for path in self.opening.iter().filter(|(_, waiting)| waiting.contains(&win.id)).map(|(path, _)| path) {
-            let (syntax, indent_tabs) = self.choices_wanted.get(path).cloned().unwrap_or_default();
+            let (syntax, indent) = self.choices_wanted.get(path).cloned().unwrap_or_default();
             written.push((
                 usize::MAX,
                 session::TabSession {
                     path: Some(path.clone()),
                     encoding: self.encodings_wanted.get(path).map(|e| e.name().to_string()),
                     syntax,
-                    indent_tabs,
+                    indent,
                     sender: self.sender_of(path),
                     text: self.restoring.get(path).map(|text| Rope::from_str(text)),
                     view: self.reopening.get(&(win.id, path.clone())).cloned().unwrap_or_default(),
@@ -614,8 +617,8 @@ impl AppState {
                     if let Some(encoding) = tab.encoding.as_deref().and_then(encoding::named) {
                         self.encodings_wanted.insert(path.clone(), encoding);
                     }
-                    if tab.syntax.is_some() || tab.indent_tabs.is_some() {
-                        self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent_tabs));
+                    if tab.syntax.is_some() || !tab.indent.is_empty() {
+                        self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent));
                     }
                     if let Some(sender) = tab.sender.clone() {
                         self.senders.insert(path.clone(), sender);
@@ -642,7 +645,7 @@ impl AppState {
                         .and_then(|id| self.views.get(&id))
                         .map(|view| view.doc);
                     if let Some(doc) = doc.and_then(|doc| self.docs.get_mut(doc)) {
-                        doc.choose(tab.syntax.as_deref(), tab.indent_tabs);
+                        doc.choose(tab.syntax.as_deref(), tab.indent);
                     }
                     let tab_width = doc
                         .and_then(|doc| self.docs.get(doc))

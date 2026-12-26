@@ -86,7 +86,7 @@ use settings_page::Group as SettingsGroup;
 use window::{Pane, Restored, Window, WindowId};
 use needle::Needle;
 use linked::Linked;
-use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transpose};
+use tab::{Caret, Case, Copied, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transpose};
 use filetree::Place;
 
 /// Every native dialog the editor opens goes through here, and under test
@@ -988,7 +988,7 @@ pub struct AppState {
     /// The encoding a session's file is to be read in, by path, until it is.
     encodings_wanted: HashMap<PathBuf, encoding::Enc>,
     /// And the syntax and indentation chosen for it by hand.
-    choices_wanted: HashMap<PathBuf, (Option<String>, Option<bool>)>,
+    choices_wanted: HashMap<PathBuf, (Option<String>, crate::user::settings::SyntaxIndent)>,
     /// The scroll and carets a tab is coming back to, by the window and the path
     /// it belongs to, waiting for that path to become a view there. Filled by the session and
     /// by "reopen closed tab", and emptied by the view being made either way —
@@ -1098,6 +1098,9 @@ pub struct AppState {
     /// when the files it names move — a path that has gone somewhere else is
     /// not still on its way there.
     cut: Vec<PathBuf>,
+    /// The parts of the last text copied from a view, for when it is pasted. Not
+    /// for one selection by itself, which its text says all about.
+    copied: Option<Copied>,
     /// The view whose *next* paste was asked for by name, and which of the two
     /// it asked for: Paste And Indent, or Paste Plain, waiting for the
     /// clipboard to answer. Ctrl+V leaves nothing here and follows
@@ -1385,6 +1388,7 @@ impl Default for AppState {
             icon_drawing: false,
             conflicts: HashSet::new(),
             cut: Vec::new(),
+            copied: None,
             paste_indent: None,
             watching: HashMap::new(),
             doc_watches_due: false,
@@ -1465,10 +1469,11 @@ impl AppState {
             .unwrap_or(false)
     }
 
-    /// How wide a tab is drawn in this document: the language's answer where
-    /// it has one, and the editor's otherwise.
+    /// How wide a tab is drawn in this document, and how many spaces one step in
+    /// is: what the file itself said or the user chose, else the language's
+    /// answer where it has one, and the editor's otherwise.
     pub fn tab_width(&self, doc: &Document) -> usize {
-        self.settings().tab_width_for(doc.syntax.as_deref())
+        doc.indent_width.unwrap_or_else(|| self.settings().tab_width_for(doc.syntax.as_deref()))
     }
 
     /// Drop a language's entry once it says nothing: an empty one in the file
@@ -2115,7 +2120,7 @@ impl AppState {
     pub fn copied_from(&self, view: TabId, at: Option<usize>) -> Option<String> {
         let editor = self.views.get(&view)?;
         match editor.has_selection() {
-            true => Some(crate::tabs::editor::copied_selection(editor, self.docs.get(editor.doc)?)),
+            true => Some(crate::tabs::editor::copied_selection(editor, self.docs.get(editor.doc)?).text()),
             false => self.words_at(view, at),
         }
     }
@@ -3229,6 +3234,7 @@ impl AppState {
 
             // ---- editor --------------------------------------------------
             Action::Edit { tab, op } => self.edit(tab, op, w),
+            Action::Copied(copied) => self.copied = Some(copied).filter(|copied| copied.lines || copied.parts.len() > 1),
             Action::MoveCursor {
                 tab,
                 motion,
@@ -3675,7 +3681,17 @@ impl AppState {
                         doc.chosen.indent = true;
                     }
             }
-            Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
+            Action::SetTabWidth { view, width } => {
+                let width = width.clamp(1, 16);
+                // A file that says its own width is the one this is about.
+                match view.and_then(|view| self.views.get(&view)).and_then(|view| self.docs.get_mut(view.doc)) {
+                    Some(doc) if doc.indent_width.is_some() => {
+                        doc.indent_width = Some(width);
+                        doc.chosen.indent = true;
+                    }
+                    _ => self.settings_mut().tab_width = width,
+                }
+            }
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
             Action::ShowScope { view, at } => {
                 self.ask_scope(view, at, crate::state::action::ScopeAsk::Show, w)
@@ -8648,6 +8664,7 @@ fn apply_at_carets(
         }
         // Already one per caret, by construction: this op exists to say so.
         EditOp::Fill(parts) => Some(parts.clone()),
+        EditOp::PasteCopied { copied, .. } if copied.parts.len() == targets.len() => Some(copied.parts.clone()),
         _ if rotate => {
             let mut parts: Vec<String> = targets
                 .iter()
@@ -8702,7 +8719,13 @@ fn apply_at_carets(
         // typed, so a `(` that lands on a selection replaces it, not wraps it.
         let op = match &split {
             Some(parts) => {
-                own = EditOp::Paste(parts.get(index).cloned().unwrap_or_default());
+                let part = parts.get(index).cloned().unwrap_or_default();
+                own = match op {
+                    EditOp::PasteCopied { copied, indented } => {
+                        EditOp::PasteCopied { copied: Copied { parts: vec![part], ..*copied }, indented: *indented }
+                    }
+                    _ => EditOp::Paste(part),
+                };
                 &own
             }
             None => op,
@@ -8726,6 +8749,17 @@ fn apply_at_carets(
             after.extend(held);
             continue;
         };
+        // A line going in above is before every caret that shares its line.
+        if matches!(op, EditOp::PasteCopied { copied, .. } if copied.lines)
+            && !caret.has_selection()
+            && let [edit] = built.as_slice()
+        {
+            let grown = edit.inserted.chars().count();
+            let follow = |pos: usize| if pos >= edit.start { pos + grown } else { pos };
+            for prev in after.iter_mut().rev().take_while(|prev| prev.range().1 >= edit.start) {
+                *prev = Caret { anchor: follow(prev.anchor), cursor: follow(prev.cursor), ..*prev };
+            }
+        }
         if keeps {
             let moves = matches!(op, EditOp::MoveLines { .. } | EditOp::DuplicateLines);
             let follow = |pos: usize| match moves {
@@ -9130,6 +9164,26 @@ fn build_edits(
                 }],
                 after,
             )
+        }
+
+        EditOp::PasteCopied { copied, indented } => {
+            let text = copied.text();
+            // Over a selection it is the text that takes its place.
+            if !copied.lines || has_sel {
+                let op = if *indented { EditOp::PasteIndented(text) } else { EditOp::Paste(text) };
+                return build_edits(doc, caret, &op, prefs);
+            }
+            let line = doc.text.char_to_line(cursor_before);
+            let inserted = match rules.as_deref().filter(|_| *indented && auto.reindent_paste) {
+                Some(rules) => {
+                    let indent = line_indent(doc, line);
+                    let step = if indent_tabs { "\t".to_string() } else { " ".repeat(tab_width) };
+                    rules.reindent(&format!("{indent}{}", text.trim_start_matches([' ', '\t'])), &indent, &step)
+                }
+                None => text,
+            };
+            let after = cursor_before + inserted.chars().count();
+            (vec![Edit { start: doc.text.line_to_char(line), removed: String::new(), inserted }], after)
         }
 
         EditOp::DeleteSelection => {

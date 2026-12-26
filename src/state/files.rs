@@ -868,7 +868,7 @@ impl AppState {
         self.record(
             doc_id,
             Transaction::new(Carets::Of(tab, before, after), edits),
-            history::Grouping::Alone,
+            history::Grouping::Tidying,
         );
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -1211,8 +1211,8 @@ impl AppState {
                         let mut document = Document::ending_in(Some(path.clone()), text, self.settings().new_line_ending);
                         document.disk = disk;
                         document.encoding = encoding;
-                        if let Some((syntax, tabs)) = self.choices_wanted.remove(&path) {
-                            document.choose(syntax.as_deref(), tabs);
+                        if let Some((syntax, indent)) = self.choices_wanted.remove(&path) {
+                            document.choose(syntax.as_deref(), indent);
                         }
                         self.docs.insert(document)
                     }

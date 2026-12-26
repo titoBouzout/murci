@@ -808,7 +808,7 @@
         spaced.syntax = Some(std::sync::Arc::from("Go"));
         assert_eq!(spaced.indent_tabs, Some(false), "read off the file");
         assert!(!state.indent_tabs(&spaced), "and the language does not argue");
-        assert_eq!(state.tab_width(&spaced), 8, "the width is about reading it, so Go still says");
+        assert_eq!(state.tab_width(&spaced), 4, "nor about how wide it is");
 
         // A language nobody has said anything about, and spaces where nobody
         // has an opinion at all.
@@ -1384,6 +1384,57 @@
         assert_eq!(state.docs[doc].text.to_string(), "9fn 5() {}1\n");
     }
 
+    /// Undone to look at how it was, saved there, and wanted back.
+    #[test]
+    fn what_was_undone_can_be_redone_after_a_save_that_tidies() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.settings_mut().trim_trailing_whitespace_on_save = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        for typed in ["milk  \neggs", "\nbread"] {
+            state.apply(Action::Edit { tab, op: EditOp::Paste(typed.into()) }, &w);
+        }
+        let text = |state: &AppState| state.docs[doc].text.to_string();
+        state.apply(Action::Undo { tab }, &w);
+        state.tidy_for_save(tab, doc, &w);
+        assert_eq!(text(&state), "milk\neggs\n");
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(text(&state), "milk  \neggs\nbread");
+        for expected in ["milk\neggs\n", "milk  \neggs", ""] {
+            state.apply(Action::Undo { tab }, &w);
+            assert_eq!(text(&state), expected);
+        }
+        for expected in ["milk  \neggs", "milk\neggs\n", "milk  \neggs\nbread"] {
+            state.apply(Action::Redo { tab }, &w);
+            assert_eq!(text(&state), expected);
+        }
+    }
+
+    /// Text of its own for each case: what it is indented with, and how wide.
+    #[test]
+    fn a_file_says_what_it_is_indented_with_and_how_wide() {
+        let state = AppState::default();
+        let read = |text: &str| {
+            let doc = Document::new(None, Rope::from_str(text));
+            (doc.indent_tabs, state.tab_width(&doc))
+        };
+        let own = state.settings().tab_width;
+        assert_eq!(read("shop:\n  fruit:\n    - pear\n  bread: 1\n"), (Some(false), 2));
+        assert_eq!(read("if a:\n   b()\n   if c:\n      d()\n"), (Some(false), 3));
+        assert_eq!(read("a {\n        b {\n                c\n        }\n}\n"), (Some(false), 8));
+        // A comment's stars are lined up with its first line, not indented.
+        assert_eq!(read("/*\n * Pears.\n * And more of them.\n */\nvoid f() {\n\tg();\n}\n"), (Some(true), own));
+        assert_eq!(read("/*\n * Pears.\n */\n"), (None, own));
+        // One line of the other kind changes nothing.
+        assert_eq!(read("a {\n    b\n\tc\n    d {\n        e\n    }\n}\n"), (Some(false), 4));
+        // Arguments lined up under the first of them are no step.
+        assert_eq!(read("def f():\n    g(a,\n      b)\n    if a:\n        h()\n        i(a,\n          b)\n    if b:\n        j()\n"), (Some(false), 4));
+        // Lines that go in and never by a step say nothing about its width.
+        assert_eq!(read("    a\n    b\n"), (Some(false), 4));
+    }
+
     #[test]
     fn saving_ends_the_file_with_a_line_break_unless_its_language_says_not() {
         let (w, _rx) = Workers::new();
@@ -1549,6 +1600,65 @@
         // One caret always takes the whole thing.
         let (text, _) = at_carets("..\n", &[(0, 0)], EditOp::Paste("a\nb".into()));
         assert_eq!(text, "a\nb..\n");
+    }
+
+    /// Whole lines, copied with nothing selected, and what each caret selected,
+    /// come back as they were taken.
+    #[test]
+    fn a_copy_of_several_carets_comes_back_one_part_to_each() {
+        let back = |parts: &[&str], lines: bool, carets: &[(usize, usize)]| {
+            let copied = Copied { parts: parts.iter().map(|part| part.to_string()).collect(), lines };
+            at_carets("--\n--\n", carets, EditOp::PasteCopied { copied, indented: false })
+        };
+        // Whole lines go above, and the carets stay in the lines they were in.
+        assert_eq!(back(&["pear\n", "plum\n"], true, &[(1, 1), (4, 4)]), ("pear\n--\nplum\n--\n".into(), vec![(6, 6), (14, 14)]));
+        assert_eq!(back(&["pear\n"], true, &[(1, 1), (4, 4)]).0, "pear\n--\npear\n--\n");
+        assert_eq!(back(&["pear\n", "plum\n"], true, &[(1, 1)]).0, "pear\nplum\n--\n--\n");
+        assert_eq!(back(&["pear\n"], true, &[(0, 2)]).0, "pear\n\n--\n");
+        // Selections of several lines, or of whole ones, are parts too.
+        assert_eq!(back(&["a\nb", "c\n"], false, &[(0, 0), (3, 3)]).0, "a\nb--\nc\n--\n");
+        // Two carets in one line both end up in it.
+        assert_eq!(back(&["pear\n"], true, &[(0, 0), (1, 1)]), ("pear\npear\n--\n--\n".into(), vec![(10, 10), (11, 11)]));
+        // Counted right, a selection each takes the place of one each.
+        assert_eq!(back(&["a\nb", "c"], false, &[(0, 2), (3, 5)]).0, "a\nb\nc\n");
+    }
+
+    /// Two parts that hold three lines are still a line for each of three carets.
+    #[test]
+    fn a_copy_that_has_not_a_part_for_each_caret_is_split_by_its_lines() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Insert("-\n-\n-".into()) }, &w);
+        state.views.get_mut(&tab).unwrap().set_carets([0, 2, 4].map(Caret::at).to_vec());
+        state.apply(Action::Copied(Copied { parts: vec!["a\nb".into(), "c".into()], lines: false }), &w);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("a\nb\nc".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a-\nb-\nc-");
+    }
+
+    #[test]
+    fn a_line_copied_with_nothing_selected_is_pasted_above() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let paste = |state: &mut AppState, text: &str| {
+            state.docs.get_mut(doc).unwrap().text = Rope::from_str("salt\n");
+            state.apply(Action::PlaceCursor { tab, pos: 2, extend: false }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Paste(text.into()) }, &w);
+            state.docs[doc].text.to_string()
+        };
+        let line = Copied { parts: vec!["\tpear\r\n".into()], lines: true };
+        state.apply(Action::Copied(line), &w);
+        assert_eq!(paste(&mut state, "\tpear\n"), "\tpear\nsalt\n");
+        // Something else on the clipboard since, and it is only text.
+        assert_eq!(paste(&mut state, "plum\n"), "saplum\nlt\n");
+        // The same text selected by hand goes where the caret is.
+        state.apply(Action::Copied(Copied { parts: vec!["\tpear\n".into()], lines: false }), &w);
+        assert_eq!(paste(&mut state, "\tpear\n"), "sa\tpear\nlt\n");
     }
 
     /// Paste And Indent lays the block out for where it lands; an ordinary

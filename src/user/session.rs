@@ -225,8 +225,8 @@ pub struct TabSession {
     /// The syntax and the indentation, when they were chosen by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub syntax: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub indent_tabs: Option<bool>,
+    #[serde(skip_serializing_if = "crate::user::settings::SyntaxIndent::is_empty")]
+    pub indent: crate::user::settings::SyntaxIndent,
     /// The project a file outside every one on show was reached from, whose
     /// language server knows it.
     #[serde(skip_serializing_if = "Option::is_none")]

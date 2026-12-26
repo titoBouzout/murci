@@ -2833,7 +2833,7 @@ impl Command {
                 tabs: *tabs,
             },
             Command::ConvertIndent { tabs } => edit(EditOp::ConvertIndent { tabs: *tabs })?,
-            Command::SetTabWidth(width) => Action::SetTabWidth(*width),
+            Command::SetTabWidth(width) => Action::SetTabWidth { view, width: *width },
             Command::SetLineEnding(ending) => Action::SetLineEnding {
                 view: view?,
                 ending: *ending,

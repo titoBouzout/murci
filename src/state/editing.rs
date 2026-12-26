@@ -450,6 +450,19 @@ impl AppState {
         )
     }
 
+    /// The parts of the text being pasted into this view, when it was copied
+    /// here and they say more than it does: whole lines, or one for each caret.
+    fn copied_for(&self, tab: TabId, text: &str) -> Option<Copied> {
+        let copied = self.copied.as_ref()?;
+        let view = self.views.get(&tab)?;
+        let says_more = match copied.lines {
+            // Above a line of results is not in the file the line is from.
+            true => self.docs.get(view.doc)?.linked.is_none(),
+            false => copied.parts.len() == view.carets().len(),
+        };
+        (says_more && same_text(&copied.text(), text)).then(|| copied.clone())
+    }
+
     pub(super) fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
         if self.commit_completion(tab, &op, w) {
             return;
@@ -469,8 +482,13 @@ impl AppState {
             _ => None,
         };
         let op = match &op {
-            EditOp::Paste(text) if asked.unwrap_or(self.settings().paste_indents) => {
-                EditOp::PasteIndented(text.clone())
+            EditOp::Paste(text) => {
+                let indented = asked.unwrap_or(self.settings().paste_indents);
+                match self.copied_for(tab, text) {
+                    Some(copied) => EditOp::PasteCopied { copied, indented },
+                    None if indented => EditOp::PasteIndented(text.clone()),
+                    None => op,
+                }
             }
             _ => op,
         };
@@ -516,6 +534,10 @@ impl AppState {
         let op = match op {
             EditOp::Paste(text) => EditOp::Paste(ended(text, ending)),
             EditOp::PasteIndented(text) => EditOp::PasteIndented(ended(text, ending)),
+            EditOp::PasteCopied { copied, indented } => {
+                let parts = copied.parts.into_iter().map(|part| ended(plain(part), ending)).collect();
+                EditOp::PasteCopied { copied: Copied { parts, ..copied }, indented }
+            }
             EditOp::Fill(parts) => EditOp::Fill(parts.into_iter().map(|part| ended(part, ending)).collect()),
             op => op,
         };
@@ -1204,6 +1226,19 @@ impl AppState {
             view.set_carets(out);
         }
     }
+}
+
+/// Text with its lines ended as the clipboard ends them.
+fn plain(text: String) -> String {
+    match text.contains('\r') {
+        true => text.replace("\r\n", "\n").replace('\r', "\n"),
+        false => text,
+    }
+}
+
+/// Whether the clipboard still holds what was copied, however it ends its lines.
+fn same_text(copied: &str, pasted: &str) -> bool {
+    copied == pasted || plain(copied.to_string()) == plain(pasted.to_string())
 }
 
 /// Text from the clipboard, or a replacement, with its lines ended the way a

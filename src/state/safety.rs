@@ -387,6 +387,28 @@ fn a_syntax_and_an_indent_chosen_by_hand_come_back() {
 }
 
 #[test]
+fn a_width_chosen_for_a_file_that_has_one_is_its_own_and_comes_back() {
+    let (mut state, w, _rx, paths) = opened(&[("narrow", b"a:\n  b:\n    c\n"), ("flat", b"x\n")]);
+    let everywhere = state.settings().tab_width;
+    let width = |state: &AppState, n: usize| state.tab_width(&state.docs[state.doc_by_path(&paths[n]).unwrap()]);
+    assert_eq!(width(&state, 0), 2);
+    let view = view_of(&state, &paths[0]);
+    state.apply(Action::SetTabWidth { view: Some(view), width: 3 }, &w);
+    assert_eq!((width(&state, 0), width(&state, 1)), (3, everywhere));
+    let session = state.session();
+    // One that says nothing has only the preference to change.
+    let view = view_of(&state, &paths[1]);
+    state.apply(Action::SetTabWidth { view: Some(view), width: 8 }, &w);
+    assert_eq!((width(&state, 0), state.settings().tab_width), (3, 8));
+
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::RestoreSession(Box::new(session)), &w);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&paths[0]).is_some());
+    assert_eq!(width(&state, 0), 3);
+}
+
+#[test]
 fn edits_that_overlap_change_nothing() {
     let (mut state, w, _rx, paths) = opened(&[("overlap", b"abcdef\n")]);
     let doc = state.doc_by_path(&paths[0]).unwrap();
@@ -696,7 +718,7 @@ fn anything_done_to_a_text_can_be_undone_and_done_again() {
             }
             let words = ["x", "(", "\"", "\n", "é\u{1f600}", "one\ntwo", "\r\n", " ", "}"];
             let word = words[roll(words.len())].to_string();
-            let op = match roll(28) {
+            let op = match roll(29) {
                 0..=3 => EditOp::Insert(word),
                 4 => EditOp::Paste(word),
                 5 => EditOp::PasteIndented(word),
@@ -720,6 +742,10 @@ fn anything_done_to_a_text_can_be_undone_and_done_again() {
                 24 => EditOp::SwapQuotes,
                 25 => EditOp::Transpose([Transpose::Chars, Transpose::Words, Transpose::Lines][roll(3)]),
                 26 => EditOp::JoinLines,
+                27 => EditOp::PasteCopied {
+                    copied: tab::Copied { parts: (0..1 + roll(3)).map(|_| format!("{word}\n")).collect(), lines: roll(3) > 0 },
+                    indented: roll(2) == 0,
+                },
                 _ => EditOp::WrapInTag("p".into()),
             };
             done.push(format!("{op:?} at {:?}", state.views[&tab].carets().iter().map(|c| c.range()).collect::<Vec<_>>()));

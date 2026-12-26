@@ -673,6 +673,22 @@ pub enum Transform {
     Crc32,
 }
 
+/// What a copy took, a part from each caret, which its text alone cannot say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    pub parts: Vec<String>,
+    /// Nothing was selected: each part is a whole line, its end included, and
+    /// goes above the line it is pasted on.
+    pub lines: bool,
+}
+
+impl Copied {
+    /// What goes on the clipboard.
+    pub fn text(&self) -> String {
+        self.parts.join(if self.lines { "" } else { "\n" })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum EditOp {
     Insert(String),
@@ -731,6 +747,10 @@ pub enum EditOp {
     /// `"a"` becomes `'a'`, and pressing it again brings it back. Line-scoped,
     /// like commenting — the gesture is about the line you are looking at.
     SwapQuotes,
+    /// What this editor copied, coming back: to each caret its own part when
+    /// there is one for each, and all of it otherwise. `indented` lays it out
+    /// for where it lands, as [`EditOp::PasteIndented`] does.
+    PasteCopied { copied: Copied, indented: bool },
     /// One string per caret, in caret order — what a replacement is when the
     /// text going in is not the same at every caret.
     ///

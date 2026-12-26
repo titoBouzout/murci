@@ -877,7 +877,7 @@ pub struct Read {
 #[serde(default)]
 pub struct SyntaxIndent {
     /// Tabs, spaces, or no opinion. Read only for a file that has none of its
-    /// own — see [`crate::state::document::detect_indent_tabs`].
+    /// own — see [`crate::state::document::detect_indent`].
     pub tabs: Option<bool>,
     /// How wide a tab is drawn in these files, overriding `tab_width`.
     pub width: Option<usize>,
@@ -1311,7 +1311,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
 /// draws it, and what typing in it does. `settings/editor.json`.
 pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
-    ("tab_width", "How many columns wide a tab character is drawn."),
+    ("tab_width", "How many columns wide a tab character is drawn, and how many spaces Tab types. A file already indented with spaces says how many itself."),
     ("font", "Font used for text: a file in fonts/, or a path to one. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts."),
     ("rulers", "Columns to draw a vertical line at, one number per line, for example [80, 100] in the file. The color is the color scheme's. Empty draws none."),
 

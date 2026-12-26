@@ -2,7 +2,7 @@
   // Size of the text in the editor, in points.
   "font_size": 14.0,
 
-  // How many columns wide a tab character is drawn.
+  // How many columns wide a tab character is drawn, and how many spaces Tab types. A file already indented with spaces says how many itself.
   "tab_width": 4,
 
   // Font used for text: a file in fonts/, or a path to one. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts.
