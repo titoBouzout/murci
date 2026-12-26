@@ -6,7 +6,7 @@ for round in 1...40 {
     let before = NSPasteboard.general.changeCount
     let script = Process()
     script.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    script.arguments = ["-e", "on run argv", "-e", "set the clipboard to POSIX file (item 1 of argv)", "-e", "end run", folder]
+    script.arguments = ["-e", "on run argv", "-e", "set copied to POSIX file (item 1 of argv)", "-e", "tell application \"Finder\" to set the clipboard to copied", "-e", "end run", folder]
     try script.run()
     script.waitUntilExit()
     let started = Date()

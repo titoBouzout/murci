@@ -54,7 +54,7 @@ jobs:
         run: make servers
 
   probe:
-    if: inputs.probe
+    if: inputs.probe || github.ref == 'refs/heads/macos'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
