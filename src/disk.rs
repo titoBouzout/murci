@@ -113,59 +113,83 @@ pub fn spelled(path: &Path) -> PathBuf {
 /// Write `path` whole: beside it first, then renamed over it. A failure part
 /// way through leaves the file as it was.
 ///
-/// Written in place instead where a rename would lose something the file is:
-/// a hard link, another owner, an access list, a device. And where the folder
-/// refuses a new file, or the name cannot be renamed over (a bind mount).
+/// Written over instead where a rename would lose something the file is: a hard
+/// link, another owner, an access list. And where the folder refuses a new
+/// file, or the name cannot be renamed over (a bind mount). The new text is
+/// whole somewhere else all through that, and is left there if it fails.
 pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
     let target = match real(path) {
         Ok(real) => real,
         // A link to nothing: writing through it makes the file it names.
-        Err(_) if path.symlink_metadata().is_ok() => return in_place(path, &write),
+        Err(_) if path.symlink_metadata().is_ok() => return through(&std::fs::File::create(path)?, &write),
         Err(_) => path.to_path_buf(),
     };
     let held = std::fs::metadata(&target).ok();
-    if held.is_some() {
-        // Renaming over a file asks nothing about whether it may be written.
-        std::fs::OpenOptions::new().write(true).open(&target)?;
-    }
-    if held.as_ref().is_some_and(|held| !replaceable(&target, held)) {
-        return in_place(&target, &write);
-    }
-    let Some((beside, file)) = beside(&target) else {
-        return in_place(&target, &write);
+    let Some(held) = held else {
+        let Ok((new, file)) = create_in(target.parent().unwrap_or(Path::new("")), false) else {
+            return through(&std::fs::File::create(&target)?, &write);
+        };
+        return filled(&new, file, &write)
+            .and_then(|()| std::fs::rename(&new, &target).inspect_err(|_| discard(&new)))
+            .map(|()| keep_name(&target));
     };
-    if let Some(held) = &held
-        && !dress(&file, held)
-    {
-        drop(file);
-        let _ = crate::workers::delete::file(&beside);
-        return in_place(&target, &write);
+    // Renaming over a file asks nothing about whether it may be written.
+    let open = std::fs::OpenOptions::new().write(true).open(&target)?;
+    // A device holds no text to lose.
+    if !held.is_file() {
+        return through(&open, &write);
     }
-    let written = through(&file, &write).and_then(|()| file.sync_all());
-    drop(file);
-    let moved = written.map(|()| match &held {
-        Some(_) => take_over(&beside, &target),
-        None => std::fs::rename(&beside, &target),
-    });
-    let drop_beside = || {
-        let _ = crate::workers::delete::file(&beside);
+    drop(open);
+    let beside = target.parent().and_then(|folder| create_in(folder, true).ok());
+    let replaces = beside.as_ref().is_some_and(|(_, file)| replaceable(&target, &held) && dress(file, &held));
+    let (new, file) = match beside {
+        Some(beside) => beside,
+        None => create_in(&std::env::temp_dir(), true)?,
     };
-    match moved.inspect_err(|_| drop_beside())? {
-        Ok(()) => Ok(()),
-        // The new text is whole beside it until it is whole in its place.
-        Err(_) => match std::fs::File::create(&target) {
-            Ok(file) => through(&file, &write)
-                .inspect(|()| drop_beside())
-                .map_err(|why| io::Error::new(why.kind(), format!("{why}; what was to be saved is in {}", beside.display()))),
-            // Windows may have taken the old one away before it gave up.
-            Err(_) if !target.exists() => std::fs::rename(&beside, &target),
-            Err(why) => {
-                drop_beside();
-                Err(why)
-            }
-        },
+    filled(&new, file, &write)?;
+    if replaces && take_over(&new, &target).is_ok() {
+        keep_name(&target);
+        return Ok(());
+    }
+    match std::fs::OpenOptions::new().write(true).truncate(true).open(&target) {
+        Ok(file) => through(&file, &write)
+            .and_then(|()| file.sync_all())
+            .inspect(|()| discard(&new))
+            .map_err(|why| io::Error::new(why.kind(), format!("{why}; what was to be saved is in {}", new.display()))),
+        // Windows may have taken the old one away before it gave up.
+        Err(_) if !target.exists() => std::fs::rename(&new, &target),
+        Err(why) => {
+            discard(&new);
+            Err(why)
+        }
     }
 }
+
+/// The whole text in a file of our own and on the disk, or no such file.
+fn filled(path: &Path, file: std::fs::File, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+    let written = through(&file, write).and_then(|()| file.sync_all());
+    // Closed first: Windows deletes nothing that is open.
+    drop(file);
+    written.inspect_err(|_| discard(path))
+}
+
+/// What is left behind costs its room and nothing else.
+fn discard(path: &Path) {
+    let _ = crate::workers::delete::file(path);
+}
+
+/// A rename is the folder's to remember, and it is asked to do it now. The text
+/// is in its place by then: a disk that cannot be asked this fails no save.
+#[cfg(unix)]
+fn keep_name(path: &Path) {
+    if let Some(Ok(folder)) = path.parent().map(std::fs::File::open) {
+        let _ = folder.sync_all();
+    }
+}
+
+/// Windows writes its names down by itself, and has no way to be asked.
+#[cfg(windows)]
+fn keep_name(_path: &Path) {}
 
 /// [`replace`] with bytes in hand, making the folder it goes in.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -173,10 +197,6 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     replace(path, |out| out.write_all(bytes)).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn in_place(path: &Path, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
-    through(&std::fs::File::create(path)?, write)
 }
 
 fn through(file: &std::fs::File, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
@@ -187,14 +207,23 @@ fn through(file: &std::fs::File, write: &impl Fn(&mut dyn Write) -> io::Result<(
     out.flush()
 }
 
-/// A new, empty file in the same folder, so the rename stays on one disk.
-fn beside(target: &Path) -> Option<(PathBuf, std::fs::File)> {
+/// A new, empty file in this folder, for nobody else to read when `private`:
+/// what it is a copy of may be secret.
+fn create_in(folder: &Path, private: bool) -> io::Result<(PathBuf, std::fs::File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let folder = target.parent()?;
     let name = format!(".murci-save-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let path = folder.join(name);
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
-    Some((path, file))
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    // There a file takes the access of the folder it is in.
+    #[cfg(windows)]
+    let _ = private;
+    let file = options.open(&path)?;
+    Ok((path, file))
 }
 
 #[cfg(unix)]
@@ -429,6 +458,47 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    /// A file with two names is written where it is, which empties it first: the
+    /// new text is somewhere else until all of it is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_in_place_that_fails_loses_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = folder("disk-in-place");
+        let (path, other) = (folder.join("ledger.txt"), folder.join("same ledger.txt"));
+        std::fs::write(&path, "ten coins").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&path, &other).unwrap();
+        // Room for `times` whole texts, and then for half of one.
+        let save = |times: usize| {
+            let left = std::cell::Cell::new(times);
+            replace(&path, |out| match left.get() {
+                0 => {
+                    out.write_all(b"twe")?;
+                    Err(io::Error::other("disk full"))
+                }
+                more => {
+                    left.set(more - 1);
+                    out.write_all(b"twelve coins")
+                }
+            })
+        };
+        assert!(save(0).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ten coins");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing left beside them");
+
+        let said = save(1).unwrap_err().to_string();
+        let kept = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).find(|path| said.contains(&path.display().to_string()));
+        let kept = kept.expect("the message names the file that has the text");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "twelve coins");
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        crate::workers::delete::file(&kept).unwrap();
+
+        save(2).unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "twelve coins");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     }
 
     #[test]
