@@ -1057,3 +1057,213 @@ fn a_file_written_over_and_over_keeps_the_place() {
     assert!(!state.docs[doc].is_dirty() && state.win().dialog.is_none());
     assert_eq!((state.views[&view].cursor(), state.views[&view].scroll_y), (4000, 300.0));
 }
+
+/// Found while it is being written, a file is empty or cut short: it is read
+/// once it is whole, and nobody is taken to the top of it.
+#[test]
+fn a_file_read_halfway_through_a_write_keeps_the_place() {
+    use std::io::Write;
+    let text: String = (0..500).map(|n| format!("line {n}\n")).collect();
+    let (mut state, w, rx, paths) = opened(&[("halfway.log", text.as_bytes())]);
+    let view = view_of(&state, &paths[0]);
+    let doc = state.views[&view].doc;
+    state.apply(Action::PlaceCursor { tab: view, pos: 4000, extend: false }, &w);
+    let mut file = std::fs::File::create(&paths[0]).unwrap();
+    let touched = || Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]);
+    state.apply(touched(), &w);
+    for part in text.as_bytes().chunks(500) {
+        std::thread::sleep(Duration::from_millis(5));
+        file.write_all(part).unwrap();
+    }
+    file.write_all(b"more\n").unwrap();
+    drop(file);
+    state.apply(touched(), &w);
+    until(&mut state, &w, &rx, "the rest of it", |state| state.docs[doc].text.len_lines() == 502);
+    assert_eq!(state.views[&view].cursor(), 4000);
+    // And one really cut short is what it says.
+    std::fs::write(&paths[0], "").unwrap();
+    state.apply(touched(), &w);
+    until(&mut state, &w, &rx, "nothing", |state| state.docs[doc].text.len_chars() == 0);
+}
+
+/// Whatever is pressed, clicked, typed and folded in two views of one text, in
+/// windows down to nothing: every frame draws, and every caret is in the text.
+#[test]
+fn any_input_leaves_two_views_of_a_text_that_can_be_drawn() {
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
+    let mut roll = crate::testing::dice(41);
+    let (w, rx) = Workers::new();
+    let starts = [
+        String::new(),
+        "fn main() {\n    if x {\n        call(\"a b\", 'y');\n    }\n\n\tlast(); // é\n}\n".repeat(6),
+        format!("{}\r\n\t\t{}\n", "uno dos tres, ".repeat(60), "\u{1f468}\u{200d}\u{1f469} e\u{301} 梨と李".repeat(30)),
+        "a\rb\r\rc \u{2028}d\n\n\n".to_string(),
+    ];
+    let keys = [
+        Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown,
+        Key::Enter, Key::Tab, Key::Backspace, Key::Delete, Key::Escape, Key::D, Key::L, Key::Z, Key::Y, Key::OpenBracket, Key::Slash,
+    ];
+    for round in 0..24 {
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(&starts[round % starts.len()])));
+        state.open_doc_tab(doc);
+        state.apply(Action::CloneTab(0), &w);
+        let mut did: Vec<String> = Vec::new();
+        for step in 0..60 {
+            // A chord closes one, and Escape the row it opened.
+            if state.win().tabs.is_empty() {
+                break;
+            }
+            let tab = state.win().tabs[roll(state.win().tabs.len())].id;
+            let len = state.docs[doc].len_chars();
+            let held = [Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::CTRL, Modifiers::ALT][roll(5)];
+            let mut events = vec![Event::ModifiersChanged(held)];
+            let at = Pos2::new(roll(700) as f32, roll(500) as f32);
+            let which = roll(12);
+            let action = match which {
+                0 => Some(Action::ToggleWordWrap),
+                1 => Some(Action::Fold { tab, at: (roll(2) == 0).then(|| roll(len + 1)), how: tab::FoldOp::Toggle }),
+                2 => Some(Action::Scroll { tab, dx: roll(200) as f32 - 100.0, dy: roll(400) as f32 - 200.0 }),
+                3 => Some(Action::AddCaret { tab, pos: grapheme_step(&state.docs[doc].text, roll(len + 1), false) }),
+                4 => Some(Action::AddCaretVertical { tab, down: roll(2) == 0 }),
+                5 => Some(Action::Undo { tab }),
+                6 => {
+                    let index = state.win().tabs.iter().position(|t| t.id == tab).unwrap();
+                    Some(Action::SelectTab(index))
+                }
+                7 | 8 => {
+                    let button = [PointerButton::Primary, PointerButton::Middle][roll(2)];
+                    events.push(Event::PointerMoved(at));
+                    for pressed in [true, false] {
+                        events.push(Event::PointerButton { pos: at, button, pressed, modifiers: held });
+                    }
+                    None
+                }
+                9 => {
+                    events.push(Event::Text(["x", "é", "\u{1f600}", "{", "\""][roll(5)].into()));
+                    None
+                }
+                _ => {
+                    let key = keys[roll(keys.len())];
+                    for pressed in [true, false] {
+                        events.push(Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: held });
+                    }
+                    None
+                }
+            };
+            did.push(format!("{which} {tab:?} {events:?}"));
+            if let Some(action) = action {
+                state.apply(action, &w);
+            }
+            let size = [Vec2::new(700.0, 500.0), Vec2::new(1.0, 1.0), Vec2::new(120.0, 60.0), Vec2::new(300.0, 900.0)][roll(9) % 4];
+            state.sync_folds();
+            state.sync_tree_rows();
+            state.sync_tab_labels();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(step as f64 / 30.0),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            while let Ok(action) = rx.try_recv() {
+                state.apply(action, &w);
+            }
+            if !state.docs.contains_key(doc) {
+                break;
+            }
+            let text = &state.docs[doc].text;
+            for view in state.views.values().filter(|view| view.doc == doc) {
+                let carets = view.carets();
+                assert!(view.scroll_y.is_finite() && view.scroll_x.is_finite() && view.scroll_y >= 0.0, "round {round}: {did:#?}");
+                assert!(carets.windows(2).all(|two| two[0].range().1 <= two[1].range().0), "round {round}: {carets:?} {did:#?}");
+                for pos in carets.iter().flat_map(|caret| [caret.anchor, caret.cursor]) {
+                    assert!(pos <= text.len_chars(), "round {round}: {pos} of {} {did:#?}", text.len_chars());
+                }
+            }
+        }
+    }
+}
+
+/// What one caret takes away is not taken again for the next one, from
+/// wherever that happens to be by then.
+#[test]
+fn carets_close_together_take_no_more_than_they_reach() {
+    let (w, _rx) = Workers::new();
+    let does = |text: &str, op: EditOp| {
+        let mut state = AppState::default();
+        // `|` is a caret, and `[` with `]` a selection.
+        let (mut plain, mut carets, mut from) = (String::new(), Vec::new(), None);
+        for c in text.chars() {
+            let at = plain.chars().count();
+            match c {
+                '|' => carets.push(Caret::at(at)),
+                '[' => from = Some(at),
+                ']' => carets.push(Caret { anchor: from.take().unwrap(), ..Caret::at(at) }),
+                c => plain.push(c),
+            }
+        }
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(&plain)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.views.get_mut(&tab).unwrap().set_carets(carets);
+        state.apply(Action::Edit { tab, op }, &w);
+        let mut out: Vec<char> = state.docs[doc].text.chars().collect();
+        for caret in state.views[&tab].carets().iter().rev() {
+            match caret.has_selection() {
+                true => {
+                    out.insert(caret.range().1, ']');
+                    out.insert(caret.range().0, '[');
+                }
+                false => out.insert(caret.cursor, '|'),
+            }
+        }
+        let is: String = out.into_iter().collect();
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), plain);
+        is
+    };
+    let word = |forward| EditOp::DeleteWord { forward };
+    let line = |end| EditOp::DeleteToLine { end };
+    for (text, op, is) in [
+        ("top\n{one| two| three\nlast", line(true), "top\n{one|\nlast"),
+        ("top\n{one| two| three|\nlast|", line(true), "top\n{one|\nlast|"),
+        ("a|b [cd\nef] g", line(true), "a| g"),
+        ("a pe|ar| ripe on", word(true), "a pe| on"),
+        ("a p|e|a|r ripe| b on", word(true), "a p| ripe| on"),
+        ("a pe|ar| ripe", word(false), "a | ripe"),
+        ("one| two| x", line(false), "| x"),
+        ("a(|)| b", EditOp::Backspace, "a| b"),
+        ("a[bc]|d", EditOp::Backspace, "a|d"),
+        ("a[bc]|d", EditOp::Delete, "a|d"),
+        ("a|b|c|d", EditOp::Delete, "a|"),
+        ("a|b|c|d", EditOp::Backspace, "|d"),
+        ("p|ea|r x", EditOp::Transform(tab::Transform::Base64Encode), "c|GV|hcg== x"),
+        ("one| two| x\ny", EditOp::WrapInTag("p".into()), "<[p]>one two x</[p]>\ny"),
+    ] {
+        assert_eq!(does(text, op.clone()), is, "{op:?} on {text:?}");
+    }
+}
+
+/// Enter between breaks of another kind is a line, never half of the next one's.
+#[test]
+fn enter_makes_a_line_wherever_the_breaks_are_mixed() {
+    let (w, _rx) = Workers::new();
+    for (text, at) in [("a\rb\n", 3), ("a\rb\n\nc", 4), ("a\nb\rc", 4), ("a\r\nb\nc\rd", 4), ("a\rb\r", 3)] {
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::PlaceCursor { tab, pos: at, extend: false }, &w);
+        let lines = state.docs[doc].len_lines();
+        state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
+        assert_eq!(state.docs[doc].len_lines(), lines + 1, "{text:?} at {at}: {:?}", state.docs[doc].text.to_string());
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), text);
+    }
+}

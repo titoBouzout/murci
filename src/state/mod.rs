@@ -8730,6 +8730,11 @@ fn apply_at_carets(
                 .collect();
             (0..blocks.len()).map(|i| i > 0 && blocks[i].is_some() && blocks[i] == blocks[i - 1]).collect()
         }
+        // Without a selection it is the caret's line that is wrapped.
+        EditOp::WrapInTag(_) => {
+            let line = |c: &Caret| (!c.has_selection()).then(|| doc.text.char_to_line(c.cursor.min(doc.len_chars())));
+            (0..targets.len()).map(|i| i > 0 && line(&targets[i]).is_some() && line(&targets[i]) == line(&targets[i - 1])).collect()
+        }
         _ => Vec::new(),
     };
 
@@ -8748,6 +8753,14 @@ fn apply_at_carets(
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
+    // What reaches past a caret may reach the next one: how far the last edit
+    // did, in the text as it was, and the shift there was before it.
+    let reaches = matches!(
+        op,
+        EditOp::Backspace | EditOp::Delete | EditOp::DeleteWord { .. } | EditOp::DeleteToLine { .. } | EditOp::Case(_) | EditOp::Transform(_)
+    );
+    let forward = matches!(op, EditOp::Delete | EditOp::DeleteWord { forward: true } | EditOp::DeleteToLine { end: true });
+    let (mut reached, mut before) = (0, 0);
     let asked = op;
     for (index, caret) in targets.iter().enumerate() {
         if repeats.get(index) == Some(&true)
@@ -8755,6 +8768,22 @@ fn apply_at_carets(
         {
             after.push(Caret { primary: caret.primary, ..landed });
             continue;
+        }
+        let mut caret = *caret;
+        if reaches && reached > 0 {
+            let (start, end) = caret.range();
+            let is_done = match caret.has_selection() {
+                true => end <= reached,
+                false => start < reached || (start == reached && !forward),
+            };
+            if is_done {
+                let end = reached.saturating_add_signed(delta);
+                let place = |pos: usize| pos.saturating_add_signed(before).min(end);
+                after.push(Caret { anchor: place(caret.anchor), cursor: place(caret.cursor), goal_col: None, ..caret });
+                continue;
+            }
+            caret.anchor = caret.anchor.max(reached);
+            caret.cursor = caret.cursor.max(reached);
         }
         let caret = caret.shifted(delta);
         let held = carets[blocks[index].1.clone()].iter().map(|held| held.shifted(delta));
@@ -8793,16 +8822,22 @@ fn apply_at_carets(
             after.extend(held);
             continue;
         };
-        // A line going in above is before every caret that shares its line.
-        if matches!(op, EditOp::PasteCopied { copied, .. } if copied.lines)
-            && !caret.has_selection()
-            && let [edit] = built.as_slice()
-        {
-            let grown = edit.inserted.chars().count();
-            let follow = |pos: usize| if pos >= edit.start { pos + grown } else { pos };
+        // An edit may be before carets already dealt with: a line pasted above
+        // the one they share, or its indentation.
+        let is_above = matches!(op, EditOp::PasteCopied { copied, .. } if copied.lines) && !caret.has_selection();
+        for edit in &built {
+            let (removed, grown) = (edit.removed.chars().count(), edit.inserted.chars().count());
+            let follow = |pos: usize| match pos > edit.start || (is_above && pos == edit.start) {
+                true => (pos + grown).saturating_sub(removed).max(edit.start),
+                false => pos,
+            };
             for prev in after.iter_mut().rev().take_while(|prev| prev.range().1 >= edit.start) {
                 *prev = Caret { anchor: follow(prev.anchor), cursor: follow(prev.cursor), ..*prev };
             }
+        }
+        if reaches && let Some(edit) = built.first() {
+            reached = edit.start.saturating_add_signed(-delta) + edit.removed.chars().count();
+            before = delta;
         }
         if keeps {
             let moves = matches!(op, EditOp::MoveLines { .. } | EditOp::DuplicateLines);
@@ -9443,7 +9478,14 @@ fn build_edits(
             // The file's own terminator, not `\n`: a CRLF file typed into
             // otherwise grows lines that end differently from the ones above
             // them, and comes out of a save as a whole-file diff.
-            let mut inserted = String::from(doc.line_ending.as_str());
+            let ending = doc.line_ending.as_str();
+            // One that would be half of a break beside it is no line at all.
+            let ending = match ending {
+                "\r" if sel_end < len && text.char(sel_end) == '\n' => "\n",
+                "\n" if sel_start > 0 && text.char(sel_start - 1) == '\r' => "\r",
+                ending => ending,
+            };
+            let mut inserted = String::from(ending);
             match &item {
                 Some(item) => {
                     inserted.push_str(&item.indent);

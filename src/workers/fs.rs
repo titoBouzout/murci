@@ -1360,7 +1360,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 FsRequest::ReloadFile { path, binary, encoding, was, known, asked } => {
                     let converted = matches!((encoding, &was), (Some(enc), Some(was)) if now_utf8(&path, enc, was));
                     let encoding = encoding.filter(|_| !converted);
-                    let read = read_file(&path, binary, encoding);
+                    let had = was.as_ref().map_or(0, Rope::len_bytes);
+                    let read = read_written(&path, had, || read_file(&path, binary, encoding));
                     // The read took as long as it took, and the file may have
                     // been written again while it ran. Whatever arrived
                     // meanwhile is taken in here: if any of it names this file,
@@ -1420,7 +1421,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 // information the bytes carry, and a modal question is not asked
                 // about a file that came back exactly as the buffer has it.
                 FsRequest::CheckFile { path, binary, encoding, known } => {
-                    let read = read_file(&path, binary, encoding);
+                    let read = read_written(&path, usize::MAX, || read_file(&path, binary, encoding));
                     // And the same again: a question about a version of the
                     // file that has already been overwritten is not asked.
                     queue.extend(rx.try_iter());
@@ -2196,6 +2197,33 @@ fn now_utf8(path: &Path, enc: crate::state::encoding::Enc, was: &Rope) -> bool {
     let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
     std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && utf8(&bytes))
         && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| !utf8(&bytes))
+}
+
+/// Read a file somebody may be halfway through writing, empty or cut short.
+/// One with less in it than there was is read again until it stands still, or
+/// until it plainly will not.
+fn read_written(
+    path: &Path,
+    had: usize,
+    read: impl Fn() -> std::io::Result<Option<FileText>>,
+) -> std::io::Result<Option<FileText>> {
+    const REST: Duration = Duration::from_millis(20);
+    const TRIES: usize = 10;
+    let stamp = || std::fs::metadata(path).ok().map(|meta| (meta.len(), meta.modified().ok()));
+    let mut was = stamp();
+    for _ in 0..TRIES {
+        let found = read();
+        if !matches!(&found, Ok(Some(file)) if file.rope.len_bytes() < had) {
+            return found;
+        }
+        std::thread::sleep(REST);
+        let is = stamp();
+        if is == was {
+            return found;
+        }
+        was = is;
+    }
+    read()
 }
 
 /// The file's text, or `None` when it has none: a binary.

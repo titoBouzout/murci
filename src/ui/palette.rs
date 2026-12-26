@@ -61,7 +61,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     // behind.
     let shown = matches.len().min(rows_shown);
     let screen = ui.ctx().content_rect();
-    let width = metrics.palette_width.min(screen.width() - 16.0);
+    let width = metrics.palette_width.min(screen.width() - 16.0).max(0.0);
     // Directly under the tab bar, centred on the text it is about: an offset
     // down the screen made it look dropped there at random, and the two edges
     // it lines up with are the ones already on screen.

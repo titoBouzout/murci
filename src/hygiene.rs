@@ -54,22 +54,18 @@ fn nothing_committed_names_one_machine() {
     // What this machine is called: the home folder, this checkout, and the
     // folders it sits in — the disk a checkout lives on is as personal as the
     // home folder above it. Not a bare top-level folder, which is everybody's
-    // and is what an example path in a test is made of. Three components, so
-    // this comment cannot name one either: the check reads the file it is
-    // written in.
-    let mut names: Vec<String> = Vec::new();
-    if let Ok(home) = std::env::var("HOME")
-        && home.matches('/').count() >= 2
-    {
-        names.push(home);
-    }
-    let mut dir = Some(root());
-    while let Some(d) = dir {
-        if d.components().count() >= 3 {
-            names.push(d.to_string_lossy().into_owned());
-        }
-        dir = d.parent();
-    }
+    // and is what an example path in a test is made of.
+    let is_personal = |dir: &&std::path::Path| {
+        dir.components().filter(|part| matches!(part, std::path::Component::Normal(_))).count() >= 2
+    };
+    let home = ["HOME", "USERPROFILE"].map(|name| std::path::PathBuf::from(std::env::var_os(name).unwrap_or_default()));
+    let names: Vec<String> = home
+        .iter()
+        .map(std::path::PathBuf::as_path)
+        .chain(root().ancestors())
+        .filter(is_personal)
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .collect();
     assert!(!names.is_empty(), "no machine-specific path to check for");
 
     let mut found = Vec::new();
