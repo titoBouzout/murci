@@ -98,6 +98,12 @@ why, and `cargo build -j16` overrides it.
 `Ctrl+P` (`⌘P`) goes to a file. **Edit Settings…** in the palette is a page with
 every setting on it.
 
+From a shell, `murci src/main.rs:12:3` opens a file at a line and a column,
+`murci folder` a folder, and `… | murci -` what comes through the pipe.
+`--new-window` (`-n`) opens them in a window of their own, and `--wait` (`-w`)
+returns once the files are closed, which is what `$EDITOR` and git's
+`core.editor` want: `murci --wait`.
+
 Some things use a program of yours when there is one: `git`, formatters,
 language servers already installed, and `curl` for spelling and grammar and for
 **Update Sublime Syntaxes…**. Spelling and grammar need a LanguageTool

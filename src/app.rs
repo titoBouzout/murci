@@ -110,7 +110,7 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         settings: crate::user::settings::Read,
         mut session: Option<Session>,
-        args: Vec<std::path::PathBuf>,
+        launch: crate::launch::Launch,
     ) -> Self {
         let (workers, inbox) = Workers::new();
         // A worker reply is only seen by a frame, so a worker reply has to be
@@ -185,8 +185,6 @@ impl App {
             }
         } });
 
-        let files: Vec<_> = args.iter().filter(|p| !p.is_dir()).cloned().collect();
-        let named_folder = args.iter().any(|p| p.is_dir());
 
         // Arguments beat the session: asking for something specific should not
         // also drag along whatever happened to be open last time. The window
@@ -202,7 +200,7 @@ impl App {
             app.state
                 .apply(Action::WindowGeometry(first, geometry), &app.workers);
         }
-        let wanted = !named_folder && files.is_empty();
+        let wanted = launch.is_bare();
         if !wanted && let Some(session) = session.take() {
             app.state.restore_unsaved(session, &app.workers);
         }
@@ -238,11 +236,11 @@ impl App {
         // somebody's home and offers it to the next search. Nothing worth
         // showing means no root, and the file opens under no folder — which
         // is honest, and what `AppState::root_for` is written to survive.
-        let named: Vec<std::path::PathBuf> = args.iter().filter(|p| p.is_dir()).cloned().collect();
+        let named: Vec<std::path::PathBuf> = launch.folders().map(std::path::Path::to_path_buf).collect();
         let roots: Vec<std::path::PathBuf> = match named.is_empty() {
-            true => std::env::current_dir()
-                .ok()
+            true => crate::launch::folder()
                 .filter(|dir| crate::state::worth_showing(dir) && !is_where_programs_are(dir))
+                .map(std::path::Path::to_path_buf)
                 .into_iter()
                 .collect(),
             false => named,
@@ -254,12 +252,13 @@ impl App {
             app.state.apply(Action::ShowTreeRoot { path, window: None, reveal: None }, &app.workers);
         }
 
-        if files.is_empty() {
-            app.state.open_blank();
-        } else {
-            for path in files {
-                app.state.apply(open_named(path), &app.workers);
-            }
+        for named in launch.files() {
+            app.state.open_named(named, &app.workers);
+        }
+        match launch.text {
+            Some(text) => app.state.apply(Action::RestoreBuffer { path: None, text }, &app.workers),
+            None if launch.named.iter().all(|named| named.what == crate::launch::What::Folder) => app.state.open_blank(),
+            None => {}
         }
 
         app
@@ -273,15 +272,6 @@ fn is_where_programs_are(dir: &std::path::Path) -> bool {
     let dir = crate::disk::real(dir).unwrap_or_else(|_| dir.to_path_buf());
     std::env::current_exe().and_then(|exe| crate::disk::real(&exe)).is_ok_and(|exe| exe.parent() == Some(&dir))
         || system.and_then(|system| crate::disk::real(&system).ok()).is_some_and(|system| dir.starts_with(system))
-}
-
-/// Open a file somebody named, making the buffer for it when there is none.
-/// Looks at the disk, so not from the frame loop.
-pub fn open_named(path: std::path::PathBuf) -> Action {
-    match path.exists() {
-        true => Action::OpenPath(path),
-        false => Action::OpenNew(crate::disk::real_folder(&std::path::absolute(&path).unwrap_or(path))),
-    }
 }
 
 /// A session with what the compositor calls this set of windows, which is the
@@ -341,6 +331,9 @@ fn window_title(state: &AppState, id: WindowId) -> String {
         })
     })
 }
+
+/// The name of the desktop entry, which every window says it belongs to.
+pub const APP_ID: &str = "murci";
 
 /// How big the settings window opens, in logical pixels. Smaller than a window
 /// you work in on purpose: it is a page about the editor, read next to the
@@ -810,6 +803,9 @@ impl eframe::App for App {
                     false => [700.0, 420.0],
                 })
                 .with_title(window_title(state, id))
+                // What the desktop knows the first one by, for its icon and
+                // its place in the task bar.
+                .with_app_id(APP_ID)
                 // Whatever the first window wears, so a second one is the same
                 // program rather than a differently-shaped one — and a window
                 // is built with its decorations, so this is not a preference a
@@ -1134,6 +1130,12 @@ impl eframe::App for App {
         // Showing it is not enough if the user is looking somewhere else — or
         // has the window minimized, which is what a file manager's double
         // click most often arrives on top of.
+        // Wayland's leave to come forward, taken by the focus below or by the
+        // window about to be made, and no good to any frame but this one.
+        let activation = state.activation.take();
+        let is_let = activation.is_some();
+        #[cfg(target_os = "linux")]
+        winit::platform::wayland::set_activation_token(activation);
         if let Some(id) = state.should_raise.take() {
             let viewport = viewport_of(state, id);
             // Un-minimize first: a window nobody can see cannot usefully be
@@ -1145,14 +1147,13 @@ impl eframe::App for App {
             // cannot raise itself or un-minimize itself at all — the protocol
             // has no request for either, and winit's are documented no-ops. A
             // window can only be *activated* with a token issued for a user
-            // action, and the user's action happened in the file manager, in
-            // the process that handed us the launch and exited. So the most
+            // action, which a launch brings from the desktop. Without one the most
             // that can be said from here is that this window wants attention:
             // the compositor raises it if it is willing to, and marks it in
             // the task bar if it is not. Asked only on Wayland, because
             // elsewhere the focus above has already worked and a window in
             // front demanding attention is a window flashing at nobody.
-            if wayland {
+            if wayland && !is_let {
                 ctx.send_viewport_cmd_to(
                     viewport,
                     egui::ViewportCommand::RequestUserAttention(

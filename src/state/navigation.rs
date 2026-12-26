@@ -469,15 +469,22 @@ impl AppState {
 
     /// Apply a jump once the target file actually has a tab.
     pub(super) fn resolve_pending_goto(&mut self) {
-        let Some((path, line, col, utf16)) = self.pending_goto.clone() else {
-            return;
-        };
-        let Some(doc_id) = self.doc_by_path(&path) else { return };
-        let Some(index) = self.tab_of_doc(doc_id) else { return };
+        for goto in std::mem::take(&mut self.pending_goto) {
+            if !self.go_to(&goto) {
+                self.pending_goto.push(goto);
+            }
+        }
+    }
+
+    /// Whether the file is here to go to a place in.
+    fn go_to(&mut self, (path, line, col, utf16): &(PathBuf, usize, usize, bool)) -> bool {
+        let (line, col) = (*line, *col);
+        let Some(doc_id) = self.doc_by_path(path) else { return false };
+        let Some(index) = self.tab_of_doc(doc_id) else { return false };
         self.win_mut().active_tab = Some(index);
-        let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { return };
+        let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { return false };
         let pos = self.docs.get(doc_id).map(|d| {
-            if utf16 {
+            if *utf16 {
                 d.char_of_lsp(line, col)
             } else {
                 let (start, end) = d.line_range(line.min(d.len_lines().saturating_sub(1)));
@@ -492,7 +499,7 @@ impl AppState {
             // happened to come in through.
             view.center_cursor = true;
         }
-        self.pending_goto = None;
+        true
     }
 
     /// Everything the carets are standing on, handed to the worker that can
@@ -664,7 +671,7 @@ impl AppState {
         for root in self.folders() {
             base(Some(root));
         }
-        base(std::env::current_dir().ok());
+        base(crate::launch::folder().map(Path::to_path_buf));
         bases
     }
 
@@ -954,7 +961,7 @@ impl AppState {
                 if let Some(root) = from.filter(|_| !told) {
                     self.senders.insert(path.clone(), root);
                 }
-                self.pending_goto = Some((path.clone(), line, col, utf16));
+                self.pending_goto = vec![(path.clone(), line, col, utf16)];
                 self.open_path(path, w);
                 self.resolve_pending_goto();
     }

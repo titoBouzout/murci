@@ -592,6 +592,12 @@ struct Journal {
     writing: bool,
 }
 
+/// A launch elsewhere that waits until these files are closed here.
+struct Awaited {
+    files: Vec<PathBuf>,
+    _waiter: action::Waiter,
+}
+
 pub struct AppState {
     /// One map for the whole program, not one per window: that is what makes a
     /// file open in two windows one rope rather than two, and it is why windows
@@ -945,7 +951,11 @@ pub struct AppState {
     git_asks: HashSet<PathBuf>,
     /// A jump requested before its file finished loading: path, line, column
     /// and whether that column counts UTF-16 units rather than characters.
-    pending_goto: Option<(PathBuf, usize, usize, bool)>,
+    pending_goto: Vec<(PathBuf, usize, usize, bool)>,
+    /// Those waiting for the files they had opened here to be closed.
+    held: Vec<Awaited>,
+    /// The desktop's leave to come forward, for the window to raise.
+    pub activation: Option<String>,
     /// The files a language server sent somebody to, each with the root of the
     /// one that did: see [`root_of`](Self::root_of). Kept past the tab, so that
     /// a file gone back to is still that server's.
@@ -1341,7 +1351,9 @@ impl Default for AppState {
             opening: HashMap::new(),
             linking: HashSet::new(),
             git_asks: HashSet::new(),
-            pending_goto: None,
+            pending_goto: Vec::new(),
+            held: Vec::new(),
+            activation: None,
             senders: HashMap::new(),
             projects: HashMap::new(),
             unasked: Vec::new(),
@@ -2544,9 +2556,7 @@ impl AppState {
         self.choices_wanted.remove(path);
         self.senders.remove(path);
         self.reopening.retain(|(_, at), _| at != path);
-        if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
-            self.pending_goto = None;
-        }
+        self.pending_goto.retain(|goto| goto.0 != path);
         let nowhere = |at: &Option<PathBuf>| at.as_deref() == Some(path) && self.doc_by_path(path).is_none();
         if self.goto_after.as_ref().is_some_and(|(at, _)| nowhere(at)) {
             self.goto_after = None;
@@ -2554,6 +2564,14 @@ impl AppState {
         // A file that will never land is one fewer read a restoring window is
         // waiting on, and it may have been the last.
         self.settle_pending_active();
+        self.release_held();
+    }
+
+    /// Let go on those none of whose files is open any more, or on its way.
+    fn release_held(&mut self) {
+        let mut held = std::mem::take(&mut self.held);
+        held.retain(|held| held.files.iter().any(|path| self.opening.contains_key(path) || self.doc_by_path(path).is_some()));
+        self.held = held;
     }
 
     fn doc_by_path(&self, path: &Path) -> Option<DocId> {
@@ -2677,7 +2695,7 @@ impl AppState {
             // forward with it. Asked *after* the action, so the one that lands
             // the jump is noted: that is the arrival, and until it is on the
             // trail there is nothing behind the place we jumped to.
-            if !navigating && self.pending_goto.is_none() {
+            if !navigating && self.pending_goto.is_empty() {
                 self.note_jump(before);
             }
             self.note_pane(pane);
@@ -3111,7 +3129,7 @@ impl AppState {
             Action::ShrinkSelection(view) => self.shrink_selection(view),
             Action::Acknowledgements => self.acknowledgements(w),
             Action::ShowText { label, text, syntax } => self.show_text(label, text, syntax, w),
-            Action::OpenNew(path) => self.open_new(path, w),
+            Action::Launched { launch, held } => self.launched(*launch, held, w),
             Action::RestoreBuffer { path, text } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
@@ -3590,7 +3608,6 @@ impl AppState {
                 self.replace_when_ready(w);
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
-            Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)
@@ -5465,6 +5482,11 @@ impl AppState {
         // Said of files at names they no longer have: the server says it again
         // about the new ones.
         self.elsewhere.retain(|path, _| moved_path(path).is_none());
+        for path in self.held.iter_mut().flat_map(|held| &mut held.files) {
+            if let Some(new) = moved_path(path) {
+                *path = new;
+            }
+        }
         // The tabs of results showing lines under it, open or not.
         self.links_moved(&moved_path);
         if moved.is_empty() {
@@ -5995,6 +6017,7 @@ impl AppState {
         }
         w.highlight.drop_doc(doc);
         w.prose.drop_doc(doc);
+        self.release_held();
         true
     }
 

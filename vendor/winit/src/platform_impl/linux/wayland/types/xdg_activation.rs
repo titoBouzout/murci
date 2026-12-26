@@ -18,6 +18,18 @@ use crate::platform_impl::wayland::state::WinitState;
 use crate::platform_impl::WindowId;
 use crate::window::ActivationToken;
 
+/// MURCI PATCH: the token another process was launched with and handed over,
+/// for the next window raised or made. Spent by the first that takes it.
+static TOKEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn set_token(token: Option<String>) {
+    *TOKEN.lock().unwrap() = token;
+}
+
+pub fn take_token() -> Option<String> {
+    TOKEN.lock().unwrap().take()
+}
+
 pub struct XdgActivationState {
     xdg_activation: XdgActivationV1,
 }

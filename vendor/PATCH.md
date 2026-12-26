@@ -167,6 +167,13 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    A compositor without the global binds nothing and every line of it does
    nothing.
 
+9. **`types/xdg_activation.rs`**, **`window/mod.rs`**, **`platform/wayland.rs`**
+   — `set_activation_token`, and the token used by the next `focus_window` or
+   the next window made. Upstream's `focus_window` does nothing here, and it
+   takes a token only for a window being made, by the attributes `eframe`
+   builds. A launch handed to a running editor brings the desktop's token, and
+   without it the window can only ask for attention.
+
 Reading the list, and writing the answer to a target that asks for one, both
 happen on the event loop's own thread, so both are bounded: `poll` with a
 500 ms deadline, and a peer that never reads or never writes loses its drop

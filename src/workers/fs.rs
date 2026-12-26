@@ -145,6 +145,8 @@ pub enum FsRequest {
     /// deleted and recreated has the same path and a different inode, so the
     /// watch on it is dead even though nothing about the set has changed.
     Rewatch,
+    /// Look at this disk over and over instead: no watch will tell of it.
+    Check,
     /// Whether the user is in one of the windows. See `Checker::attend`.
     Attend(bool),
     Create { path: PathBuf, dir: bool },
@@ -751,6 +753,9 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                         if is_away {
                             lanes.send(disk.clone(), FsRequest::Attend(false));
                         }
+                        if disks.is_remote(&disk) {
+                            lanes.send(disk.clone(), FsRequest::Check);
+                        }
                         lanes.send(disk, FsRequest::Watch { scope, dirs, files });
                     }
                 }
@@ -996,8 +1001,8 @@ impl Watches {
 
     /// Install the difference. The live watches `rearm` says are dropped first,
     /// for when the paths are the same but the inodes behind them may not be.
-    fn apply(&mut self, debouncer: Option<&mut FsDebouncer>, rearm: impl Fn(&Path) -> bool) {
-        let Some(d) = debouncer else { return };
+    /// `false` when the system has no more watches to give.
+    fn apply(&mut self, d: &mut FsDebouncer, rearm: impl Fn(&Path) -> bool) -> bool {
         for path in self.installed.extract_if(|path| rearm(path)) {
             // An error is a watch that went with its folder.
             let _ = d.unwatch(&path);
@@ -1009,10 +1014,16 @@ impl Watches {
         }
         for path in add {
             // One watch per directory, non-recursive, installed in O(1).
-            if d.watch(&path, RecursiveMode::NonRecursive).is_ok() {
-                self.installed.insert(path);
+            match d.watch(&path, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.installed.insert(path);
+                }
+                Err(error) if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) => return false,
+                // Gone, or not to be read: it is asked for again when it is back.
+                Err(_) => {}
             }
         }
+        true
     }
 }
 
@@ -1036,18 +1047,7 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
             // has to be asked again, because nothing else will ever mention it.
             let lost = match &res {
                 Ok(events) => events.iter().any(|e| e.need_rescan()),
-                Err(errors) => {
-                    for error in errors {
-                        if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-                            let _ = watch_actions.send(Action::Error(
-                                "the system ran out of file watches: changes on \
-                                 disk may go unnoticed"
-                                    .into(),
-                            ));
-                        }
-                    }
-                    true
-                }
+                Err(_) => true,
             };
             if lost {
                 let _ = watch_actions.send(Action::FsLostTrack);
@@ -1146,7 +1146,8 @@ fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, a
 }
 
 /// With a `checker` nothing is watched: it looks, between one request and the
-/// next. On this thread, so that a folder has been looked at by the time the
+/// next. So it is on Windows, on a disk other machines write on, which no
+/// system tells of, and where there are no watches left to take. On this thread, so that a folder has been looked at by the time the
 /// listing asked for after it is read.
 fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
     let mut row: Option<Reporter> = None;
@@ -1193,6 +1194,9 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     }
                     watches.declare(scope, dirs, files);
                     *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
+                }
+                FsRequest::Check => {
+                    checker.get_or_insert_default();
                 }
                 FsRequest::Rewatch => rearm = true,
                 FsRequest::Attend(here) => {
@@ -1264,21 +1268,25 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
-        match &mut checker {
-            Some(checker) => {
-                let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
-                let _turn = take(&turn);
-                checker.want(&wanted.whole, &wanted.files);
-                if rearm {
-                    checker.hurry();
-                }
+        if checker.is_none() {
+            let is_wanted = debouncer.is_some() || !watches.diff().1.is_empty();
+            if debouncer.is_none() && is_wanted {
+                debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
             }
-            None => {
-                if debouncer.is_none() && !watches.diff().1.is_empty() {
-                    debouncer = watcher(actions.clone(), interest.clone(), replaced.clone());
-                }
-                let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
-                watches.apply(debouncer.as_mut(), |dir| rearm || came_back.contains(dir));
+            let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
+            let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || came_back.contains(dir)));
+            // Every watch the system allows is taken, by whichever programs.
+            if is_wanted && !is_watched {
+                checker = Some(Checker::default());
+            }
+        }
+        if let Some(checker) = &mut checker {
+            debouncer = None;
+            let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
+            let _turn = take(&turn);
+            checker.want(&wanted.whole, &wanted.files);
+            if rearm {
+                checker.hurry();
             }
         }
         for path in listings {
@@ -1482,6 +1490,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 FsRequest::ListDir(_)
                 | FsRequest::Watch { .. }
                 | FsRequest::Rewatch
+                | FsRequest::Check
                 | FsRequest::Attend(_)
                 | FsRequest::FindProject { .. }
                 | FsRequest::GitHead(_) => {}
@@ -3376,6 +3385,39 @@ mod tests {
     #[cfg(unix)]
     fn saved(action: &Action, wanted: u64) -> bool {
         matches!(action, Action::FileSaved { save, .. } if *save == wanted)
+    }
+
+    /// What another machine writes on a disk nobody here is told of, so it is
+    /// looked at; one of this machine's own is watched.
+    #[test]
+    fn a_disk_of_another_machine_is_looked_at() {
+        fn told(rx: Receiver<FsRequest>, actions: Sender<Action>, _: Load, _: Turn) {
+            let mut is_checked = false;
+            for request in rx {
+                match request {
+                    FsRequest::Check => is_checked = true,
+                    FsRequest::Watch { dirs, .. } => {
+                        let _ = actions.send(Action::Status(format!("{} {is_checked}", dirs[0].display())));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let (tree, tree_rx) = crossbeam_channel::unbounded();
+        let trees = Lanes::new("fs-tree", "Listing folders", actions, told, Turns::default());
+        let table = "1 0 8:1 / / rw - ext4 a rw\n2 1 0:1 / /far rw - nfs4 b rw\n3 1 0:2 / /farther rw - fuse.sshfs c rw\n";
+        std::thread::spawn(move || route_tree(tree_rx, trees, move || Disks::from_table(table)));
+        let mut said = Vec::new();
+        for dir in ["/near/a", "/far/a", "/farther/a"] {
+            tree.send(FsRequest::Watch { scope: WatchScope::Tree, dirs: vec![dir.into()], files: Vec::new() }).unwrap();
+            while said.last().is_none_or(|last: &String| !last.starts_with(dir)) {
+                if let Action::Status(line) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    said.push(line);
+                }
+            }
+        }
+        assert_eq!(said, ["/near/a false", "/far/a true", "/farther/a true"]);
     }
 
     /// A save to a disk that answers does not wait for one that does not, which

@@ -66,6 +66,11 @@ impl Disks {
         self.mount_of(&at).0
     }
 
+    /// Whether another machine may change what is on it, unknown to this one.
+    pub fn is_remote(&self, disk: &Path) -> bool {
+        self.mount_of(disk).1
+    }
+
     fn mount_of(&self, path: &Path) -> (PathBuf, bool) {
         if self.mounts.is_empty() {
             return by_name(path);

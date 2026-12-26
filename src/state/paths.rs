@@ -195,6 +195,17 @@ fn bare(chars: &[char], col: usize) -> Option<(usize, usize)> {
     (to > from).then_some((from, to))
 }
 
+/// The name, the line and the column of `x.rs:42:5`, or of `x.rs:42`. A `:`
+/// with anything but digits after it is part of the name.
+pub fn placed(text: &str) -> Option<(&str, usize, Option<usize>)> {
+    let last = |text: &'_ str| text.rsplit_once(':').filter(|(head, _)| !head.is_empty()).and_then(|(head, tail)| Some((head.len(), tail.parse().ok()?)));
+    let (end, number) = last(text)?;
+    Some(match last(&text[..end]) {
+        Some((name, line)) => (&text[..name], line, Some(number)),
+        None => (&text[..end], number, None),
+    })
+}
+
 /// The raw run, cleaned: scheme off the front, sentence punctuation off the
 /// back, and any `:line:col` or `#Lline` split out of it.
 fn spec(raw: &str) -> Option<Spec> {
@@ -219,23 +230,12 @@ fn spec(raw: &str) -> Option<Spec> {
         (line, col) = (Some(number), rest);
         text = head.to_string();
     }
-    // Twice, so `x.rs:42:5` gives up the column and then the line. A `:` with
-    // anything but digits after it is part of the name and stops this. Skipped
-    // when a `#L` already said where to go: the place is named once.
-    if line.is_none() {
-        for slot in [&mut col, &mut line] {
-            let Some((head, tail)) = text.rsplit_once(':') else { break };
-            let Ok(n) = tail.parse::<usize>() else { break };
-            if head.is_empty() {
-                break;
-            }
-            *slot = Some(n);
-            text = head.to_string();
-        }
-    }
-    // Only a column came off: it was the line all along.
-    if line.is_none() {
-        line = col.take();
+    // Skipped when a `#L` already said where to go: the place is named once.
+    if line.is_none()
+        && let Some((head, at, across)) = placed(&text)
+    {
+        (line, col) = (Some(at), across);
+        text = head.to_string();
     }
     while text.ends_with(TRAILING) {
         text.pop();

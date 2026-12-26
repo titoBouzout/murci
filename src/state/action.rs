@@ -78,6 +78,11 @@ pub enum ClipOp {
     Paste,
 }
 
+/// The other end of a launch that waits, which goes on when this is dropped.
+pub struct Waiter {
+    pub _stream: Box<dyn Send>,
+}
+
 pub enum Action {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -436,9 +441,8 @@ pub enum Action {
     /// claimed like any other open, but never read, because the session file
     /// holds the newer text.
     RestoreBuffer { path: Option<PathBuf>, text: String },
-    /// An empty buffer for a file that is not there yet: a name given on the
-    /// command line. Saving it makes the file.
-    OpenNew(PathBuf),
+    /// What another launch of the editor asked for, and the one waiting for it.
+    Launched { launch: Box<crate::launch::Launch>, held: Option<Waiter> },
     OpenPath(PathBuf),
     /// Open several at once — what the sidebar's selection resolves to.
     OpenPaths(Vec<PathBuf>),
@@ -1096,9 +1100,6 @@ pub enum Action {
     /// The same for a path somebody asked to open, with what the disk says it
     /// is: a folder, or a file by the one name it is known by here.
     PathFound { asked: PathBuf, path: PathBuf, folder: bool, elsewhere: bool },
-    /// Bring this window to the front: another one sent us a file it does not
-    /// hold, and the user is looking at that other window.
-    RaiseWindow,
     FsChanged(Vec<(PathBuf, crate::workers::lsp::Touch)>),
     /// Files that hold the query, with their lines, in walk order.
     SearchResults { generation: u64, files: Vec<crate::state::found::FileHits>, left_out: crate::state::found::LeftOut, done: bool },

@@ -5,6 +5,7 @@ mod app;
 mod disk;
 mod git;
 mod keymap;
+mod launch;
 mod panels;
 mod state;
 mod syntax;
@@ -42,28 +43,14 @@ fn main() -> eframe::Result<()> {
     // on the way out, or a language server. Windows are viewports of one
     // process and cost nothing, so there is nothing a second process was for.
     //
-    // Absolute paths only: the process on the other end has a working
+    // Real, absolute names only: the process on the other end has a working
     // directory of its own.
-    // Read once, and handed to `App::new` as they were typed: the sidebar shows
-    // a folder by the name it was given, symlink and all.
-    let args: Vec<std::path::PathBuf> = std::env::args_os()
-        .skip(1)
-        .map(|arg| match arg.into_string() {
-            Ok(arg) => app::path_arg(&arg),
-            // A name that is not text is still a file's name.
-            Err(arg) => arg.into(),
-        })
-        // A name with nothing at it is a file to make, in a folder that is
-        // there. Anything else that is not a path is not for us.
-        .filter(|path| path.exists() || (!path.as_os_str().as_encoded_bytes().starts_with(b"-") && makeable(path)))
-        .collect();
-    let absolute: Vec<std::path::PathBuf> = args
-        .iter()
-        .map(|path| crate::disk::real(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.clone()))
-        .collect();
-    if workers::ipc::handoff(&absolute) {
+    let mut launch = launch::Launch::parse(std::env::args_os().skip(1), piped, cfg!(windows));
+    launch.token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    if workers::ipc::handoff(&launch) {
         return Ok(());
     }
+    launch::leave_folder();
 
     // Handed on whole, complaints included: the running editor has a status
     // line to say them on, and does not read the files again.
@@ -101,6 +88,7 @@ fn main() -> eframe::Result<()> {
             .with_maximized(geometry.maximized)
             .with_min_inner_size([700.0, 420.0])
             .with_title(crate::state::window::NAME)
+            .with_app_id(app::APP_ID)
             // No title bar by default: the tab strip is one. It carries the
             // window's close button and the blank end of it drags the window,
             // which is the whole of what a title bar does — and a second bar
@@ -129,9 +117,9 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "murci",
+        app::APP_ID,
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, session, args)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, session, launch)))),
     );
 
     // Drivers with no OpenGL, nearly always: a remote desktop, a bare machine.
@@ -150,10 +138,13 @@ fn main() -> eframe::Result<()> {
     result
 }
 
-/// Whether a file could be made here: it has a name, in a folder that exists.
-fn makeable(path: &std::path::Path) -> bool {
-    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
-    path.file_name().is_some() && folder.is_none_or(|folder| folder.is_dir())
+/// What is on the other end of the pipe, to its end.
+fn piped() -> String {
+    let mut bytes = Vec::new();
+    if let Err(error) = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes) {
+        eprintln!("murci: the pipe ended early: {error}");
+    }
+    String::from_utf8(bytes).unwrap_or_else(|not_text| String::from_utf8_lossy(not_text.as_bytes()).into_owned())
 }
 
 /// Become the editor again, with the arguments this one was given.
@@ -168,7 +159,11 @@ fn restart() {
         return;
     };
     let mut command = std::process::Command::new(exe);
-    command.args(std::env::args_os().skip(1));
+    // The pipe was read, and what came through it is in the session.
+    command.args(std::env::args_os().skip(1).filter(|arg| arg != "-"));
+    if let Some(folder) = launch::folder() {
+        command.current_dir(folder);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

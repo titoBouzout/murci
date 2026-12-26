@@ -932,6 +932,15 @@ mod tests {
              next window, which main.rs and app.rs pass between runs"
         );
 
+        // And the leave to come forward that a launch brings.
+        let activation = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/types/xdg_activation.rs");
+        assert!(
+            activation.contains("MURCI PATCH")
+                && window.matches("xdg_activation::take_token").count() == 2
+                && platform.contains("pub fn set_activation_token"),
+            "vendor/winit no longer raises a window with the token of a launch"
+        );
+
         // The feature the parser needs, which is `x11`'s upstream and is the
         // one line of `Cargo.toml` the patch touches: without it a build of
         // this crate with `wayland` and no `x11` stops compiling.

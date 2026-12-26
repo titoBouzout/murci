@@ -31,7 +31,7 @@ use crate::window::{
 use super::event_loop::sink::EventSink;
 use super::output::MonitorHandle;
 use super::state::WinitState;
-use super::types::xdg_activation::XdgActivationTokenData;
+use super::types::xdg_activation::{self, XdgActivationTokenData};
 use super::{ActiveEventLoop, WaylandError, WindowId};
 
 pub(crate) mod state;
@@ -173,10 +173,12 @@ impl Window {
         }
 
         // Activate the window when the token is passed.
+        // MURCI PATCH: or when the program was handed one for its next window.
+        let token = attributes.platform_specific.activation_token.map(|token| token.token);
         if let (Some(xdg_activation), Some(token)) =
-            (xdg_activation.as_ref(), attributes.platform_specific.activation_token)
+            (xdg_activation.as_ref(), token.or_else(xdg_activation::take_token))
         {
-            xdg_activation.activate(token.token, &surface);
+            xdg_activation.activate(token, &surface);
         }
 
         // MURCI PATCH: ask for this window's place back, which has to
@@ -636,7 +638,14 @@ impl Window {
     }
 
     #[inline]
-    pub fn focus_window(&self) {}
+    pub fn focus_window(&self) {
+        // MURCI PATCH: with leave from the desktop a window does come forward.
+        if let (Some(xdg_activation), Some(token)) =
+            (self.xdg_activation.as_ref(), xdg_activation::take_token())
+        {
+            xdg_activation.activate(token, self.surface());
+        }
+    }
 
     #[inline]
     pub fn surface(&self) -> &WlSurface {

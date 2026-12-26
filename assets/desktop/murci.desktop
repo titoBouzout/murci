@@ -10,9 +10,9 @@ Categories=Development;TextEditor;
 Keywords=code;editor;text;programming;source;
 StartupNotify=true
 StartupWMClass=murci
-MimeType=text/plain;text/x-rust;text/x-python;text/javascript;application/json;text/html;text/css;text/markdown;text/x-toml;inode/directory;
-Actions=NewWindow;
+MimeType=text/plain;text/x-rust;text/x-python;text/javascript;application/json;text/html;text/css;text/markdown;text/x-toml;
+Actions=new-window;
 
-[Desktop Action NewWindow]
+[Desktop Action new-window]
 Name=New Window
-Exec=@BIN@
+Exec=@BIN@ --new-window

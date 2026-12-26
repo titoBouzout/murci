@@ -605,8 +605,8 @@ fn platform_dir(config: bool) -> Option<PathBuf> {
 /// Where the user's files live: `user/` inside the install, or the platform's
 /// config directory when there is no writable install folder.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("MURCI_USER_DIR") {
-        return Some(PathBuf::from(path));
+    if let Some(path) = crate::launch::path_of_variable("MURCI_USER_DIR") {
+        return Some(path);
     }
     match portable_root() {
         Some(root) => Some(root.join("user")),
@@ -687,8 +687,8 @@ pub fn subprocess_dir() -> Option<PathBuf> {
 /// it is `servers/` beside the binary rather than inside the user folder —
 /// `$MURCI_SERVERS_DIR` overrides it.
 pub fn servers_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("MURCI_SERVERS_DIR") {
-        return Some(PathBuf::from(path));
+    if let Some(path) = crate::launch::path_of_variable("MURCI_SERVERS_DIR") {
+        return Some(path);
     }
     match portable_root() {
         Some(root) => Some(root.join("servers")),
@@ -717,8 +717,8 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
 
 /// `$MURCI_KEYMAP` still wins, so an existing override keeps working.
 pub fn keymap_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("MURCI_KEYMAP") {
-        return Some(PathBuf::from(path));
+    if let Some(path) = crate::launch::path_of_variable("MURCI_KEYMAP") {
+        return Some(path);
     }
     dir().map(|d| d.join(KEYMAP))
 }

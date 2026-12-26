@@ -1,6 +1,7 @@
 //! Windows, the tabs that move between them, and the settings page.
 
 use super::*;
+use action::Waiter;
 
 impl AppState {
     /// A view onto a document, with nothing yet to say about how it draws.
@@ -217,6 +218,79 @@ impl AppState {
         id
     }
 
+    // ---- another launch ----------------------------------------------------
+
+    /// Do what another launch of the editor asked for, here. A folder gets a
+    /// window of its own, or the one already showing it; a file goes where it
+    /// is open, or where its folder is on show.
+    pub(super) fn launched(&mut self, launch: crate::launch::Launch, held: Option<Waiter>, w: &Workers) {
+        let files: Vec<PathBuf> = launch.files().map(|named| named.path.clone()).collect();
+        let has_folder = launch.folders().next().is_some();
+        for folder in launch.folders() {
+            let showing = self.recent_window(|win| !launch.new_window && win.tree.is_root(folder));
+            match showing {
+                Some(id) => self.window = id,
+                None => {
+                    self.window = self.open_window();
+                    self.open_folder(folder.to_path_buf(), w);
+                }
+            }
+        }
+        if !has_folder && (launch.new_window || launch.is_bare()) {
+            self.window = self.open_window();
+        }
+        let is_placed = has_folder || launch.new_window;
+        self.pending_goto.clear();
+        for named in launch.files() {
+            if !is_placed {
+                self.window = self.window_for(&named.path);
+            }
+            self.open_named(named, w);
+        }
+        if let Some(text) = launch.text {
+            self.apply(Action::RestoreBuffer { path: None, text }, w);
+        }
+        self.held.extend(held.map(|waiter| Awaited { files, _waiter: waiter }));
+        self.release_held();
+        self.activation = launch.token;
+        self.should_raise = Some(self.window);
+    }
+
+    /// Open a file named by a launch, at the place it named.
+    pub fn open_named(&mut self, named: &crate::launch::Named, w: &Workers) {
+        match named.what {
+            crate::launch::What::Missing => self.open_new(named.path.clone(), w),
+            _ => self.open_path(named.path.clone(), w),
+        }
+        if let Some((line, col)) = named.place {
+            self.pending_goto.push((named.path.clone(), line.saturating_sub(1), col.saturating_sub(1), false));
+            self.resolve_pending_goto();
+        }
+    }
+
+    /// The window a file from outside belongs in: one it is open in, else the
+    /// one whose folder is nearest above it, else where the user works.
+    fn window_for(&self, path: &Path) -> WindowId {
+        let doc = self.doc_by_path(path);
+        let has_it = |win: &Window| win.tabs.iter().any(|tab| doc.is_some() && self.views.get(&tab.id).map(|view| view.doc) == doc);
+        self.recent_window(has_it)
+            .or_else(|| {
+                let root = self.folder_containing(path)?;
+                self.recent_window(|win| win.tree.is_root(&root))
+            })
+            .or_else(|| self.work_window())
+            .unwrap_or(self.window)
+    }
+
+    /// The window last used of those like this.
+    fn recent_window(&self, is_like: impl Fn(&Window) -> bool) -> Option<WindowId> {
+        self.focus_order
+            .iter()
+            .copied()
+            .chain(self.windows.iter().map(|win| win.id))
+            .find(|id| self.win_by(*id).is_some_and(|win| win.settings.is_none() && is_like(win)))
+    }
+
     // ---- the settings window ---------------------------------------------
 
     /// Which window is the settings window, if one is up. One of it: it is a
@@ -232,16 +306,7 @@ impl AppState {
     /// the settings window. `None` only while the settings window is the only
     /// one there is, which `close_window` does not allow to happen.
     pub(super) fn work_window(&self) -> Option<WindowId> {
-        self.focus_order
-            .iter()
-            .copied()
-            .find(|id| self.win_by(*id).is_some_and(|win| win.settings.is_none()))
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .find(|win| win.settings.is_none())
-                    .map(|win| win.id)
-            })
+        self.recent_window(|_| true)
     }
 
     /// Show the settings window, or raise the one that is already up.

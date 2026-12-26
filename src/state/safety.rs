@@ -362,7 +362,7 @@ fn a_file_named_and_not_there_is_a_buffer_that_makes_it() {
     let (w, rx) = Workers::new();
     let mut state = AppState::default();
     let path = temp_path("not-there-yet");
-    state.apply(crate::app::open_named(path.clone()), &w);
+    state.open_named(&crate::launch::Named::of(path.clone()), &w);
     let tab = view_of(&state, &path);
     type_in(&mut state, &w, tab, "made");
     save(&mut state, &w);
@@ -609,7 +609,7 @@ fn a_new_file_named_through_a_link_is_named_as_an_open_one_is() {
     std::os::unix::fs::symlink(folder.join("real"), folder.join("link")).unwrap();
     let real = crate::disk::real(&folder).unwrap().join("real");
     for (named, is) in [("link/new.txt", "new.txt"), ("link/deep/new.txt", "deep/new.txt")] {
-        let Action::OpenNew(path) = crate::app::open_named(folder.join(named)) else { panic!("it is not there") };
+        let crate::launch::Named { path, what: crate::launch::What::Missing, .. } = crate::launch::Named::of(folder.join(named)) else { panic!("it is not there") };
         assert_eq!(path, real.join(is));
     }
 }
@@ -735,6 +735,111 @@ fn text_kept_for_a_file_outlives_a_folder_taking_its_name() {
     let tab = session::TabSession { path: Some(path), text: Some(Rope::from_str("pear")), ..Default::default() };
     state.restore_session(Session { tabs: vec![tab], ..Default::default() }, &w);
     until(&mut state, &w, &rx, "the text", |state| state.docs.values().any(|doc| doc.path.is_none() && doc.text == "pear" && doc.is_dirty()));
+}
+
+/// Something that is let go of when the files it waits for are closed.
+fn waiter() -> (action::Waiter, std::sync::Weak<()>) {
+    let stream = std::sync::Arc::new(());
+    let is_held = std::sync::Arc::downgrade(&stream);
+    (action::Waiter { _stream: Box::new(stream) }, is_held)
+}
+
+/// Whoever waits for a file goes on when it is closed here: whatever its name
+/// is by then, in the last of its tabs, and at once if it never opened.
+#[test]
+fn a_launch_that_waits_goes_on_when_its_files_are_closed() {
+    use crate::launch::{Launch, Named};
+    let (mut state, w, rx, paths) = opened(&[("message.txt", b"plum\n"), ("stays.txt", b"fig\n")]);
+    let ask = |path: &Path| Box::new(Launch { named: vec![Named::of(path.to_path_buf())], wait: true, ..Default::default() });
+    let close = |state: &mut AppState, path: &Path| {
+        let index = state.win().tabs.iter().position(|tab| state.doc_of(tab.id).unwrap().path.as_deref() == Some(path)).unwrap();
+        state.apply(Action::CloseTab(index), &w);
+    };
+    // Open already.
+    let (held, is_held) = waiter();
+    state.apply(Action::Launched { launch: ask(&paths[0]), held: Some(held) }, &w);
+    state.apply(Action::CloneTab(state.win().active_tab.unwrap()), &w);
+    let renamed = paths[0].with_file_name("renamed.txt");
+    crate::testing::rename(&paths[0], &renamed).unwrap();
+    state.apply(Action::PathMoved { from: paths[0].clone(), to: renamed.clone() }, &w);
+    close(&mut state, &renamed);
+    assert!(is_held.strong_count() == 1, "it is still open in the other tab");
+    close(&mut state, &renamed);
+    assert_eq!(is_held.strong_count(), 0);
+
+    // Read first, and one that is not there yet.
+    let missing = renamed.with_file_name("made.txt");
+    for path in [&renamed, &missing] {
+        let (held, is_held) = waiter();
+        state.apply(Action::Launched { launch: ask(path), held: Some(held) }, &w);
+        assert_eq!(is_held.strong_count(), 1);
+        until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(path).is_some());
+        assert_eq!(is_held.strong_count(), 1);
+        close(&mut state, path);
+        assert_eq!(is_held.strong_count(), 0, "{}", path.display());
+    }
+
+    // Gone between being asked for and being read.
+    let launch = ask(&renamed);
+    crate::workers::delete::file(&renamed).unwrap();
+    let (held, is_held) = waiter();
+    state.apply(Action::Launched { launch, held: Some(held) }, &w);
+    until(&mut state, &w, &rx, "the refusal", |_| is_held.strong_count() == 0);
+}
+
+/// A file from outside goes to the window with it or with its folder, not to
+/// the last one used, and a folder on show is not shown a second time.
+#[test]
+fn a_launch_goes_to_the_window_it_belongs_in() {
+    use crate::launch::{Launch, Named};
+    let root = temp_path("belongs");
+    for folder in ["orchard/shed", "garden"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    let root = crate::disk::real(&root).unwrap();
+    let file = root.join("orchard/shed/pear.txt");
+    std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let launch = |paths: &[PathBuf]| Launch { named: paths.iter().cloned().map(Named::of).collect(), ..Default::default() };
+    let launched = |state: &mut AppState, launch: Launch| {
+        state.apply(Action::Launched { launch: Box::new(launch), held: None }, &w);
+        let window = state.should_raise.take().unwrap();
+        state.apply(Action::FocusWindow(window), &w);
+        window
+    };
+    let orchard = launched(&mut state, launch(&[root.join("orchard")]));
+    until(&mut state, &w, &rx, "the folder", |state| state.tree().is_root(&root.join("orchard")));
+    let garden = launched(&mut state, launch(&[root.join("garden")]));
+    until(&mut state, &w, &rx, "the folder", |state| state.tree().is_root(&root.join("garden")));
+    assert_ne!(orchard, garden);
+    assert_eq!(launched(&mut state, launch(&[root.join("orchard")])), orchard);
+    assert_eq!(launched(&mut state, launch(&[root.join("garden")])), garden);
+    assert_eq!(state.windows().len(), 3);
+
+    let mut placed = launch(std::slice::from_ref(&file));
+    placed.named[0].place = Some((2, 3));
+    assert_eq!(launched(&mut state, placed.clone()), orchard);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&file).is_some());
+    let caret = |state: &AppState| state.views[&state.active_tab_id().unwrap()].cursor();
+    assert_eq!(caret(&state), 6);
+    placed.named[0].place = Some((3, 1));
+    assert_eq!(launched(&mut state, placed), orchard);
+    assert_eq!(caret(&state), 8, "open already, it goes to the place all the same");
+
+    // Asked for by name, a window of its own, whatever is on show.
+    let new = launched(&mut state, Launch { new_window: true, ..launch(std::slice::from_ref(&file)) });
+    assert!(![orchard, garden].contains(&new));
+    let new = launched(&mut state, Launch { new_window: true, ..launch(&[root.join("orchard")]) });
+    until(&mut state, &w, &rx, "the folder", |state| state.win_by(new).unwrap().tree.roots() == [root.join("orchard")]);
+    assert_eq!(state.windows().len(), 5);
+
+    // What came through a pipe is a buffer without a file, not saved.
+    let was = state.docs.len();
+    launched(&mut state, Launch { text: Some("piped".into()), ..Default::default() });
+    assert_eq!((state.docs.len(), state.windows().len()), (was + 1, 5));
+    let doc = state.doc_of(state.active_tab_id().unwrap()).unwrap();
+    assert!(doc.path.is_none() && doc.is_dirty() && doc.text == "piped");
 }
 
 /// Whatever is done to a text, with however many carets, undoing all of it is

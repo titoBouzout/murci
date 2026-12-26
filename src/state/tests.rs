@@ -9517,7 +9517,7 @@ aaaa bbbb cccc dddd";
             Action::RevealLocation { path: path.clone(), line: 30, col: 0, utf16: false, from: None },
             &w,
         );
-        assert!(state.pending_goto.is_some(), "still on its way");
+        assert!(!state.pending_goto.is_empty(), "still on its way");
         state.apply(
             Action::FileLoaded {
                 path: path.clone(),
@@ -9526,7 +9526,7 @@ aaaa bbbb cccc dddd";
             },
             &w,
         );
-        assert!(state.pending_goto.is_none(), "landed");
+        assert!(state.pending_goto.is_empty(), "landed");
         let landed = state.active_tab_id().unwrap();
         assert_ne!(landed, first, "in the file we jumped to");
 
@@ -9768,7 +9768,7 @@ aaaa bbbb cccc dddd";
         );
         assert_eq!(
             state.pending_goto,
-            Some((path, 40, 0, false)),
+            [(path, 40, 0, false)],
             "the file we were working in, at the line we were on"
         );
     }
@@ -12220,7 +12220,7 @@ fn main(el: DOMElement)
         state.apply(Action::OpenUnderCursors(view), &w);
         assert_eq!(
             state.pending_goto,
-            Some((PathBuf::from("/p/src/main.rs"), 41, 8, false))
+            [(PathBuf::from("/p/src/main.rs"), 41, 8, false)]
         );
 
         // An answer to a question that has been retyped since is dropped, not
@@ -13966,7 +13966,7 @@ fn main(el: DOMElement)
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("a\nb".into()) }, &w);
         assert_eq!(state.docs[state.views[&tab].doc].text.to_string(), "a\r\nb");
-        state.apply(Action::OpenNew(crate::testing::temp_path("not-yet.txt")), &w);
+        state.open_new(crate::testing::temp_path("not-yet.txt"), &w);
         let made = state.views[&state.active_tab_id().unwrap()].doc;
         assert_eq!(state.docs[made].line_ending, LineEnding::Crlf);
         for (text, ending) in [("a\n", LineEnding::Lf), ("a", LineEnding::Crlf), ("", LineEnding::Crlf), ("a\rb", LineEnding::Cr)] {

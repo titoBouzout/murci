@@ -37,7 +37,8 @@ use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Sender, unbounded};
 
-use crate::state::action::Action;
+use crate::launch::{Launch, Named, What};
+use crate::state::action::{Action, Waiter};
 
 pub struct IpcHandle {
     tx: Sender<Request>,
@@ -222,14 +223,10 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
 /// arguments over must never paint a frame, or starting the editor twice
 /// flashes a window that immediately disappears.
 ///
-/// The arguments must be absolute by the time they get here — the process on
-/// the other end has a working directory of its own, and `./notes.md` means
-/// something different there.
-///
 /// What it costs when nothing is running: one directory listing of `run/` and
 /// one refused connect per socket left behind by a process that crashed. Those
 /// are swept while we are looking at them, so the cost is not paid twice.
-pub fn handoff(args: &[PathBuf]) -> bool {
+pub fn handoff(launch: &Launch) -> bool {
     let Some(dir) = registry_dir() else {
         return false;
     };
@@ -237,49 +234,49 @@ pub fn handoff(args: &[PathBuf]) -> bool {
         return false;
     };
 
-    // A folder is a project and gets a window; the files then land in it,
-    // because the window that was just made is the one the process is in.
-    // Nothing at all is still a launch — the desktop icon, clicked again —
-    // and the answer to it is a window.
-    let mut messages: Vec<String> = args
-        .iter()
-        .filter(|path| path.is_dir())
-        .map(|path| format!("folder\t{}\n", written(path)))
-        .collect();
-    if messages.is_empty() && args.iter().all(|path| path.is_dir()) {
-        messages.push("new\n".into());
+    #[cfg(windows)]
+    let_forward(&peer);
+    // Nothing at all is still a launch, the desktop icon clicked again, and
+    // the answer to it is a window.
+    let Ok(message) = serde_json::to_string(launch) else {
+        return false;
+    };
+    let Some(mut stream) = meeting::connect(&peer).filter(|_| message.len() <= HEARD) else {
+        return false;
+    };
+    if !told(&mut stream, &format!("launch\t{message}\n")) {
+        return false;
     }
-    messages.extend(
-        args.iter()
-            .filter(|path| !path.is_dir())
-            // One that is not there yet is a file to make.
-            .map(|path| format!("{}\t{}\n", if path.exists() { "show" } else { "make" }, written(path))),
-    );
+    if launch.wait && launch.files().next().is_some() {
+        // However long it takes: it ends when they are closed, or the editor is.
+        let _ = stream.set_read_timeout(None);
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+    }
+    true
+}
 
-    // One connection per message, and the first one is the commitment: once
-    // the other process has been told to do something, doing it here as well
-    // would open the same thing twice. A peer that dies mid-launch costs the
-    // rest of the arguments, which is the same as having been killed a
-    // moment later.
-    let mut handed = false;
-    for message in messages {
-        if say(&peer, &message) {
-            handed = true;
-        } else if !handed {
-            return false;
-        }
+/// The longest line heard, which is a pipe's text and what goes with it.
+const HEARD: usize = 256 * 1024 * 1024;
+
+/// Windows lets only the program the user just started bring a window forward,
+/// unless that one says which other may.
+#[cfg(windows)]
+fn let_forward(peer: &Path) {
+    let pid = peer.file_stem().and_then(|name| name.to_str()?.strip_prefix("w-")?.parse().ok());
+    if let Some(pid) = pid {
+        // SAFETY: a call with a number in it; a process that is gone is an error nothing depends on.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
     }
-    handed
 }
 
 /// A path on one line, whatever is in its name: a newline or a byte that is
 /// not text would otherwise end the message or arrive as another file.
-fn written(path: &Path) -> String {
+pub fn written(path: &Path) -> String {
     const HELD: percent_encoding::AsciiSet = percent_encoding::CONTROLS.add(b'%');
     percent_encoding::percent_encode(path.as_os_str().as_encoded_bytes(), &HELD).to_string()
 }
 
-fn read_back(text: &str) -> PathBuf {
+pub fn read_back(text: &str) -> PathBuf {
     let bytes: Vec<u8> = percent_encoding::percent_decode_str(text).collect();
     #[cfg(unix)]
     return PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes));
@@ -318,8 +315,8 @@ fn live_peer(dir: &Path) -> Option<PathBuf> {
 /// editor that claims to keep everything in one folder cannot quietly keep
 /// this one somewhere else.
 fn registry_dir() -> Option<PathBuf> {
-    let dir = match std::env::var_os("MURCI_IPC_DIR") {
-        Some(dir) => PathBuf::from(dir),
+    let dir = match crate::launch::path_of_variable("MURCI_IPC_DIR") {
+        Some(dir) => dir,
         None => match crate::user::portable_root() {
             Some(root) => root.join("run"),
             None => {
@@ -452,13 +449,13 @@ fn sweep(dir: &Path, me: &Path) {
 const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn say(socket: &Path, message: &str) -> bool {
-    meeting::connect(socket).is_some_and(|stream| told(stream, message))
+    meeting::connect(socket).is_some_and(|mut stream| told(&mut stream, message))
 }
 
 /// Say a line and wait for the acknowledgement rather than assuming: a socket
 /// file whose process is gone can still accept a write into the void on some
 /// systems.
-fn told(mut stream: impl Read + Write, message: &str) -> bool {
+fn told(stream: &mut (impl Read + Write), message: &str) -> bool {
     let mut reply = [0u8; 3];
     stream.write_all(message.as_bytes()).is_ok()
         && stream.flush().is_ok()
@@ -549,34 +546,28 @@ mod port {
 }
 
 /// What another process was launched with, in the terms this one acts in.
-fn hear(mut stream: impl Read + Write, actions: &Sender<Action>) {
+fn hear(mut stream: impl Read + Write + Send + 'static, actions: &Sender<Action>) {
     let mut line = String::new();
-    if BufReader::new(&mut stream).read_line(&mut line).is_err() {
+    if BufReader::new((&mut stream).take(HEARD as u64 + 16)).read_line(&mut line).is_err() {
         return;
     }
-    let _ = stream.write_all(b"ok\n");
-    // `show` is also what a claim sends when the file being asked for is one
-    // of ours.
     let line = line.trim_end_matches('\n');
-    if let Some(path) = line.strip_prefix("make\t") {
-        let _ = actions.send(crate::app::open_named(read_back(path)));
-    } else if let Some(path) = line.strip_prefix("show\t") {
-        let _ = actions.send(Action::OpenPath(read_back(path)));
-    } else if let Some(path) = line.strip_prefix("folder\t") {
-        // A folder is a place to work, so it gets a window of its own: the
-        // window someone is working in keeps its tree and its tabs.
-        // `OpenFolder` rather than `AddTreeRoot` because a new window comes up
-        // showing what the one it came from shows — the wrong answer for a
-        // folder somebody just asked for by name, which would arrive with
-        // somebody else's projects beside it.
-        let _ = actions.send(Action::NewWindow);
-        let _ = actions.send(Action::OpenFolder(read_back(path)));
-    } else if line == "new" {
-        let _ = actions.send(Action::NewWindow);
-    } else {
+    let launch = match line.split_once('\t') {
+        Some(("launch", said)) => serde_json::from_str(said).ok(),
+        // What a claim sends when the file being asked for is one of ours.
+        Some(("show", path)) => Some(Launch {
+            named: vec![Named { path: read_back(path), what: What::File, place: None }],
+            ..Default::default()
+        }),
+        _ => None,
+    };
+    if stream.write_all(b"ok\n").is_err() {
         return;
     }
-    let _ = actions.send(Action::RaiseWindow);
+    if let Some(launch) = launch {
+        let held = launch.wait.then(|| Waiter { _stream: Box::new(stream) });
+        let _ = actions.send(Action::Launched { launch: Box::new(launch), held });
+    }
 }
 
 #[cfg(test)]
@@ -609,8 +600,7 @@ mod tests {
 
         // …and the first window was told to show it.
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(matches!(next(), Action::OpenPath(p) if p == file));
-        assert!(matches!(next(), Action::RaiseWindow));
+        assert!(matches!(next(), Action::Launched { launch, .. } if launch.named[0].path == file));
     }
 
     /// A second launch is not a second editor: the process already running
@@ -635,22 +625,26 @@ mod tests {
         assert_eq!(live_peer(&dead), None);
         assert!(!ghost.exists(), "the socket of a dead process is swept");
 
-        // A folder: a window of its own, showing it.
-        assert!(say(&peer, "folder\t/tmp/project\n"));
-        let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(matches!(next(), Action::NewWindow));
-        assert!(matches!(next(), Action::OpenFolder(p) if p == *"/tmp/project"));
-        assert!(matches!(next(), Action::RaiseWindow));
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(2));
+        let asked = Launch {
+            named: vec![Named { path: "/tmp/project/a.rs".into(), what: What::File, place: Some((4, 2)) }],
+            ..Default::default()
+        };
+        let line = |launch: &Launch| format!("launch\t{}\n", serde_json::to_string(launch).unwrap());
+        assert!(say(&peer, &line(&asked)));
+        let Ok(Action::Launched { launch, held: None }) = next() else { panic!("the launch did not arrive") };
+        assert_eq!(*launch, asked);
 
-        // A file: a tab where the user already is.
-        assert!(say(&peer, "show\t/tmp/project/a.rs\n"));
-        assert!(matches!(next(), Action::OpenPath(p) if p == *"/tmp/project/a.rs"));
-        assert!(matches!(next(), Action::RaiseWindow));
-
-        // Nothing at all — the desktop icon, clicked again — is a window.
-        assert!(say(&peer, "new\n"));
-        assert!(matches!(next(), Action::NewWindow));
-        assert!(matches!(next(), Action::RaiseWindow));
+        // One that waits is told when what it asked for is let go of.
+        let mut stream = meeting::connect(&peer).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+        assert!(told(&mut stream, &line(&Launch { wait: true, ..asked })));
+        let Ok(Action::Launched { held: Some(waiter), .. }) = next() else { panic!("nobody is waiting") };
+        let mut byte = [0u8];
+        assert!(stream.read(&mut byte).is_err(), "it went on too early");
+        drop(waiter);
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        assert_eq!(stream.read(&mut byte).unwrap(), 0);
     }
 
     /// The meeting Windows has, which any platform can hold: a launch is heard,
@@ -661,12 +655,11 @@ mod tests {
         let (tx, rx) = unbounded();
         let live = dir.join("w-20.sock");
         assert!(port::serve(&live, move |stream| hear(stream, &tx)));
-        let say = |file: &Path, message: &str| port::connect(file).is_some_and(|stream| told(stream, message));
+        let say = |file: &Path, message: &str| port::connect(file).is_some_and(|mut stream| told(&mut stream, message));
         assert!(say(&live, "ping\n"));
         assert!(say(&live, &format!("show\t{}\n", written(Path::new("/tmp/a b\n%.rs")))));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(matches!(next(), Action::OpenPath(p) if p == *"/tmp/a b\n%.rs"));
-        assert!(matches!(next(), Action::RaiseWindow));
+        assert!(matches!(next(), Action::Launched { launch, .. } if launch.named[0].path == *"/tmp/a b\n%.rs"));
 
         let there = std::fs::read_to_string(&live).unwrap();
         let (number, password) = there.trim_end().split_once('\n').unwrap();

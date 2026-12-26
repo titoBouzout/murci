@@ -95,6 +95,14 @@ pub fn session_id() -> Option<String> {
     crate::platform_impl::wayland::types::session::session_id()
 }
 
+/// MURCI PATCH: the leave to come forward the desktop gave a launch, used by
+/// the next [`Window::focus_window`](crate::window::Window::focus_window) or the
+/// next window made, whichever is first.
+#[cfg(wayland_platform)]
+pub fn set_activation_token(token: Option<String>) {
+    crate::platform_impl::wayland::types::xdg_activation::set_token(token);
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
     /// True if the [`ActiveEventLoop`] uses Wayland.
