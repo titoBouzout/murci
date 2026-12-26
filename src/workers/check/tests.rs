@@ -575,8 +575,8 @@ fn a_link_led_elsewhere_shows_what_is_there() {
     on.assert_touched(&changes, &[("p/link", Touch::Changed), ("p/link/a", Touch::Deleted), ("p/link/b", Touch::Created)]);
 }
 
-/// Where only Windows can follow a file: to a folder nobody looks at.
-#[cfg(windows)]
+/// Where Linux cannot follow a file: to a folder nobody looks at.
+#[cfg(any(windows, target_os = "macos"))]
 mod elsewhere {
     use super::*;
 
@@ -611,6 +611,7 @@ mod elsewhere {
     }
 
     /// A program that lets nobody else at its file does not make it gone.
+    #[cfg(windows)]
     #[test]
     fn a_file_nobody_else_may_open_is_still_followed() {
         use std::io::Write;
@@ -625,6 +626,7 @@ mod elsewhere {
     }
 
     /// A drive has nothing above it, and is a folder like another.
+    #[cfg(windows)]
     #[test]
     fn a_whole_drive_can_be_shown() {
         let drive = PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap()));
@@ -633,11 +635,23 @@ mod elsewhere {
         assert!(listing.entries.keys().any(|name| name.eq_ignore_ascii_case("windows")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_file_in_the_recycle_bin_is_deleted() {
         let mut on = On::new("check-bin", &["$RECYCLE.BIN/S-1"], &["p/open"]);
         on.want(&[], &["p/open"]);
         on.mv("p/open", "$RECYCLE.BIN/S-1/$R1");
+        let changes = on.round();
+        on.assert_moved(&changes, &[]);
+        on.assert_touched(&changes, &[("p/open", Touch::Deleted)]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_in_a_disks_trash_is_deleted() {
+        let mut on = On::new("check-trash", &[".Trashes/501"], &["p/open"]);
+        on.want(&[], &["p/open"]);
+        on.mv("p/open", ".Trashes/501/open");
         let changes = on.round();
         on.assert_moved(&changes, &[]);
         on.assert_touched(&changes, &[("p/open", Touch::Deleted)]);

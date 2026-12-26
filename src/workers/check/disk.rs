@@ -85,9 +85,38 @@ mod here {
         Ok(Listing { id: stamp(dir)?.id, entries })
     }
 
-    /// Only Windows opens a file by what it is.
+    /// Linux opens no file by what it is.
+    #[cfg(not(target_os = "macos"))]
     pub fn where_is(_: Id, _: &Path) -> Option<PathBuf> {
         None
+    }
+
+    /// Where a file is now, whatever it was called. `None` once it is deleted,
+    /// and in the Trash it is: that is what deleting does.
+    #[cfg(target_os = "macos")]
+    pub fn where_is(id: Id, _: &Path) -> Option<PathBuf> {
+        // Where the system has every file by its number.
+        let numbered = Path::new("/.vol").join(id.volume.to_string()).join((id.file >> 64).to_string());
+        let path = path_of(&numbered).ok()?;
+        let is_binned = path.components().any(|part| part.as_os_str() == ".Trash" || part.as_os_str() == ".Trashes");
+        (!is_binned && stamp(&path).ok()?.id == Some(id)).then_some(path)
+    }
+
+    /// `realpath` may answer with the number it was asked by.
+    #[cfg(target_os = "macos")]
+    fn path_of(file: &Path) -> io::Result<PathBuf> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Without reading it, so that its disk can be ejected meanwhile.
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_EVTONLY).open(file)?;
+        let mut name = [0u8; libc::PATH_MAX as usize];
+        // SAFETY: the file is open, and the system writes no more than `PATH_MAX`.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, name.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let long = name.iter().position(|byte| *byte == 0).unwrap_or(name.len());
+        crate::disk::real(Path::new(std::ffi::OsStr::from_bytes(&name[..long])))
     }
 }
 
