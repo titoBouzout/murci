@@ -108,7 +108,10 @@ impl AppState {
         moved(&mut self.encodings_wanted, asked, path);
         moved(&mut self.choices_wanted, asked, path);
         moved(&mut self.senders, asked, path);
-        moved(&mut self.reopening, asked, path);
+        let places: Vec<_> = self.reopening.extract_if(|(_, at), _| at == asked).collect();
+        for ((window, _), view) in places {
+            self.reopening.entry((window, path.to_path_buf())).or_insert(view);
+        }
         let jump = self.pending_goto.as_mut().map(|goto| &mut goto.0);
         let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
         let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match slot {
@@ -1241,6 +1244,8 @@ impl AppState {
                     // A restored session says which tab was showing; it lands
                     // once that window has the tabs to count.
                 }
+                // A window closed meanwhile has nowhere to put its place.
+                self.reopening.retain(|(_, at), _| *at != path);
                 self.settle_pending_active();
                 // Lines of it shown in a tab of results are its lines now.
                 self.link_doc(doc);

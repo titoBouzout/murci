@@ -989,12 +989,12 @@ pub struct AppState {
     encodings_wanted: HashMap<PathBuf, encoding::Enc>,
     /// And the syntax and indentation chosen for it by hand.
     choices_wanted: HashMap<PathBuf, (Option<String>, Option<bool>)>,
-    /// The scroll and carets a tab is coming back to, by the path it belongs
-    /// to, waiting for that path to become a view. Filled by the session and
+    /// The scroll and carets a tab is coming back to, by the window and the path
+    /// it belongs to, waiting for that path to become a view there. Filled by the session and
     /// by "reopen closed tab", and emptied by the view being made either way —
     /// a file another window turned out to hold is not one we place a caret
     /// in. Bounded by the tabs one session had open.
-    reopening: HashMap<PathBuf, session::ViewSession>,
+    reopening: HashMap<(WindowId, PathBuf), session::ViewSession>,
     /// Views whose tab goes as soon as the file under it is on disk: what
     /// answering "Save" to a modified tab's closing question means. Bounded by
     /// the tabs that are open, and emptied by the save's reply either way — a
@@ -2538,7 +2538,7 @@ impl AppState {
         self.encodings_wanted.remove(path);
         self.choices_wanted.remove(path);
         self.senders.remove(path);
-        self.reopening.remove(path);
+        self.reopening.retain(|(_, at), _| at != path);
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
         }
@@ -3040,7 +3040,7 @@ impl AppState {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
-                    self.reopening.insert(path.clone(), view);
+                    self.reopening.insert((self.window, path.clone()), view);
                     self.open_path(path, w);
                 }
                 // Neither a path nor a command: nothing is ever pushed like

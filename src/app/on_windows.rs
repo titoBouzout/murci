@@ -116,6 +116,12 @@ pub fn print_to(log: &Path) {
     }
     const ENOUGH: u64 = 1024 * 1024;
     let is_long = std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH);
+    // The first run of all has no user folder yet.
+    if let Some(folder) = log.parent()
+        && let Err(why) = std::fs::create_dir_all(folder)
+    {
+        eprintln!("{}: {why}", folder.display());
+    }
     let file = std::fs::OpenOptions::new().create(true).append(!is_long).write(true).truncate(is_long).open(log);
     if let Ok(file) = file {
         // SAFETY: the handle is never closed: it is what is printed to from here on.

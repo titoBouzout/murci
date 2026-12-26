@@ -237,7 +237,7 @@ impl AppState {
         }
         // Tabs whose files have not landed yet: a disk may never answer, and
         // the only other copy of these is the session this one is written over.
-        for path in self.opening.iter().filter(|(_, waiting)| waiting.first() == Some(&win.id)).map(|(path, _)| path) {
+        for path in self.opening.iter().filter(|(_, waiting)| waiting.contains(&win.id)).map(|(path, _)| path) {
             let (syntax, indent_tabs) = self.choices_wanted.get(path).cloned().unwrap_or_default();
             written.push((
                 usize::MAX,
@@ -248,7 +248,7 @@ impl AppState {
                     indent_tabs,
                     sender: self.sender_of(path),
                     text: self.restoring.get(path).map(|text| Rope::from_str(text)),
-                    view: self.reopening.get(path).cloned().unwrap_or_default(),
+                    view: self.reopening.get(&(win.id, path.clone())).cloned().unwrap_or_default(),
                     ..session::TabSession::default()
                 },
             ));
@@ -620,7 +620,8 @@ impl AppState {
                     if let Some(sender) = tab.sender.clone() {
                         self.senders.insert(path.clone(), sender);
                     }
-                    self.reopening.insert(path, tab.view.clone());
+                    // Two tabs of one window onto one file come back as one, the first.
+                    self.reopening.entry((self.window, path)).or_insert_with(|| tab.view.clone());
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
                 match tab.text {

@@ -28,7 +28,7 @@ impl AppState {
             let remembered = (!self.views.values().any(|v| v.doc == doc))
                 .then(|| self.places.get(&path).cloned())
                 .flatten();
-            if let Some(session) = self.reopening.remove(&path).or(remembered)
+            if let Some(session) = self.reopening.remove(&(self.window, path)).or(remembered)
                 && let Some(document) = self.docs.get(doc)
             {
                 let tab_width = self.tab_width(document);

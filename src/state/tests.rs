@@ -14715,7 +14715,7 @@ fn main(el: DOMElement)
         assert_eq!(state.reopening.len(), 0);
         state.apply(Action::ReopenClosedTab, &w);
         assert!(
-            state.reopening.contains_key(&path),
+            state.reopening.contains_key(&(state.window, path.clone())),
             "the view is waiting for the file it belongs to"
         );
         let doc = state.docs.insert(Document::new(
@@ -14734,6 +14734,37 @@ fn main(el: DOMElement)
             state.reopening.is_empty(),
             "it is taken, so the next view of the same file starts fresh"
         );
+    }
+
+    /// Two windows onto one file are two places in it, and a restart keeps
+    /// both, even one cut short by quitting again before the file was read.
+    #[test]
+    fn two_windows_on_one_file_each_come_back_to_their_own_place() {
+        let (w, _rx) = Workers::new();
+        let path = PathBuf::from("/p/a.txt");
+        let looking_at = |line: f32| crate::user::session::TabSession {
+            path: Some(path.clone()),
+            view: crate::user::session::ViewSession { scroll_y: line, carets: vec![(5, 5)], ..Default::default() },
+            ..Default::default()
+        };
+        let session = Session {
+            tabs: vec![looking_at(20.0)],
+            windows: vec![crate::user::session::WindowSession { tabs: vec![looking_at(69.0)], ..Default::default() }],
+            ..Default::default()
+        };
+        let mut quit = AppState::default();
+        quit.apply(Action::RestoreSession(Box::new(session)), &w);
+        let again = quit.session();
+        assert_eq!(again.tabs[0].view.scroll_y, 20.0);
+        assert_eq!(again.windows[0].tabs[0].view.scroll_y, 69.0);
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(again)), &w);
+        back.apply(Action::FileLoaded { path: path.clone(), text: Rope::from_str(&"line\n".repeat(200)), disk: None }, &w);
+        let places: Vec<f32> = back.windows.iter().map(|win| back.views[&win.active_tab_id().unwrap()].scroll_y).collect();
+        assert_eq!(places, [20.0, 69.0]);
+        assert!(back.reopening.is_empty() && back.doc_by_path(&path).is_some());
+        assert_eq!(back.docs.len(), 1, "and still one buffer");
     }
 
     /// Closing a tab is something you did *here*. Undoing it brings the file
@@ -14780,7 +14811,7 @@ fn main(el: DOMElement)
         assert_eq!(back.win().closed.len(), 1);
         back.apply(Action::ReopenClosedTab, &w);
         assert_eq!(
-            back.reopening.get(&path).map(|v| v.scroll_y),
+            back.reopening.get(&(back.window, path.clone())).map(|v| v.scroll_y),
             Some(33.0),
             "reopening it lands where the tab was looking when it went"
         );

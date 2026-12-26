@@ -570,6 +570,46 @@ mod tests {
         assert_eq!(at(&icon, 10, 36), [0x56, 0x4a, 0x8c, 255], "a wing");
     }
 
+    /// The artwork as a picture file.
+    fn png(px: u16) -> Vec<u8> {
+        let mut file = Vec::new();
+        let mut png = png::Encoder::new(&mut file, px.into(), px.into());
+        png.set_color(png::ColorType::Rgba);
+        png.write_header().and_then(|mut png| png.write_image_data(&super::draw(super::APP_SVG, px).rgba)).unwrap();
+        file
+    }
+
+    fn assert_is_the_artwork(picture: &[u8], px: u16) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(picture)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        // Machines round the edges of a shape differently.
+        let drawn = super::draw(super::APP_SVG, px);
+        let is_near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 8;
+        assert!(pixels.len() == drawn.rgba.len() && pixels.iter().zip(&drawn.rgba).all(is_near), "{px}: drawn again with MURCI_REGEN=1 cargo test");
+    }
+
+    /// The pictures of the Store's package, under the names Windows looks for.
+    #[test]
+    fn the_store_shows_the_same_icon() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/desktop/store");
+        let mut pictures = Vec::new();
+        for (name, px) in [("StoreLogo", 50), ("Square44x44Logo", 44), ("Square150x150Logo", 150)] {
+            pictures.push((format!("{name}.scale-100.png"), px));
+            pictures.push((format!("{name}.scale-200.png"), px * 2));
+        }
+        // The taskbar's: without these it puts a plate of its own behind.
+        for px in [16, 24, 32, 48, 256] {
+            pictures.push((format!("Square44x44Logo.targetsize-{px}_altform-unplated.png"), px));
+        }
+        for (name, px) in pictures {
+            if std::env::var_os("MURCI_REGEN").is_some() {
+                std::fs::write(folder.join(&name), png(px)).unwrap();
+            }
+            assert_is_the_artwork(&std::fs::read(folder.join(&name)).unwrap(), px);
+        }
+    }
+
     /// The program's own icon on Windows, which `build.rs` puts in it, is the
     /// same picture. `MURCI_REGEN=1 cargo test` draws it again.
     #[test]
@@ -577,13 +617,7 @@ mod tests {
         const SIZES: [u16; 7] = [16, 20, 24, 32, 48, 64, 256];
         let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/desktop/murci.ico");
         if std::env::var_os("MURCI_REGEN").is_some() {
-            let pictures = SIZES.map(|px| {
-                let mut file = Vec::new();
-                let mut png = png::Encoder::new(&mut file, px.into(), px.into());
-                png.set_color(png::ColorType::Rgba);
-                png.write_header().and_then(|mut png| png.write_image_data(&super::draw(super::APP_SVG, px).rgba)).unwrap();
-                file
-            });
+            let pictures = SIZES.map(png);
             let mut ico: Vec<u8> = [0u16, 1, SIZES.len() as u16].iter().flat_map(|n| n.to_le_bytes()).collect();
             let mut start = 6 + 16 * SIZES.len();
             for (px, picture) in SIZES.iter().zip(&pictures) {
@@ -602,14 +636,7 @@ mod tests {
         for (n, px) in SIZES.iter().enumerate() {
             let entry = 6 + 16 * n;
             assert_eq!(ico[entry], *px as u8);
-            let picture = &ico[number(entry + 12)..][..number(entry + 8)];
-            let mut reader = png::Decoder::new(std::io::Cursor::new(picture)).read_info().unwrap();
-            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-            reader.next_frame(&mut pixels).unwrap();
-            // Machines round the edges of a shape differently.
-            let drawn = super::draw(super::APP_SVG, *px);
-            let is_near = |(a, b): (&u8, &u8)| a.abs_diff(*b) <= 8;
-            assert!(pixels.len() == drawn.rgba.len() && pixels.iter().zip(&drawn.rgba).all(is_near), "{px}: drawn again with MURCI_REGEN=1 cargo test");
+            assert_is_the_artwork(&ico[number(entry + 12)..][..number(entry + 8)], *px);
         }
     }
 
