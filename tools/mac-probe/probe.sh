@@ -64,6 +64,7 @@ idle; sleep 10; idle
 mkdir -p "$work/project/deep/er"
 i=0; while [ $i -lt 200 ]; do mkdir "$work/project/deep/er/$i"; (cd "$work/project/deep/er/$i" && touch $(seq 1 100)); i=$((i+1)); done
 idle; sleep 5; idle
+ask sample "$pid" 3 -mayDie
 
 ask osascript -e 'tell application "Finder" to get name of home'
 ask osascript -e 'tell application "System Events" to keystroke "q" using command down'
@@ -77,11 +78,16 @@ head -c 40000000 /dev/zero | tr '\0' 'x' | fold -w 100 > "$work/project/big.txt"
 mkdir -p "$work/user2"
 hdiutil create -quiet -size 20m -fs HFS+ -volname from "$work/from.dmg"
 mkdir "$work/from" && hdiutil attach -quiet -nobrowse -mountpoint "$work/from" "$work/from.dmg"
+# Its caret holds still, to know what blinking costs where there is no graphics card.
+mkdir -p "$work/user2/settings" && echo '{"caret_blink_ms": 0}' > "$work/user2/settings/editor.json"
 cd "$work/from"
 MURCI_USER_DIR=$work/user2 MURCI_IPC_DIR=$work/run "$murci" "$work/project/big.txt" > "$out/second.log" 2>&1 &
 pid=$!
 cd "$work"
 sleep 12
+echo; echo "=== idle, with a caret that does not blink"
+idle; sleep 10; idle
+ask sample "$pid" 3 -mayDie
 echo; echo "=== the disk it was started from can be ejected"
 ask hdiutil detach "$work/from"
 osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is '"$pid"') to true' -e 'delay 1' -e 'tell application "System Events" to keystroke "mine"' -e 'delay 1' -e 'tell application "System Events" to keystroke "q" using command down'
@@ -114,7 +120,8 @@ ask running
 ask grep -oE '[ab][.]txt' "$work/user3/session/session.json"
 cp -R "$app" "$work/Downloaded.app"
 xattr -w com.apple.quarantine "0083;00000000;Safari;" "$work/Downloaded.app"
-ask open -a "$work/Downloaded.app"
+# It does not return while macOS asks whether to open it.
+open -a "$work/Downloaded.app" &
 sleep 10
 ask running
 ask screencapture -x "$out/downloaded.png"

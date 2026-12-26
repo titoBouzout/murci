@@ -45,8 +45,6 @@ jobs:
       - if: '!cancelled()'
         run: make syntax-tests SYNTAX_ALSO_SKIP="--skip a_live_server_finds"
       - if: '!cancelled()'
-        run: swiftc -o "$RUNNER_TEMP/pasteboard" tools/mac-probe/pasteboard.swift && "$RUNNER_TEMP/pasteboard"
-      - if: '!cancelled()'
         run: make clipboard
       - if: '!cancelled()'
         run: make mac
