@@ -551,7 +551,7 @@ fn draw(
     let rows_fit = (room / row_h).floor().max(1.0) as usize;
     let first_row = view.scroll_y.floor().max(0.0) as usize;
     let first_line = folds.to_doc(first_row);
-    let frac = view.scroll_y - first_row as f32;
+    let frac = (view.scroll_y - first_row as f64) as f32;
     // And how far into that line: rows of it above the top edge, which only a
     // wrapped view can have. A view that stopped wrapping keeps the line and
     // drops the rest, since without wrapping a line is one row.
@@ -604,7 +604,7 @@ fn draw(
     // *worked out*, so the wheel, the rail and the clamp agree.
     let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
     let bound_rows = scroll_bound_rows(rows_fit, past_end);
-    let coarse = (visible_count.saturating_sub(bound_rows) as f32).max(0.0);
+    let coarse = visible_count.saturating_sub(bound_rows) as f64;
     // The minimap and the bar are two strips, not two spellings of one: with
     // `minimap_scrollbar` on, the bar keeps the edge and the map sits inside it,
     // so the one mark that says where you are is where every other window on
@@ -2973,7 +2973,7 @@ impl Page<'_> {
 
     /// The scroll that keeps the caret on screen, when this view is following it.
     /// `pinned` is how many headers cover the top rows now, `most` how many can.
-    fn follow(&self, clear: f32, (at, rail_max): (f32, f32), view_cols: f32, (pinned, most): (usize, usize)) -> Vec<Action> {
+    fn follow(&self, clear: f32, (at, rail_max): (f64, f64), view_cols: f32, (pinned, most): (usize, usize)) -> Vec<Action> {
         let Page { state, tab, view, doc, folds, layout, m, rect, gutter_w, row_h, char_w, frac, wraps, wrap, tab_width, cursor, cursor_line, .. } = *self;
         let mut actions = Vec::new();
     let rows = (clear / row_h).floor().max(1.0) as usize;
@@ -3025,7 +3025,7 @@ impl Page<'_> {
         });
         // The scroll that puts the caret's row `above` rows below the top edge.
         let scroll_at = |above: usize| {
-            let from = (folds.to_visible(cursor_line) as f32, caret_row);
+            let from = (folds.to_visible(cursor_line) as f64, caret_row);
             step_rows(doc, folds, tab_width, wrap, from, -(above as f32))
         };
         let top_at = |above: usize| line_position(doc, folds, tab_width, wrap, scroll_at(above));
@@ -4723,7 +4723,7 @@ fn tail_line(
     // window is where the tail starts, part way in (`tail_row`).
     let last = folds.to_visible(doc.len_lines().saturating_sub(1));
     let last_row = wrap.map_or(0, |width| line_rows(doc, tab_width, width.max(1), folds.to_doc(last), None).max(1) - 1);
-    step_rows(doc, folds, tab_width, wrap, (last as f32, last_row), -(rows.saturating_sub(1) as f32)).0 as usize
+    step_rows(doc, folds, tab_width, wrap, (last as f64, last_row), -(rows.saturating_sub(1) as f32)).0 as usize
 }
 
 /// Move a view `dy` rows from where it is, as the line it lands on and the row
@@ -4754,18 +4754,18 @@ pub fn step_rows(
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
-    from: (f32, usize),
+    from: (f64, usize),
     dy: f32,
-) -> (f32, usize) {
+) -> (f64, usize) {
     let (scroll_y, scroll_row) = from;
     let Some(width) = wrap.map(|w| w.max(1)) else {
-        return ((scroll_y + dy).max(0.0), 0);
+        return ((scroll_y + dy as f64).max(0.0), 0);
     };
     let visible_last = folds
         .visible_lines(doc.len_lines())
         .saturating_sub(1);
     let mut line = (scroll_y.max(0.0).floor() as usize).min(visible_last);
-    let frac = scroll_y.max(0.0).fract();
+    let frac = scroll_y.max(0.0).fract() as f32;
     let rows_of = |visible: usize| {
         line_rows(doc, tab_width, width, folds.to_doc(visible), None).max(1)
     };
@@ -4796,14 +4796,14 @@ pub fn step_rows(
             break;
         }
     }
-    (line as f32 + at.fract(), at.floor().max(0.0) as usize)
+    (line as f64 + at.fract() as f64, at.floor().max(0.0) as usize)
 }
 
 /// A scroll no further than `max`, the last line and the row of it a view may
 /// stop on. Compared as a pair, fraction included: a view part way into the
 /// last line is not past it, and one past its last row is at that row.
-pub fn clamp_scroll((y, row): (f32, usize), (max, max_row): (f32, usize)) -> (f32, usize) {
-    if y.floor() > max || (y.floor() == max && row as f32 + y.fract() > max_row as f32) {
+pub fn clamp_scroll((y, row): (f64, usize), (max, max_row): (f64, usize)) -> (f64, usize) {
+    if y.floor() > max || (y.floor() == max && row as f64 + y.fract() > max_row as f64) {
         return (max, max_row);
     }
     (y, row)
@@ -4818,14 +4818,14 @@ pub fn line_position(
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
-    (scroll_y, scroll_row): (f32, usize),
-) -> f32 {
+    (scroll_y, scroll_row): (f64, usize),
+) -> f64 {
     let Some(width) = wrap else {
         return scroll_y;
     };
     let line = scroll_y.max(0.0).floor();
-    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line as usize), None).max(1) as f32;
-    line + ((scroll_row as f32 + scroll_y.max(0.0).fract()) / rows).min(1.0)
+    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line as usize), None).max(1) as f64;
+    line + ((scroll_row as f64 + scroll_y.max(0.0).fract()) / rows).min(1.0)
 }
 
 /// The inverse of `line_position`: the scroll and the row inside its line that
@@ -4835,16 +4835,16 @@ pub fn at_line_position(
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
-    position: f32,
-) -> (f32, usize) {
+    position: f64,
+) -> (f64, usize) {
     let Some(width) = wrap else {
         return (position, 0);
     };
     let last = folds.visible_lines(doc.len_lines()).saturating_sub(1);
     let line = (position.max(0.0).floor() as usize).min(last);
-    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f32;
-    let at = ((position - line as f32).clamp(0.0, 1.0) * rows).min(rows - 1.0);
-    (line as f32 + at.fract(), at as usize)
+    let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f64;
+    let at = ((position - line as f64).clamp(0.0, 1.0) * rows).min(rows - 1.0);
+    (line as f64 + at.fract(), at as usize)
 }
 
 /// How many lines a window `rows` tall shows from this scroll, as positions:
@@ -4855,7 +4855,7 @@ pub fn lines_shown(
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
-    (scroll_y, scroll_row): (f32, usize),
+    (scroll_y, scroll_row): (f64, usize),
     rows: f32,
 ) -> f32 {
     let Some(width) = wrap else {
@@ -4863,7 +4863,7 @@ pub fn lines_shown(
     };
     let lines = folds.visible_lines(doc.len_lines());
     let mut line = scroll_y.max(0.0).floor() as usize;
-    let mut into = scroll_row as f32 + scroll_y.max(0.0).fract();
+    let mut into = scroll_row as f32 + scroll_y.max(0.0).fract() as f32;
     let (mut left, mut shown) = (rows, 0.0);
     while left > 0.0 && line < lines {
         let total = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f32;
@@ -4886,7 +4886,7 @@ pub fn tail_row(
     tab_width: usize,
     width: usize,
     fits: usize,
-    max_line: f32,
+    max_line: f64,
 ) -> usize {
     let rows_of = |visible: usize| wrap_ranges(doc, tab_width, width, folds.to_doc(visible)).len().max(1);
     let last = folds.visible_lines(doc.len_lines()).saturating_sub(1);
@@ -4914,8 +4914,8 @@ pub fn tail_row(
 /// Two windows of rows to walk when lines wrap, and the same answer until the
 /// text, the folds or the width move, so a scroll finds it where the last frame
 /// left it.
-fn tail(doc: &Document, folds: &Folds, tab_width: usize, wrap: Option<usize>, rows: usize) -> (f32, f32) {
-    let line = || tail_line(doc, folds, tab_width, wrap, rows) as f32;
+fn tail(doc: &Document, folds: &Folds, tab_width: usize, wrap: Option<usize>, rows: usize) -> (f64, f64) {
+    let line = || tail_line(doc, folds, tab_width, wrap, rows) as f64;
     let Some(width) = wrap else {
         let line = line();
         return (line, line);
@@ -5014,7 +5014,7 @@ pub struct WrapCache {
 struct Tail {
     rows_width_tab: (usize, usize, usize),
     folds: Folds,
-    at: (f32, f32),
+    at: (f64, f64),
 }
 
 /// The version, and the rows by line, width and tab width.
@@ -5034,8 +5034,8 @@ impl WrapCache {
         version: u64,
         rows_width_tab: (usize, usize, usize),
         folds: &Folds,
-        measure: impl FnOnce() -> (f32, f32),
-    ) -> (f32, f32) {
+        measure: impl FnOnce() -> (f64, f64),
+    ) -> (f64, f64) {
         let mut cache = self.tails.borrow_mut();
         let (at, tails) = &mut *cache;
         if *at != version {
@@ -5144,8 +5144,8 @@ struct Scale {
 
 impl Scale {
     /// Measured in lines, which are rows when nothing wraps.
-    fn lines(at: f32, shown: f32, max: f32, content: f32) -> Scale {
-        Scale { at, shown, max, content, unit: Unit::Lines }
+    fn lines(at: f64, shown: f32, max: f64, content: f64) -> Scale {
+        Scale { at: at as f32, shown, max: max as f32, content: content as f32, unit: Unit::Lines }
     }
 
     /// The map's scale for a wrapped view whose `shown` is screen rows: rows
@@ -5446,7 +5446,7 @@ struct MapMemory {
 /// The inputs of a walk that are plain numbers; the folds are compared beside.
 /// The document is named as well as versioned: two documents merged into one
 /// leave a view looking at another document, whose version may be the same.
-type Walked = (crate::state::document::DocId, u64, (u32, usize), [u32; 6], Option<usize>, usize);
+type Walked = (crate::state::document::DocId, u64, (u64, usize), [u32; 6], Option<usize>, usize);
 
 /// Every view's, in egui's memory, with when each was last drawn: one let go
 /// once its view has been off screen for `MAP_TEXTURE_KEPT`, like its texture.
@@ -5466,7 +5466,7 @@ impl MapMemory {
         folds: &Folds,
         tab_width: usize,
         wrap: Option<usize>,
-        here: (f32, usize),
+        here: (f64, usize),
     ) -> MapWindow {
         let walked: Walked = (
             doc_id,
@@ -5561,7 +5561,7 @@ fn map_window(
     folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
-    (scroll_y, scroll_row): (f32, usize),
+    (scroll_y, scroll_row): (f64, usize),
     wraps: &mut MapMemory,
 ) -> MapWindow {
     let lines = folds.visible_lines(doc.len_lines());
@@ -5576,7 +5576,7 @@ fn map_window(
     let mut anchor_rows = Vec::new();
     let (anchor_start, anchor_text) = rows_of(anchor, &mut down, &mut anchor_rows);
     let anchor_row = scroll_row.min(anchor_rows.len() - 1);
-    let anchor_y = rail.thumb.top() - scroll_y.max(0.0).fract() * rail.row;
+    let anchor_y = rail.thumb.top() - scroll_y.max(0.0).fract() as f32 * rail.row;
     let above = ((anchor_y - rail.rect.top()) / rail.row).ceil().max(0.0) as usize;
     let below = ((rail.rect.bottom() - anchor_y) / rail.row).ceil().max(0.0) as usize;
 
@@ -6207,7 +6207,7 @@ struct Glide {
     /// Where the last step put the view — its scroll, and the row inside the
     /// line it is parked in. The view still being there is what says this
     /// glide is still the thing moving it.
-    at: Vec2,
+    at: (f32, f64),
     row: usize,
 }
 
@@ -6227,22 +6227,22 @@ fn glide(
     tab_width: usize,
     wrap: Option<usize>,
     (dx, dy): (f32, f32),
-    (max_x, (max_y, max_row)): (f32, (f32, usize)),
+    (max_x, (max_y, max_row)): (f32, (f64, usize)),
 ) -> Option<Action> {
     let id = ui.scope_id().with(("scroll_glide", tab));
-    let here = Vec2::new(view.scroll_x, view.scroll_y);
+    let here = (view.scroll_x, view.scroll_y);
     let mut glide = ui
         .data(|d| d.get_temp::<Glide>(id))
-        .filter(|g| (g.at - here).length() < 0.001 && g.row == view.scroll_row);
+        .filter(|g| (g.at.0 - here.0).abs() < 0.001 && (g.at.1 - here.1).abs() < 0.001 && g.row == view.scroll_row);
     if dx != 0.0 || dy != 0.0 {
         let mut left = glide.map(|g| g.left).unwrap_or(Vec2::ZERO) + Vec2::new(dx, dy);
         // Never further than there is to go: sideways the widget knows where
         // the text ends, and down so does a view that does not wrap. Wrapped,
         // `left` is rows and the bound is lines, so the clamp on each step
         // ends the glide the way the top of the file does.
-        left.x = (here.x + left.x).clamp(0.0, max_x.max(0.0)) - here.x;
+        left.x = (here.0 + left.x).clamp(0.0, max_x.max(0.0)) - here.0;
         if wrap.is_none() {
-            left.y = (here.y + left.y).clamp(0.0, max_y.max(0.0)) - here.y;
+            left.y = ((here.1 + left.y as f64).clamp(0.0, max_y.max(0.0)) - here.1) as f32;
         }
         glide = Some(Glide { left, at: here, row: view.scroll_row });
     }
@@ -6264,7 +6264,7 @@ fn glide(
     let (mut y, mut row) = step_rows(doc, folds, tab_width, wrap, (view.scroll_y, view.scroll_row), step.y);
     (y, row) = clamp_scroll((y, row), (max_y, max_row));
     y = y.max(0.0);
-    let next = Vec2::new((view.scroll_x + step.x).max(0.0), y);
+    let next = ((view.scroll_x + step.x).max(0.0), y);
     if next == here && row == view.scroll_row {
         ui.data_mut(|d| d.remove::<Glide>(id));
         return None;
@@ -6320,7 +6320,7 @@ fn rail_input(
     let grab: f32 = ui.data(|d| d.get_temp(id))?;
     Some(Action::ScrollTo {
         tab,
-        y: rail.to_position(rail.scroll_at(pos.y - grab)),
+        y: rail.to_position(rail.scroll_at(pos.y - grab)) as f64,
         x: view.scroll_x,
         follow: false,
     })
@@ -6733,9 +6733,9 @@ mod tests {
                 let most = state.settings().sticky_header_lines.min(view.rows / 2);
                 let pinned = crate::state::fold::heads(&state.docs[doc].text, 4, first, most).len();
                 held += pinned;
-                let row = line as f32 - view.scroll_y;
+                let row = line as f64 - view.scroll_y;
                 assert!(
-                    row >= pinned as f32 && row < view.rows as f32,
+                    row >= pinned as f64 && row < view.rows as f64,
                     "line {line} is on row {row} of {}, under {pinned} headers (scroll_off {scroll_off})",
                     view.rows
                 );
@@ -7203,7 +7203,7 @@ mod tests {
         let none = Folds::default();
         let screen = m.rect.height() / m.row_h;
         let cap = (m.rect.height() / m.map_row) as usize;
-        let layout = |doc: &crate::state::document::Document, here: (f32, usize)| {
+        let layout = |doc: &crate::state::document::Document, here: (f64, usize)| {
             let at = line_position(doc, &none, 4, Some(10), here);
             let tail = line_position(doc, &none, 4, Some(10), (0.0, tail_row(doc, &none, 4, 10, screen as usize, 0.0)));
             let scale = Scale::lines(at, screen, tail, tail).wrapped(doc, &none, 4, 10, cap);
@@ -7252,7 +7252,7 @@ mod tests {
             assert!((unit.to_position(unit.of_position(position)) - position).abs() < 1e-3, "{position}");
         }
         assert!((unit.of_position(2.0) - unit.of_position(0.0) - 2.4).abs() < 0.01);
-        let mut here = (0.0f32, 0usize);
+        let mut here = (0.0f64, 0usize);
         let mut last: Option<(usize, usize, f32)> = None;
         loop {
             let at = line_position(&doc, &none, 4, Some(10), here);
@@ -7383,7 +7383,7 @@ mod tests {
         for round in 0..4 {
             for folds in [&Folds::default(), &folded] {
                 for (wrap, rows) in [(None, 5), (Some(6), 5), (Some(6), 9), (Some(11), 5), (Some(6), 5)] {
-                    let line = tail_line(&doc, folds, 4, wrap, rows) as f32;
+                    let line = tail_line(&doc, folds, 4, wrap, rows) as f64;
                     let row = wrap.map_or(0, |width| tail_row(&doc, folds, 4, width, rows, line));
                     let measured = (line, line_position(&doc, folds, 4, wrap, (line, row)));
                     assert_eq!(tail(&doc, folds, 4, wrap, rows), measured, "{wrap:?} {rows} in round {round}");
@@ -7681,11 +7681,11 @@ cccc"),
                     } else {
                         content
                     };
-                    for scroll in [0.0f32, 17.0, content, max_scroll] {
+                    for scroll in [0.0, 17.0, content, max_scroll] {
                         let mut view = EditorView::new(DocId::default());
-                        view.scroll_y = scroll;
+                        view.scroll_y = scroll as f64;
                         let rail =
-                            Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll, content), line_count, minimap, 0.0)
+                            Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll as f64, content as f64), line_count, minimap, 0.0)
                                 .unwrap();
                         let back = rail.scroll_at(rail.thumb.top());
                         assert!(
@@ -7757,9 +7757,9 @@ cccc"),
         let view = EditorView::new(DocId::default());
         let lines = 5_000;
         let tail = (lines - 1) as f32;
-        let bar = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, tail, tail), lines, None, 0.0).unwrap();
+        let bar = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, tail as f64, tail as f64), lines, None, 0.0).unwrap();
         let map =
-            Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, tail, tail), lines, Some(120.0), bar.rect.width()).unwrap();
+            Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, tail as f64, tail as f64), lines, Some(120.0), bar.rect.width()).unwrap();
         assert_eq!(bar.rect.right(), m.rect.right());
         assert_eq!(map.rect.right(), bar.rect.left());
         assert!(bar.edge && !map.edge);
@@ -7795,9 +7795,9 @@ cccc"),
                     tail
                 };
                 let mut view = EditorView::new(DocId::default());
-                view.scroll_y = tail;
+                view.scroll_y = tail as f64;
                 let rail =
-                    Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll, tail), line_count, Some(120.0), 0.0).unwrap();
+                    Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll as f64, tail as f64), line_count, Some(120.0), 0.0).unwrap();
                 let map_rows = (rail.rect.height() / rail.row).floor();
                 // The last row the map draws is the last line of the file.
                 let last_drawn = rail.map_top() + map_rows;
@@ -7832,8 +7832,8 @@ cccc"),
         for line_count in [5_000usize, 200_000] {
             let max_scroll = (line_count - 1) as f32;
             let mut view = EditorView::new(DocId::default());
-            view.scroll_y = max_scroll;
-            let rail = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll, (line_count as f32 - rows).max(0.0)), line_count, Some(120.0), 0.0)
+            view.scroll_y = max_scroll as f64;
+            let rail = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, max_scroll as f64, (line_count as f32 - rows).max(0.0) as f64), line_count, Some(120.0), 0.0)
             .unwrap();
             assert!(
                 (rail.thumb.bottom() - rail.rect.bottom()).abs() <= rail.row,
@@ -7860,8 +7860,8 @@ cccc"),
         for line_count in [50usize, 5_000, 200_000] {
             for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
                 let mut view = EditorView::new(DocId::default());
-                view.scroll_y = scroll;
-                let rail = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, (line_count - 1) as f32, (line_count as f32 - rows).max(0.0)), line_count, Some(120.0), 0.0)
+                view.scroll_y = scroll as f64;
+                let rail = Rail::layout(&m, Scale::lines(view.scroll_y, m.rect.height() / m.row_h, (line_count - 1) as f64, (line_count as f32 - rows).max(0.0) as f64), line_count, Some(120.0), 0.0)
                 .unwrap();
                 for row in [0usize, 5, 40, 100] {
                     let line = rail.map_top() + row as f32;

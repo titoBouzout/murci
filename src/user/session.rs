@@ -458,7 +458,7 @@ pub fn opinion<T: PartialEq>(value: T, default: T) -> Option<T> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewSession {
-    pub scroll_y: f32,
+    pub scroll_y: f64,
     /// How many rows of the top line were above the top edge — only ever
     /// something with word wrap on, where a line is several rows and a view
     /// can be parked inside one of them. Without it a wrapped file comes back

@@ -4239,6 +4239,31 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// The same in a worktree, where `.git` is a file and what is ignored for
+    /// the whole repository is said in the directory the worktrees share.
+    #[test]
+    fn a_search_in_a_worktree_walks_past_what_git_ignores() {
+        let root = crate::testing::temp_path("walk-worktree");
+        let real = root.join("main/.git/worktrees/side");
+        let side = root.join("side");
+        for dir in [&real, &root.join("main/.git/info"), &side.join("deep/out"), &side.join("logs")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(side.join(".git"), format!("gitdir: {}\n", real.display())).unwrap();
+        std::fs::write(real.join("commondir"), "../..\n").unwrap();
+        std::fs::write(root.join("main/.git/info/exclude"), "*.secret\n").unwrap();
+        std::fs::write(side.join(".gitignore"), "*/out/\nlogs/*\n!logs/keep\n").unwrap();
+        for file in ["deep/out/built.rs", "deep/a.rs", "logs/old", "logs/keep", "b.secret"] {
+            std::fs::write(side.join(file), "").unwrap();
+        }
+        let mut found: Vec<String> = files_under(&side, &[".git".into(), ".gitignore".into()])
+            .map(|path| path.strip_prefix(&side).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        found.sort();
+        assert_eq!(found, ["deep/a.rs", "logs/keep"]);
+        let _ = delete::dir_all(&root);
+    }
+
     /// Which files a search looks in: any of the globs, none of those after a
     /// `!`, and still nothing git ignores.
     #[test]

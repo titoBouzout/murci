@@ -6097,12 +6097,12 @@ impl AppState {
     /// inside it. The walk is the widget's — the same function that draws the
     /// wrapping does the counting — so a scroll the widget asked for and the
     /// scroll applied here cannot disagree.
-    fn stepped(&self, tab: TabId, dy: f32) -> (f32, usize) {
+    fn stepped(&self, tab: TabId, dy: f32) -> (f64, usize) {
         let Some(view) = self.views.get(&tab) else {
             return (0.0, 0);
         };
         let Some(doc) = self.docs.get(view.doc) else {
-            return (view.scroll_y + dy, 0);
+            return (view.scroll_y + dy as f64, 0);
         };
         crate::tabs::editor::step_rows(
             doc,
@@ -6127,7 +6127,7 @@ impl AppState {
     /// window's worth and the one line straddling the top of it — the walk
     /// stops the moment it has counted past what fits, so it is never the
     /// length of the document.
-    fn max_scroll_row(&self, tab: TabId, max_line: f32) -> usize {
+    fn max_scroll_row(&self, tab: TabId, max_line: f64) -> usize {
         let Some(view) = self.views.get(&tab) else {
             return 0;
         };
@@ -6146,7 +6146,7 @@ impl AppState {
 
     /// Where a position in lines lands in a wrapped view: the scroll and the
     /// row inside its line. `None` when the view does not wrap.
-    fn at_line_position(&self, tab: TabId, position: f32) -> Option<(f32, usize)> {
+    fn at_line_position(&self, tab: TabId, position: f64) -> Option<(f64, usize)> {
         let view = self.views.get(&tab)?;
         let doc = self.docs.get(view.doc)?;
         let width = self.wrap_width(view)?;
@@ -6184,7 +6184,7 @@ impl AppState {
         }
     }
 
-    pub fn max_scroll_line(&self, tab: TabId) -> f32 {
+    pub fn max_scroll_line(&self, tab: TabId) -> f64 {
         let Some(view) = self.views.get(&tab) else {
             return 0.0;
         };
@@ -6207,8 +6207,8 @@ impl AppState {
         // never before the line-count bound, which is the floor either way.
         let lines_bound =
             lines.saturating_sub(crate::tabs::editor::scroll_bound_rows(view.rows, past_end))
-                as f32;
-        lines_bound.max(view.tail.min(lines.saturating_sub(1) as f32))
+                as f64;
+        lines_bound.max(view.tail.min(lines.saturating_sub(1) as f64))
     }
 
     // ---- folding ---------------------------------------------------------
@@ -6417,8 +6417,8 @@ impl AppState {
         // A top line the fold hid leaves the view on the head hiding it, from
         // that head's first row.
         match view.folds.hides(top) {
-            true => (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, 0),
-            false => view.scroll_y = view.folds.to_visible(top) as f32 + frac,
+            true => (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f64, 0),
+            false => view.scroll_y = view.folds.to_visible(top) as f64 + frac,
         }
         self.clamp_scroll(tab);
     }

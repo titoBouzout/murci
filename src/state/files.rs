@@ -1522,7 +1522,7 @@ impl AppState {
                     if let Some(view) = self.views.get_mut(&tab) {
                         // Back into rows, which is what a scroll is: the folds
                         // it counts past are the ones that survived the reload.
-                        (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f32, row);
+                        (view.scroll_y, view.scroll_row) = (view.folds.to_visible(top) as f64, row);
                     }
                     self.clamp_scroll(tab);
                 }

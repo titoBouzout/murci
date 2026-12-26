@@ -164,7 +164,7 @@ impl Buffer {
 #[derive(Clone, Default)]
 pub struct Origin {
     pub carets: Vec<crate::state::tab::Caret>,
-    pub scroll_y: f32,
+    pub scroll_y: f64,
     pub scroll_row: usize,
     pub scroll_x: f32,
 }

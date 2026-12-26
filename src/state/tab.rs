@@ -187,7 +187,9 @@ pub struct EditorView {
     /// Which *line* the view starts at, counted in the lines the folds leave
     /// visible. Its fraction is what the top row is scrolled up by, in rows,
     /// which is how a smooth scroll lands between two of them.
-    pub scroll_y: f32,
+    ///
+    /// Wide enough for a pixel of a row to count millions of lines down.
+    pub scroll_y: f64,
     /// And how many rows of that line are above the top edge — the part of a
     /// scroll that only wrapping can have. Zero unless this view wraps: with
     /// wrap off a line *is* a row, and there is nothing inside one to be
@@ -209,7 +211,7 @@ pub struct EditorView {
     /// therefore how many rows the end of the file takes. `-1` until it has
     /// been drawn once, which means "nobody has measured this yet" and leaves
     /// the clamp to the line count alone.
-    pub tail: f32,
+    pub tail: f64,
     /// How many columns wide the text area was last frame, reported with
     /// `rows` and for the same reason: it is the widget that knows what the
     /// gutter, the minimap and the rail left for the text, and therefore where

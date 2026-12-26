@@ -198,7 +198,7 @@ fn encode_one(out: &mut Vec<u8>, path: &str, place: &Place) {
     // A scroll that is not a number is a scroll of zero: it can only have come
     // from arithmetic on an empty view, and writing it down would restore a
     // view that cannot be scrolled back out of.
-    out.extend_from_slice(&finite(view.scroll_y).to_le_bytes());
+    out.extend_from_slice(&finite(view.scroll_y as f32).to_le_bytes());
     out.extend_from_slice(&finite(view.scroll_x).to_le_bytes());
     out.extend_from_slice(&pack(&view.prefs).to_le_bytes());
     let carets = &view.carets[..view.carets.len().min(MAX_CARETS)];
@@ -353,7 +353,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         // views that were actually on screen, where the width is the one they
         // were laid out at.
         scroll_row: 0,
-        scroll_y: finite(scroll_y),
+        scroll_y: finite(scroll_y) as f64,
         scroll_x: finite(scroll_x),
         carets,
         prefs: unpack(flags),
@@ -396,7 +396,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    fn view(scroll: f32, carets: Vec<(usize, usize)>) -> ViewSession {
+    fn view(scroll: f64, carets: Vec<(usize, usize)>) -> ViewSession {
         ViewSession {
             scroll_y: scroll,
             scroll_row: 0,
@@ -456,14 +456,14 @@ mod tests {
     fn truncation_costs_the_tail_and_nothing_else() {
         let mut places = Places::default();
         for i in 0..20 {
-            places.record(PathBuf::from(format!("/tmp/{i}.rs")), view(i as f32, vec![(i, i)]));
+            places.record(PathBuf::from(format!("/tmp/{i}.rs")), view(i as f64, vec![(i, i)]));
         }
         let whole = places.encode();
         let cut = decode(&whole[..whole.len() - 30]);
         assert!(cut.at.len() >= 15 && cut.at.len() < 20, "{}", cut.at.len());
         // And what survived is not garbled.
         for (path, place) in &cut.at {
-            let i: f32 = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
+            let i: f64 = path.file_stem().unwrap().to_str().unwrap().parse().unwrap();
             assert_eq!(place.view.scroll_y, i);
         }
     }
@@ -478,7 +478,7 @@ mod tests {
             places.at.insert(
                 path,
                 Place {
-                    view: view(i as f32, vec![]),
+                    view: view(i as f64, vec![]),
                     seen: i as u64,
                 },
             );
@@ -500,7 +500,7 @@ mod tests {
             places.at.insert(
                 PathBuf::from(format!("/home/someone/projects/deep/enough/name-{i}.rs")),
                 Place {
-                    view: view(i as f32, carets.clone()),
+                    view: view(i as f64, carets.clone()),
                     seen: i as u64,
                 },
             );

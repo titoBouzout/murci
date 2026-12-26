@@ -442,8 +442,8 @@ impl AppState {
         // page about, and a hit a thousand lines away should land in the middle
         // with its neighbours around it.
         let line = doc.text.char_to_line(at.min(doc.len_chars()));
-        let row = editor.folds.to_visible(line) as f32;
-        let showing = row >= editor.scroll_y && row < editor.scroll_y + editor.rows as f32;
+        let row = editor.folds.to_visible(line) as f64;
+        let showing = row >= editor.scroll_y && row < editor.scroll_y + editor.rows as f64;
         let Some(editor) = self.views.get_mut(&view) else {
             return;
         };

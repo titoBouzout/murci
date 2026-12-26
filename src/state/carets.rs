@@ -298,7 +298,7 @@ impl AppState {
                 self.scrolled(tab, moved, w);
     }
 
-    pub(super) fn scroll_to(&mut self, tab: TabId, y: f32, x: f32, follow: bool, w: &Workers) {
+    pub(super) fn scroll_to(&mut self, tab: TabId, y: f64, x: f32, follow: bool, w: &Workers) {
                 let max = self.max_scroll_line(tab);
                 let max_row = self.max_scroll_row(tab, max);
                 let whole = self.whole_rows();
@@ -315,7 +315,7 @@ impl AppState {
                             // Whole rows drop the part of one, rather than round
                             // it up into a row the line may not have.
                             Some((y, row)) => (if smooth { y } else { y.floor() }, row),
-                            None => (whole(y), 0),
+                            None => (if smooth { y } else { y.round() }, 0),
                         },
                         (max, max_row),
                     );
@@ -337,7 +337,7 @@ impl AppState {
 
     /// The window changed shape: the end of the file may now be closer
     /// than the view is scrolled, so the clamp runs again.
-    pub(super) fn viewport_rows(&mut self, tab: TabId, rows: usize, tail: f32, cols: usize) {
+    pub(super) fn viewport_rows(&mut self, tab: TabId, rows: usize, tail: f64, cols: usize) {
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.rows = rows;
                     view.tail = tail;

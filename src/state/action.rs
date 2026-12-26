@@ -806,7 +806,7 @@ pub enum Action {
     /// they are what "the last line at the bottom" means, and nothing outside
     /// the widget knows them: the height says how many rows fit, and the width
     /// says how many rows the wrapped end of the file takes.
-    ViewportRows { tab: TabId, rows: usize, tail: f32, cols: usize },
+    ViewportRows { tab: TabId, rows: usize, tail: f64, cols: usize },
     /// The lines the editor is about to draw — text rows and minimap rows
     /// together, end exclusive. Colouring is worth what is on screen, so this
     /// is what says what that is; the state layer answers it only when the
@@ -820,14 +820,14 @@ pub enum Action {
     /// following its caret keeps the view following it, and a scroll the user
     /// asked for — the rail, the wheel's glide — stops it, which is the only
     /// thing that may leave a caret off screen.
-    ScrollTo { tab: TabId, y: f32, x: f32, follow: bool },
+    ScrollTo { tab: TabId, y: f64, x: f32, follow: bool },
     /// The caret is on screen again in a view that had been scrolled away from
     /// it, so that view follows it from here on. Only the frame that lays the
     /// text out knows this, which is why it is an action and not a rule in
     /// `apply`. `y`/`x` are the scroll it was worked out from: a scroll that
     /// has moved since means the answer is about a screen that no longer
     /// exists, and it is dropped rather than fighting whatever moved it.
-    FollowCaret { tab: TabId, y: f32, x: f32 },
+    FollowCaret { tab: TabId, y: f64, x: f32 },
     GotoLine { tab: TabId, line: usize },
     /// Go to a symbol picked out of the list of what a file declares, and mark
     /// the name it lands on so the answer is visible once the list has gone.

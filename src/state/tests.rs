@@ -14938,13 +14938,27 @@ fn main(el: DOMElement)
         );
     }
 
+    /// A finger moving the text a pixel at a time moves it as far down in a
+    /// file as at its top.
+    #[test]
+    fn a_slow_scroll_moves_millions_of_lines_down() {
+        let (mut state, w, _rx, tab) = with_text(&"\n".repeat(6_000_000));
+        state.settings_mut().smooth_scrolling = true;
+        state.apply(Action::ScrollTo { tab, y: 5_000_000.0, x: 0.0, follow: false }, &w);
+        for _ in 0..40 {
+            state.apply(Action::Scroll { tab, dx: 0.0, dy: 0.05 }, &w);
+        }
+        let moved = state.views[&tab].scroll_y - 5_000_000.0;
+        assert!((moved - 2.0).abs() < 1e-3, "{moved}");
+    }
+
     /// Two windows onto one file are two places in it, and a restart keeps
     /// both, even one cut short by quitting again before the file was read.
     #[test]
     fn two_windows_on_one_file_each_come_back_to_their_own_place() {
         let (w, _rx) = Workers::new();
         let path = PathBuf::from("/p/a.txt");
-        let looking_at = |line: f32| crate::user::session::TabSession {
+        let looking_at = |line: f64| crate::user::session::TabSession {
             path: Some(path.clone()),
             view: crate::user::session::ViewSession { scroll_y: line, carets: vec![(5, 5)], ..Default::default() },
             ..Default::default()
@@ -14963,7 +14977,7 @@ fn main(el: DOMElement)
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(again)), &w);
         back.apply(Action::FileLoaded { path: path.clone(), text: Rope::from_str(&"line\n".repeat(200)), disk: None }, &w);
-        let places: Vec<f32> = back.windows.iter().map(|win| back.views[&win.active_tab_id().unwrap()].scroll_y).collect();
+        let places: Vec<f64> = back.windows.iter().map(|win| back.views[&win.active_tab_id().unwrap()].scroll_y).collect();
         assert_eq!(places, [20.0, 69.0]);
         assert!(back.reopening.is_empty() && back.doc_by_path(&path).is_some());
         assert_eq!(back.docs.len(), 1, "and still one buffer");
