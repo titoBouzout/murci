@@ -179,7 +179,7 @@ mod tests {
     /// Installed for real, asked, killed under us, asked again, and removed.
     #[test]
     #[ignore = "downloads LanguageTool and Java"]
-    fn languagetool_what_is_installed_answers() {
+    fn languagetool_for_real() {
         use super::super::{ask, server::Local, tests::assert_it_finds_the_mistakes};
         let folder = crate::testing::temp_path(if cfg!(windows) { "sérvers" } else { "sérvers 中" }).join("languagetool");
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
