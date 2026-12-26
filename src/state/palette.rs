@@ -21,6 +21,7 @@
 
 use crate::keymap::Command;
 use crate::state::action::Action;
+use crate::state::haystack::composed;
 
 /// Which question this palette is asking.
 ///
@@ -402,6 +403,7 @@ fn shown<'a>(path: &'a std::path::Path, folders: &[std::path::PathBuf]) -> &'a s
 /// `m/a/i/main.rs`. Cost is the length of the query times that of the text,
 /// and only for a text that has the letters at all.
 pub fn score(query: &str, text: &str) -> Option<i32> {
+    let (query, text) = (composed(query), composed(text));
     let wanted: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(folded).collect();
     if wanted.is_empty() {
         return Some(0);
@@ -994,6 +996,14 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_matches_however_its_accents_are_written() {
+        let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+        assert_eq!(score(one, two), score(one, one));
+        assert_eq!(score(two, one), score(one, one));
+        assert!(score(one, one).is_some());
+    }
 
     /// The letters are laid out where they score best, and the name of a file
     /// beats the folders it is in.

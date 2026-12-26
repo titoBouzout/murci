@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 
 use icu_normalizer::properties::{CanonicalDecompositionBorrowed, Decomposed};
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 /// The marks that sit on a letter in the alphabets that call them accents. The
 /// others — a vowel in Thai, the voicing of a kana — are letters to a reader.
@@ -78,6 +79,15 @@ fn bare(c: char) -> char {
             Decomposed::Expansion(under, mark) if ACCENTS.contains(&mark) => letter = under,
             _ => return letter,
         }
+    }
+}
+
+/// A name with each accent in its letter. A disk may keep the two apart, as Macs
+/// often do, and nobody types them so.
+pub fn composed(name: &str) -> Cow<'_, str> {
+    match name.is_ascii() {
+        true => Cow::Borrowed(name),
+        false => ComposingNormalizerBorrowed::new_nfc().normalize(name),
     }
 }
 

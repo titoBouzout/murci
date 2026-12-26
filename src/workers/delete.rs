@@ -249,11 +249,26 @@ pub fn any(path: &Path) -> std::io::Result<()> {
 /// name, so a symlink is trashed as the link and its target stays where it is.
 pub fn to_trash(path: &Path) -> Result<(), String> {
     guard(path).map_err(|e| e.to_string())?;
-    trash::delete(path).map_err(|why| match why {
+    in_the_trash(path).map_err(|why| match why {
         // What the system said, without the crate's own dressing.
         trash::Error::Os { description, .. } | trash::Error::Unknown { description } => description,
         other => other.to_string(),
     })
+}
+
+/// Asking Finder, as the crate does if left to, needs the user's leave and a
+/// Finder that is not busy.
+#[cfg(target_os = "macos")]
+fn in_the_trash(path: &Path) -> Result<(), trash::Error> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut trash = trash::TrashContext::new();
+    trash.set_delete_method(DeleteMethod::NsFileManager);
+    trash.delete(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_the_trash(path: &Path) -> Result<(), trash::Error> {
+    trash::delete(path)
 }
 
 fn guard(path: &Path) -> std::io::Result<()> {

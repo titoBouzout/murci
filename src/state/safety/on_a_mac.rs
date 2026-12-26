@@ -151,6 +151,40 @@ fn a_file_is_one_on_every_kind_of_disk() {
     }
 }
 
+/// A disk may write a name one way, and the system tell of it in another.
+#[test]
+#[ignore = "mounts disks; run with `make mac`"]
+fn what_others_do_is_seen_on_every_kind_of_disk() {
+    for kind in KINDS {
+        println!("{kind}");
+        let disk = Disk::new(kind);
+        let folder = crate::disk::real(&disk.at).unwrap();
+        let inside = folder.join("\u{dc}n\u{ef}");
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(inside.join("\u{e9}.txt"), "text\n").unwrap();
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::ShowTreeRoot { path: folder.clone(), window: None, reveal: None }, &w);
+        open_in(&mut state, &w, &rx, &inside.join("\u{e9}.txt"));
+        let rows = |state: &AppState| state.win().tree.rows(&state.tree_cache).iter().map(|row| row.entry.path.clone()).filter(|path| *path != folder).collect::<Vec<_>>();
+        let listed = |state: &AppState| rows(state).into_iter().find(|path| path.is_dir());
+        until(&mut state, &w, &rx, "the folder", |state| listed(state).is_some());
+        let shown = listed(&state).unwrap();
+        if !state.win().tree.is_expanded(&folder, &shown) {
+            state.apply(Action::ToggleDir { root: None, path: shown }, &w);
+        }
+        until(&mut state, &w, &rx, "what is in it", |state| rows(state).len() == 2);
+        settle(&mut state, &w, &rx);
+        std::fs::write(inside.join("\u{f1}.txt"), "").unwrap();
+        until(&mut state, &w, &rx, "the new file", |state| rows(state).len() == 3);
+        std::fs::write(inside.join("\u{e9}.txt"), "of another\n").unwrap();
+        until(&mut state, &w, &rx, "the new text", |state| state.docs.values().all(|doc| doc.text == "of another\n"));
+        crate::workers::delete::file(&inside.join("\u{f1}.txt")).unwrap();
+        until(&mut state, &w, &rx, "the file to go", |state| rows(state).len() == 2);
+        assert!(rows(&state).iter().any(|row| state.docs.values().any(|doc| doc.path.as_deref() == Some(row))), "the open file's row is not its own");
+    }
+}
+
 /// Whole or not at all, on disks with no owners, no links and no attributes too.
 #[test]
 #[ignore = "mounts disks; run with `make mac`"]
@@ -221,6 +255,9 @@ fn what_is_deleted_is_in_the_trash_or_where_it_was() {
             assert!(!is_there(thing), "{}", thing.display());
             let kept = trash.join(thing.file_name().unwrap());
             assert!(is_there(&kept), "{} is not in {}", thing.display(), trash.display());
+            // Where Finder's Put Back has its answer from, for whoever reads this.
+            let store = std::fs::read(trash.join(".DS_Store")).unwrap_or_default();
+            println!("could be put back: {}", memchr::memmem::find(&store, b"ptbL").is_some());
             crate::workers::delete::any(&kept).unwrap();
         }
     };

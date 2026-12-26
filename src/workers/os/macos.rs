@@ -75,7 +75,7 @@ fn files_on(board: &NSPasteboard) -> Option<(bool, Vec<PathBuf>)> {
         .filter(|url| url.isFileURL())
         // Finder may name a file by its number: this asks the disk for its path.
         .filter_map(|url| url.filePathURL()?.path())
-        .map(|path| PathBuf::from(path.to_string()))
+        .map(|path| crate::disk::own_name(std::path::Path::new(&path.to_string())))
         .collect();
     let cut = items.iter().any(|item| item.stringForType(&NSString::from_str(CUT)).is_some());
     (!paths.is_empty()).then_some((cut, paths))

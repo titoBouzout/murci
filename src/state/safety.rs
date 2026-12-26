@@ -214,6 +214,25 @@ fn two_saves_in_flight_are_two_answers() {
     assert!(doc.is_dirty() && state.win().dialog.is_none());
 }
 
+/// As with a disk taken out and put back. One that comes back as another is asked about.
+#[test]
+fn a_file_that_comes_back_as_it_was_is_no_question() {
+    for (text, asks) in [("text\n", false), ("another\n", true)] {
+        let (mut state, w, rx, paths) = opened(&[("back", b"text\n")]);
+        let tab = view_of(&state, &paths[0]);
+        type_in(&mut state, &w, tab, "mine ");
+        settle(&mut state, &w, &rx);
+        let doc = state.views[&tab].doc;
+        crate::workers::delete::file(&paths[0]).unwrap();
+        until(&mut state, &w, &rx, "the file to go", |state| state.docs[doc].gone);
+        std::fs::write(&paths[0], text).unwrap();
+        until(&mut state, &w, &rx, "the file to come back", |state| !state.docs[doc].gone);
+        settle(&mut state, &w, &rx);
+        assert_eq!(state.conflicts.contains(&paths[0]), asks);
+        assert_eq!(state.docs[doc].text, "mine text\n");
+    }
+}
+
 #[test]
 fn a_backup_made_by_renaming_does_not_take_the_tab() {
     let (mut state, w, rx, paths) = opened(&[("emacs", b"old\n")]);

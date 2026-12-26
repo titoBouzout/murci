@@ -56,6 +56,14 @@ pub struct Workers {
     wake: Arc<OnceLock<egui::Context>>,
 }
 
+/// The others end with their handles. This one also hears from the threads it
+/// starts, so it has to be told.
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.lsp.shutdown();
+    }
+}
+
 impl Workers {
     pub fn new() -> (Workers, Receiver<Action>) {
         // A reply is drained at the top of a frame — so a reply that arrives

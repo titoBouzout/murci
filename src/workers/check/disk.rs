@@ -81,12 +81,7 @@ mod here {
     }
 
     pub fn list(dir: &Path) -> io::Result<Listing> {
-        let entries = std::fs::read_dir(dir)?
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                Some((entry.file_name(), stamp_of(&entry.metadata().ok()?)))
-            })
-            .collect();
+        let entries = crate::disk::listed(dir)?.filter_map(|(name, entry)| Some((name, stamp_of(&entry.metadata().ok()?)))).collect();
         Ok(Listing { id: stamp(dir)?.id, entries })
     }
 

@@ -1641,8 +1641,9 @@ impl AppState {
                 }
                 let Some(id) = self.doc_by_path(&path) else { return };
                 // It differs, so it is there.
+                let mut is_back = false;
                 if let Some(doc) = self.docs.get_mut(id) {
-                    doc.gone = false;
+                    is_back = std::mem::take(&mut doc.gone) && disk.is_some() && doc.disk == disk;
                 }
                 // The history kept for this file is *not* thrown away here.
                 // This is the moment the disk moved on, not the moment the
@@ -1661,6 +1662,10 @@ impl AppState {
                     let encoding = self.encoding_of(&path);
                     let was = self.text_of(&path);
                     w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
+                    return;
+                }
+                // Only gone for a while, as with a disk taken out.
+                if is_back {
                     return;
                 }
                 // A set, so the burst of events one save by another program

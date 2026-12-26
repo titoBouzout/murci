@@ -25,6 +25,7 @@ use crate::state::paths::slashed;
 use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::filetree::{DirListing, FsEntry, Unlisted};
 use crate::state::found::{self, FileHits, LeftOut};
+use crate::state::haystack::composed;
 use crate::user::find::Limits;
 use crate::state::needle::{Matching, Place};
 use crate::state::shelf::{Match, Reach};
@@ -2134,7 +2135,7 @@ fn head_of(git_dir: &Path) -> Option<String> {
 /// listing, to decide something the sidebar does not act on.
 fn list_dir(dir: &Path) -> DirListing {
     let mut entries = Vec::new();
-    let reader = match std::fs::read_dir(dir) {
+    let reader = match crate::disk::listed(dir) {
         Ok(reader) => reader,
         Err(e) => {
             return DirListing {
@@ -2148,8 +2149,7 @@ fn list_dir(dir: &Path) -> DirListing {
         }
     };
 
-    for entry in reader {
-        let Ok(entry) = entry else { continue };
+    for (name, entry) in reader {
         let kind = entry.file_type().ok();
         let is_link = kind.is_some_and(|k| k.is_symlink());
         // A symlink's own type says nothing about what it points at, and a
@@ -2161,8 +2161,8 @@ fn list_dir(dir: &Path) -> DirListing {
             kind.is_some_and(|k| k.is_dir())
         };
         entries.push(std::sync::Arc::new(FsEntry {
-            path: entry.path(),
-            name: entry.file_name().to_string_lossy().into_owned(),
+            path: dir.join(&name),
+            name: name.to_string_lossy().into_owned(),
             is_dir,
             is_link,
         }));
@@ -3406,6 +3406,7 @@ impl Matcher {
             true => text.to_string(),
             false => text.to_lowercase(),
         };
+        let query = &*composed(query);
         let typed = || folded(&slashed(Path::new(query)));
         Some(match mode {
             Match::Plain => Matcher::Plain { needle: typed(), case },
@@ -3427,6 +3428,7 @@ impl Matcher {
     }
 
     fn matches(&self, path: &str) -> bool {
+        let path = &*composed(path);
         match self {
             Matcher::Plain { needle, case } => match case {
                 true => path.contains(needle.as_str()),
@@ -3847,6 +3849,16 @@ mod tests {
         assert!(!is_same_place(&root.join("none"), &root.join("none")));
         #[cfg(windows)]
         assert!(is_same_place(&root.join("a"), &root.join("A")));
+    }
+
+    #[test]
+    fn a_file_is_found_however_its_accents_are_written() {
+        let (one, two) = ("caf\u{e9}/n\u{ef}", "cafe\u{301}/ni\u{308}");
+        for (query, path) in [(one, two), (two, one)] {
+            for mode in [Match::Plain, Match::Regex, Match::Fuzzy] {
+                assert!(Matcher::new(query, mode, true).unwrap().matches(path), "{}", query.escape_unicode());
+            }
+        }
     }
 
     /// What is found is asked about with either slash, folders included.

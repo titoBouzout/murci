@@ -14,6 +14,37 @@ pub fn real(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path).map(|path| spelled(&path))
 }
 
+/// The name the thing itself has, a link included, where [`real`] says where
+/// one leads. Other programs on a Mac write accents apart from their letters.
+#[cfg(target_os = "macos")]
+pub fn own_name(path: &Path) -> PathBuf {
+    match path.is_symlink() {
+        true => real_folder(path),
+        false => real(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+/// What is directly in a folder, by the names [`real`] has for it. Some disks of
+/// a Mac list accents apart from their letters and answer to them together.
+pub fn listed(dir: &Path) -> io::Result<impl Iterator<Item = (std::ffi::OsString, std::fs::DirEntry)> + use<>> {
+    #[cfg(target_os = "macos")]
+    let mut is_apart: Option<bool> = None;
+    Ok(std::fs::read_dir(dir)?.flatten().map(move |entry| {
+        let name = entry.file_name();
+        #[cfg(target_os = "macos")]
+        if let Some(whole) = name.to_str().map(crate::state::haystack::composed).filter(|whole| **whole != *name)
+            && !entry.file_type().is_ok_and(|kind| kind.is_symlink())
+        {
+            // All of a disk's are alike, so one is asked about.
+            let answers = || real(&entry.path()).is_ok_and(|real| real.file_name() == Some(std::ffi::OsStr::new(&*whole)));
+            if *is_apart.get_or_insert_with(answers) {
+                return (whole.into_owned().into(), entry);
+            }
+        }
+        (name, entry)
+    }))
+}
+
 /// The same for a name that is about to be given, or may be: the folders above
 /// it by theirs, as far down as there are any, and the rest as it is written.
 pub fn real_folder(path: &Path) -> PathBuf {
@@ -140,7 +171,11 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
         return through(&open, &write);
     }
     drop(open);
-    let beside = target.parent().and_then(|folder| create_in(folder, true).ok());
+    let beside = match target.parent().map(|folder| create_in(folder, true)) {
+        // Written over, the old text would go and the new not fit.
+        Some(Err(why)) if matches!(why.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => return Err(why),
+        beside => beside.and_then(Result::ok),
+    };
     let replaces = beside.as_ref().is_some_and(|(new, file)| replaceable(&target, &held) && has_one_owner(new, &target) && dress(file, &target, &held));
     let (new, file) = match beside {
         Some(beside) => beside,

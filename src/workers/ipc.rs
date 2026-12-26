@@ -48,8 +48,6 @@ pub struct IpcHandle {
 enum Request {
     /// Say what this path is and claim it. Answers with `Action::PathFound`.
     Open(PathBuf),
-    /// [`Request::Open`], once a disk that took its time has answered.
-    Looked(Look),
     /// Ask for the right to a path known to be the file's own. Answers with
     /// `Action::PathClaimed`.
     Claim(PathBuf),
@@ -74,8 +72,8 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Ask the disk about a path, on a thread that can be left behind: nothing can
 /// call off a lookup on a disk that does not answer. `None` when it was, and
-/// then the answer comes as a [`Request::Looked`] if it ever does.
-fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>, actions: &Sender<Action>) -> Option<Look> {
+/// then the answer goes to `later` if it ever comes.
+fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Look>, actions: &Sender<Action>) -> Option<Look> {
     // No room in it: what is sent has been taken, or is still here to send on.
     let (tx, rx) = crossbeam_channel::bounded(0);
     let later = later.clone();
@@ -85,7 +83,7 @@ fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Request>, 
         let real = crate::disk::real(&asked).unwrap_or_else(|_| asked.clone());
         let folder = real.is_dir();
         if let Err(crossbeam_channel::SendError(look)) = tx.send(Look { asked, real, folder }) {
-            let _ = later.send(Request::Looked(look));
+            let _ = later.send(look);
         }
     });
     rx.recv_timeout(patience).ok()
@@ -133,14 +131,15 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
     let dir = registry_dir();
     let me = dir.as_ref().and_then(|dir| {
         let socket = dir.join(format!("w-{}.sock", std::process::id()));
-        listen(&socket, desktops).then_some(socket)
+        Some((listen(&socket, desktops)?, socket))
     });
 
-    let later = tx.clone();
+    // Apart from what is asked for, which ends when nobody is left to ask.
+    let (later, looks) = unbounded();
     std::thread::spawn(move || {
         // Without a socket of our own nobody could ever reach us, so claiming
         // a file would strand it.
-        let meeting = dir.as_deref().zip(me.as_deref());
+        let meeting = dir.as_deref().zip(me.as_ref().map(|(_, socket)| socket.as_path()));
         // A window that was killed rather than closed leaves its socket behind.
         // Claims naming it are cleared when someone wants that file, but the
         // socket itself has nobody to notice it: sweep once, off the UI thread,
@@ -164,9 +163,16 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
         };
         // Lookups left behind, whose disks have not answered.
         let mut out = 0usize;
-        while let Ok(request) = rx.recv() {
+        loop {
+            let request = crossbeam_channel::select! {
+                recv(rx) -> request => match request {
+                    Ok(request) => Ok(request),
+                    Err(_) => return,
+                },
+                recv(looks) -> look => Err(look.ok()),
+            };
             let looked = match request {
-                Request::Open(asked) => {
+                Ok(Request::Open(asked)) => {
                     let name = asked.display().to_string();
                     let looked = look(asked, if out == 0 { LOOK } else { LOOK_AGAIN }, &later, &actions);
                     if looked.is_none() {
@@ -175,16 +181,16 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
                     }
                     looked
                 }
-                Request::Looked(look) => {
+                Err(look) => {
                     out -= 1;
-                    Some(look)
+                    look
                 }
-                Request::Claim(path) => {
+                Ok(Request::Claim(path)) => {
                     let elsewhere = elsewhere(&path, &mut published);
                     let _ = actions.send(Action::PathClaimed { path, elsewhere });
                     None
                 }
-                Request::Retract(path) => {
+                Ok(Request::Retract(path)) => {
                     if published.remove(&path)
                         && let Some((dir, me)) = meeting
                     {
@@ -192,7 +198,7 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
                     }
                     None
                 }
-                Request::Shutdown(done) => {
+                Ok(Request::Shutdown(done)) => {
                     if let Some((dir, me)) = meeting {
                         for path in &published {
                             retract(dir, me, path);
@@ -480,7 +486,7 @@ fn told(stream: &mut (impl Read + Write), message: &str) -> bool {
 
 /// Listen for other windows. One line per connection, so a peer that dies
 /// mid-sentence costs one accepted connection and nothing else.
-fn listen(socket: &Path, desktops: DesktopsHandle) -> bool {
+fn listen(socket: &Path, desktops: DesktopsHandle) -> Option<meeting::Heard> {
     // Our own name, from our own pid: anything already there belonged to a
     // process that is not us.
     let _ = crate::workers::delete::file(socket);
@@ -494,6 +500,9 @@ mod meeting {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
 
+    use rustix::event::{poll, PollFd, PollFlags};
+    use rustix::io::Errno;
+
     pub fn connect(socket: &Path) -> Option<UnixStream> {
         let stream = UnixStream::connect(socket).ok()?;
         let _ = stream.set_write_timeout(Some(PATIENCE));
@@ -501,15 +510,30 @@ mod meeting {
         Some(stream)
     }
 
-    pub fn serve(socket: &Path, hear: impl Fn(UnixStream) + Send + 'static) -> bool {
-        let Ok(listener) = UnixListener::bind(socket) else { return false };
+    /// Whoever calls is heard for as long as this is kept.
+    pub struct Heard {
+        _kept: UnixStream,
+    }
+
+    pub fn serve(socket: &Path, hear: impl Fn(UnixStream) + Send + 'static) -> Option<Heard> {
+        let listener = UnixListener::bind(socket).ok()?;
+        let (kept, let_go) = UnixStream::pair().ok()?;
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = stream.set_read_timeout(Some(PATIENCE));
-                hear(stream);
+            loop {
+                let mut either = [PollFd::new(&let_go, PollFlags::IN), PollFd::new(&listener, PollFlags::IN)];
+                match poll(&mut either, None) {
+                    Err(Errno::INTR) => continue,
+                    Err(why) => return eprintln!("no longer heard by a second launch: {why}"),
+                    Ok(_) if !either[0].revents().is_empty() => return,
+                    Ok(_) => {}
+                }
+                if let Ok((stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(PATIENCE));
+                    hear(stream);
+                }
             }
         });
-        true
+        Some(Heard { _kept: kept })
     }
 }
 
@@ -525,6 +549,8 @@ mod port {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     const PASSWORD: usize = 32;
 
@@ -539,16 +565,34 @@ mod port {
         Some(stream)
     }
 
-    pub fn serve(file: &Path, hear: impl Fn(TcpStream) + Send + 'static) -> bool {
-        let mut random = [0u8; PASSWORD / 2];
-        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return false };
-        let (Ok(at), Ok(())) = (listener.local_addr(), getrandom::fill(&mut random)) else { return false };
-        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        if crate::disk::write(file, format!("{}\n{password}\n", at.port()).as_bytes()).is_err() {
-            return false;
+    /// Whoever calls is heard for as long as this is kept.
+    pub struct Heard {
+        at: SocketAddr,
+        over: Arc<AtomicBool>,
+    }
+
+    impl Drop for Heard {
+        fn drop(&mut self) {
+            self.over.store(true, Ordering::Relaxed);
+            // One more caller, for it to look. Refused, it has gone already.
+            let _ = TcpStream::connect_timeout(&self.at, PATIENCE);
         }
+    }
+
+    pub fn serve(file: &Path, hear: impl Fn(TcpStream) + Send + 'static) -> Option<Heard> {
+        let mut random = [0u8; PASSWORD / 2];
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let at = listener.local_addr().ok()?;
+        getrandom::fill(&mut random).ok()?;
+        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        crate::disk::write(file, format!("{}\n{password}\n", at.port()).as_bytes()).ok()?;
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = over.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
+                if is_over.load(Ordering::Relaxed) {
+                    return;
+                }
                 let _ = stream.set_read_timeout(Some(PATIENCE));
                 let mut said = [0u8; PASSWORD];
                 if stream.read_exact(&mut said).is_ok() && said == password.as_bytes() {
@@ -556,7 +600,7 @@ mod port {
                 }
             }
         });
-        true
+        Some(Heard { at, over })
     }
 }
 
@@ -597,11 +641,11 @@ mod tests {
         let deep = temp_dir("deep").join("d".repeat(60)).join("e".repeat(60));
         std::fs::create_dir_all(&deep).unwrap();
         let (tx, _rx) = unbounded();
-        assert!(!listen(&deep.join("w-1.sock"), crate::workers::desktops::spawn(tx.clone())), "this system binds a longer one");
+        assert!(listen(&deep.join("w-1.sock"), crate::workers::desktops::spawn(tx.clone())).is_none(), "this system binds a longer one");
         let near = reachable(deep, || crate::testing::temp_root().to_path_buf());
         std::fs::create_dir_all(&near).unwrap();
         let socket = near.join("w-1.sock");
-        assert!(listen(&socket, crate::workers::desktops::spawn(tx)));
+        let _heard = listen(&socket, crate::workers::desktops::spawn(tx)).unwrap();
         assert!(say(&socket, "ping\n"));
     }
 
@@ -620,7 +664,7 @@ mod tests {
         let file = PathBuf::from("/tmp/some/file.rs");
         let (tx, rx) = unbounded();
         let first = dir.join("w-1.sock");
-        assert!(listen(&first, crate::workers::desktops::spawn(tx)));
+        let _heard = listen(&first, crate::workers::desktops::spawn(tx)).unwrap();
 
         assert!(matches!(
             claim(&dir, &first, &file),
@@ -642,7 +686,7 @@ mod tests {
         let dir = temp_dir("handoff");
         let (tx, rx) = unbounded();
         let live = dir.join("w-10.sock");
-        assert!(listen(&live, crate::workers::desktops::spawn(tx)));
+        let _heard = listen(&live, crate::workers::desktops::spawn(tx)).unwrap();
         // One left behind by a process that crashed is passed over, and swept
         // when it is met: before the live one or not at all, as the directory reads.
         let ghost = dir.join("w-11.sock");
@@ -731,7 +775,7 @@ mod tests {
         let (tx, rx) = unbounded();
         let live = dir.join("w-20.sock");
         let desktops = crate::workers::desktops::spawn(tx);
-        assert!(port::serve(&live, move |stream| hear(stream, &desktops)));
+        let heard = port::serve(&live, move |stream| hear(stream, &desktops)).unwrap();
         let say = |file: &Path, message: &str| port::connect(file).is_some_and(|mut stream| told(&mut stream, message));
         assert!(say(&live, "ping\n"));
         assert!(say(&live, &format!("show\t{}\n", written(Path::new("/tmp/a b\n%.rs")))));
@@ -749,6 +793,10 @@ mod tests {
         }
         assert!(rx.try_recv().is_err());
         assert!(say(&live, "ping\n"), "and it goes on listening");
+        drop(heard);
+        while say(&live, "ping\n") {
+            std::thread::yield_now();
+        }
     }
 
     /// A lookup nobody waited for is answered when it comes.
@@ -759,7 +807,7 @@ mod tests {
         assert!(look(folder.clone(), std::time::Duration::from_secs(20), &tx, &crossbeam_channel::unbounded().0).is_some_and(|look| look.folder));
         for _ in 0..50 {
             if look(folder.clone(), std::time::Duration::ZERO, &tx, &crossbeam_channel::unbounded().0).is_none() {
-                let Ok(Request::Looked(look)) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
+                let Ok(look) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
                     panic!("the answer was lost");
                 };
                 assert_eq!(look.real, folder);
@@ -782,7 +830,7 @@ mod tests {
 
         let live = dir.join("w-3.sock");
         let (tx, _rx) = unbounded();
-        assert!(listen(&live, crate::workers::desktops::spawn(tx)));
+        let _heard = listen(&live, crate::workers::desktops::spawn(tx)).unwrap();
         assert!(matches!(
             claim(&dir, &live, &file),
             Claim::Ours { published: true }
