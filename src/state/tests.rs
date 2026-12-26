@@ -12452,6 +12452,68 @@ fn main(el: DOMElement)
         let _ = crate::workers::delete::dir_all(open.parent().unwrap());
     }
 
+    /// Edited in the results and in the file, undone in both, in any order:
+    /// every line shown is the file's.
+    #[test]
+    fn results_say_what_the_file_says_whatever_is_edited() {
+        let mut roll = crate::testing::dice(53);
+        for round in 0..15 {
+            let text: String = (0..12 + round).map(|n| if n % 3 == 0 || n % 7 == 1 { format!("needle {n}\n") } else { format!("line {n}\n") }).collect();
+            let text = if round % 2 == 0 { text } else { text.trim_end().to_string() };
+            let (mut state, w, _rx, tab, view, open, _) = results_over(&text, "needle c\n");
+            let (results, file) = (state.views[&view].doc, state.views[&tab].doc);
+            let mut did: Vec<String> = Vec::new();
+            for _ in 0..60 {
+                let at = if roll(3) == 0 { tab } else { view };
+                let len = state.docs[state.views[&at].doc].len_chars();
+                let carets = (0..1 + roll(3))
+                    .map(|_| {
+                        let from = roll(len + 1);
+                        let to = if roll(3) > 0 { from } else { (from + roll(20)).min(len) };
+                        Caret { anchor: from, ..Caret::at(to) }
+                    })
+                    .collect();
+                state.views.get_mut(&at).unwrap().set_carets(carets);
+                let op = match roll(14) {
+                    0..=2 => EditOp::Insert("xy".into()),
+                    3 => EditOp::Newline,
+                    4 => EditOp::Paste("p\nq\n".into()),
+                    5 | 6 => EditOp::Backspace,
+                    7 => EditOp::Delete,
+                    8 => EditOp::DeleteLines,
+                    9 => EditOp::DuplicateLines,
+                    10 => EditOp::MoveLines { down: roll(2) == 0 },
+                    11 => EditOp::JoinLines,
+                    12 => EditOp::DeleteWord { forward: roll(2) == 0 },
+                    _ => EditOp::DeleteSelection,
+                };
+                let which = roll(6);
+                did.push(format!("{} {which} {op:?} {:?}", at == view, state.views[&at].carets().iter().map(|c| c.range()).collect::<Vec<_>>()));
+                match which {
+                    0 => state.apply(Action::Undo { tab: at }, &w),
+                    1 => state.apply(Action::Redo { tab: at }, &w),
+                    _ => state.apply(Action::Edit { tab: at, op }, &w),
+                }
+                let (shown, said) = (&state.docs[results].text, &state.docs[file].text);
+                let linked = state.docs[results].linked.as_deref().unwrap();
+                for line in 0..shown.len_lines() {
+                    let (start, end) = needle::content_range(shown, line);
+                    let Some((doc, from)) = linked.to_source(start) else { continue };
+                    assert_eq!(doc, file);
+                    let (row, _) = needle::content_range(said, said.char_to_line(from));
+                    assert_eq!(row, from, "round {round}: a line of {:?} is a line of the file: {did:#?}", shown.to_string());
+                    let row = needle::row_text(said, said.char_to_line(from));
+                    assert_eq!(shown.slice(start..end).to_string(), row, "round {round} line {line} of {:?}: {did:#?}", shown.to_string());
+                }
+                for view in [tab, view] {
+                    let len = state.docs[state.views[&view].doc].len_chars();
+                    assert!(state.views[&view].carets().iter().all(|c| c.range().1 <= len), "{did:#?}");
+                }
+            }
+            let _ = crate::workers::delete::dir_all(open.parent().unwrap());
+        }
+    }
+
     /// The links survive what happens to files: a reload, a deletion of the
     /// lines shown, a paste of lines, a rename, a file deleted from disk.
     #[test]
