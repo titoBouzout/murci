@@ -1434,7 +1434,7 @@ fn any_number_in_the_settings_and_the_theme_can_be_drawn_with() {
     state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 3, ..Caret::at(40) }, Caret::at(400)]);
     state.apply(Action::FindInFile { view: tab, pick: false }, &w);
     let ctx = egui::Context::default();
-    let mut draw = |state: &mut AppState, what: &str| {
+    let draw = |state: &mut AppState, what: &str| {
         for size in [egui::vec2(900.0, 600.0), egui::vec2(50.0, 30.0)] {
             state.sync_folds();
             state.sync_tree_rows();
@@ -1466,5 +1466,147 @@ fn any_number_in_the_settings_and_the_theme_can_be_drawn_with() {
             draw(&mut state, &format!("{name}: {value}"));
         }
         *state.metrics_mut() = Default::default();
+    }
+}
+
+/// Whatever somebody, a server or a program wrote, reading it answers.
+#[test]
+fn any_text_can_be_read_for_what_is_in_it() {
+    use crate::syntax::{jsdoc, markdown, signature, Language};
+    const PARTS: &[&str] = &[
+        "#", "(", ")", "[", "]", "{", "}", "<", ">", "`", "```", "~~~", "*", "**", "_", "|", "|-|", ":", "::", "->", "=>", "\"", "'", "\\",
+        "/", "//", "/**", "*/", "@param", "@", "é", "ß", "😀", "👩‍👩‍👧", "\u{301}", "\u{0}", "\u{2028}", " ", "  ", "\t", "\n", "\r\n", "\r", "-", "+", "1", "12.",
+        "99999999999999999999", "a", "fn", "function", "def", "class", "const", "https://", "file://", "file:///", "%", "%2", "%C3%A9", "&amp;", "&#x", "&#1114112;", ";",
+        "rgb(", "#fff", "@@ -1,2 +3 @@", "diff --git a/", "+++ b/", "<script>", "</script>", "<!--", "-->", "<br", "- [ ] ", "...", "?", ",", "\u{feff}", "C:\\", "~", "!",
+    ];
+    let mut roll = crate::testing::dice(71);
+    for _ in 0..1500 {
+        let mut some = || (0..roll(14)).map(|_| PARTS[roll(PARTS.len())]).collect::<String>();
+        let (text, other) = (some(), some());
+        let at = roll(text.chars().count() + 2);
+        let read = std::panic::catch_unwind(|| {
+            let _ = (jsdoc::above(&text), jsdoc::tags_above(&text), jsdoc::heads(&text), jsdoc::unmargined(&text));
+            let _ = (signature::declared(&text), signature::split_note(&text));
+            for language in [Language::Rust, Language::TypeScript, Language::Python] {
+                let _ = signature::starts_over(&text, &other, language);
+                let _ = signature::reading(&text, language, true);
+                let lines = signature::broken(&text, 10, language, true);
+                let _ = signature::followed(&text, (at.min(text.len()), text.len()), &lines);
+                let _ = markdown::render(&text, language, Some(20));
+            }
+            let _ = (markdown::fence_tag(&text), markdown::as_written(&text), crate::syntax::color::parse(&text));
+            let _ = (list::marker(&text), paths::is_url(&text), paths::file_uri(&text), paths::whole(&text), paths::span_at(&text, at));
+            let _ = (paths::placed(&text), paths::unescape(&text), paths::of_uri(&text), paths::typed(&text));
+            let _ = (needle::preserving(&text, &other), completion::score(&text, &other), completion::flatten(&text), palette::score(&text, &other), anything::split(&text));
+            let _ = (crate::git::message_from(&text), crate::git::parse_branches(&text), crate::workers::program::words(&text), crate::user::colors::parse(&text));
+            let _ = (crate::user::jsonc::strip(&text), crate::user::jsonc::put(&text, "a", Some("1"), "what"), crate::user::jsonc::put_list(&text, std::slice::from_ref(&other)));
+            let _ = (diff::patch(&text, &other, "a", "b"), diff::hunks(&text, &other));
+            let rope = Rope::from_str(&text);
+            let mut span = (at.min(rope.len_chars()), at.min(rope.len_chars()));
+            while let Some(wider) = expand::grow(&rope, span.0, span.1, "./()", 4, &[]) {
+                assert!(wider.0 <= span.0 && wider.1 >= span.1 && wider != span && wider.1 <= rope.len_chars(), "{span:?} to {wider:?}");
+                span = wider;
+            }
+            for (regex, whole) in [(false, false), (true, false), (false, true), (true, true)] {
+                if let Ok(pattern) = needle::Pattern::new(&other, regex, false, whole, "./()") {
+                    let _ = pattern.spans(&text);
+                    let _ = needle::replaced(&text, &pattern, &pattern.replacement(&text, true));
+                }
+            }
+            let mut after = text.clone();
+            for splice in crate::workers::format::splices(&text, &other).iter().rev() {
+                let chars: Vec<char> = after.chars().collect();
+                after = chars[..splice.start].iter().chain(&splice.text.chars().collect::<Vec<_>>()).chain(&chars[splice.end..]).collect();
+            }
+            assert_eq!(after, other, "the edits a formatter made");
+        });
+        assert!(read.is_ok(), "{text:?} {other:?} {at}");
+    }
+}
+
+/// Windows, tabs, text, carets, folds and scroll: a session of them, written
+/// and read, is the session.
+#[test]
+fn any_session_comes_back_as_it_was_left() {
+    let mut roll = crate::testing::dice(83);
+    for round in 0..4 {
+        let names: Vec<String> = (0..5).map(|n| format!("kept-{round}-{n}.rs")).collect();
+        let body = "fn a() {\n    one();\n    if x {\n        two();\n    }\n}\n\nfn é😀() {\r\n\tb();\r\n}\n".repeat(3);
+        let texts: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), body.as_bytes())).collect();
+        let (mut state, w, rx, paths) = opened(&texts);
+        let mut did: Vec<String> = Vec::new();
+        for _ in 0..50 {
+            let window = state.windows()[roll(state.windows().len())].id;
+            state.apply(Action::FocusWindow(window), &w);
+            let tabs = state.win().tabs.len();
+            let tab = state.active_tab_id();
+            let what = roll(12);
+            let action = match (what, tab) {
+                (0, _) => Action::NewFile,
+                (1, _) => Action::NewWindow,
+                (2, _) if tabs > 1 => Action::TabToNewWindow(roll(tabs)),
+                (3 | 4, _) if tabs > 0 => Action::SelectTab(roll(tabs)),
+                (5, _) if tabs > 1 => Action::MoveTab { from: roll(tabs), to: roll(tabs) },
+                (6, _) => Action::OpenPath(paths[roll(paths.len())].clone()),
+                (7, Some(tab)) => Action::Edit { tab, op: EditOp::Insert(["x", "é", "\n", "\r\n", "{\n    y\n}\n", "😀"][roll(6)].into()) },
+                (8, Some(tab)) => Action::Edit { tab, op: EditOp::DeleteLines },
+                (9, Some(tab)) => {
+                    let lines = state.doc_of(tab).map_or(1, |doc| doc.text.len_lines());
+                    Action::Fold { tab, at: Some(roll(lines)), how: tab::FoldOp::Fold }
+                }
+                (10, Some(tab)) if tabs > 1 => {
+                    let index = state.win().tabs.iter().position(|t| t.id == tab).unwrap();
+                    match state.would_lose_work(tab) {
+                        true => Action::SelectTab(0),
+                        false => Action::CloseTab(index),
+                    }
+                }
+                (_, Some(tab)) => {
+                    let len = state.doc_of(tab).map_or(0, |doc| doc.len_chars());
+                    let carets = (0..1 + roll(3)).map(|_| Caret { anchor: roll(len + 1), ..Caret::at(roll(len + 1)) }).collect();
+                    state.views.get_mut(&tab).unwrap().set_carets(carets);
+                    continue;
+                }
+                _ => continue,
+            };
+            did.push(what.to_string());
+            state.apply(action, &w);
+            while let Ok(action) = rx.recv_timeout(Duration::from_millis(3)) {
+                state.apply(action, &w);
+            }
+        }
+        settle(&mut state, &w, &rx);
+        assert!(state.windows().iter().all(|win| win.dialog.is_none()), "{did:#?}");
+        // What is no block any more is not folded again on the way back.
+        for view in state.views.values_mut() {
+            let doc = &state.docs[view.doc];
+            let heads: Vec<usize> = view.folds.heads().into_iter().filter(|head| fold::extent(&doc.text, 4, *head).is_some()).collect();
+            view.folds.set_heads(&doc.text, doc.version, 4, &heads);
+        }
+        let left = state.session();
+        let written = serde_json::to_string(&left).unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut back = AppState::default();
+        back.restore_session(serde_json::from_str(&written).unwrap(), &w);
+        until(&mut back, &w, &rx, "the tabs", |state| state.opening.is_empty());
+        settle(&mut back, &w, &rx);
+        let again = back.session();
+        type Shown = (Option<usize>, Vec<(Option<PathBuf>, Option<String>, serde_json::Value)>);
+        let shown = |active: Option<usize>, tabs: &[session::TabSession]| -> Shown {
+            let tabs = tabs.iter().map(|tab| (tab.path.clone(), tab.text.as_ref().map(|text| text.to_string()), serde_json::to_value(&tab.view).unwrap()));
+            (active, tabs.collect())
+        };
+        let windows = |session: &Session| -> Vec<Shown> {
+            std::iter::once(shown(session.active, &session.tabs)).chain(session.windows.iter().map(|win| shown(win.active, &win.tabs))).collect()
+        };
+        let (again, left) = (windows(&again), windows(&left));
+        assert_eq!(again.len(), left.len(), "round {round}: {did:?}");
+        for (again, left) in again.iter().zip(&left) {
+            assert_eq!((again.0, again.1.len()), (left.0, left.1.len()), "round {round}: {did:?}");
+            for (again, left) in again.1.iter().zip(&left.1) {
+                assert_eq!(again, left, "round {round}: {did:?}");
+            }
+        }
     }
 }

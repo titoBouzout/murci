@@ -265,7 +265,8 @@ struct Row {
 /// anchors an edit shifts, and the lines they were last resolved to.
 ///
 /// The two are kept in step by the rebuild and never disagree — the anchors are
-/// line starts, so the round trip is exact. Having the lines here as well is
+/// where the text of a line ends, so the round trip is exact, and a break typed
+/// in front of a line pushes its fold down with it. Having the lines here as well is
 /// what lets a fold be named and removed without a lookup in the rope.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Span {
@@ -471,7 +472,7 @@ impl Folds {
         }
         let end = end.min(text.len_lines() - 1);
         self.spans.push(Span {
-            at: (text.line_to_char(head), text.line_to_char(end)),
+            at: (line_end(text, head), line_end(text, end)),
             lines: (head, end),
             told,
         });
@@ -555,9 +556,12 @@ impl Folds {
         let shift = |pos: usize| moved.map(pos);
         let same_lines = edits
             .iter()
-            .all(|e| !e.removed.contains('\n') && !e.inserted.contains('\n'));
-        self.shift_anchors(edits);
+            .all(|e| !e.removed.contains(['\n', '\r']) && !e.inserted.contains(['\n', '\r']));
         if same_lines {
+            // Past the anchor and back: what is typed at the end of a line is that line's.
+            for span in self.spans.iter_mut() {
+                span.at = (shift(span.at.0 + 1) - 1, shift(span.at.1 + 1) - 1);
+            }
             // The rows keep their line numbers; every character offset they
             // carry has moved. All of them — `out` is where a motion steps to,
             // and one left behind sends the caret a few characters short of
@@ -569,6 +573,7 @@ impl Folds {
             self.version = version;
             return;
         }
+        self.shift_anchors(edits);
         self.rebuild(text, version);
     }
 
@@ -639,12 +644,12 @@ impl Folds {
         self.spans.retain(|s| s.lines.1 > s.lines.0);
         self.spans.sort_unstable_by_key(|s| s.lines);
         self.spans.dedup_by_key(|s| s.lines);
-        // Back to line starts, so the two halves of a span cannot drift apart
+        // Back to line ends, so the two halves of a span cannot drift apart
         // over a run of edits.
         for span in self.spans.iter_mut() {
             span.at = (
-                text.line_to_char(span.lines.0),
-                text.line_to_char(span.lines.1),
+                line_end(text, span.lines.0),
+                line_end(text, span.lines.1),
             );
         }
 
@@ -1057,6 +1062,28 @@ mod tests {
         folds.edited(std::slice::from_ref(&edit), &text, 2);
         assert_eq!(folds.heads(), vec![6]);
         assert_eq!(folds.visible_lines(10), 9);
+    }
+
+    #[test]
+    fn a_break_typed_in_front_of_a_folded_line_takes_the_fold_down() {
+        for (at, inserted, head) in [(5, "\n", 6), (5, "// note\n// more\n", 7), (5, "\r\n", 6), (6, "x", 5), (5, "x", 5)] {
+            let mut text = rope();
+            let mut folds = Folds::default();
+            folds.fold(&text, 1, 5, 6);
+            let start = text.line_to_char(at);
+            text.insert(start, inserted);
+            folds.edited(&[Edit { start, removed: String::new(), inserted: inserted.into() }], &text, 2);
+            assert_eq!(folds.heads(), [head], "{inserted:?} at line {at}");
+            assert_eq!(folds.visible_lines(9), 8);
+        }
+        // At the end of the head, the new line is the block's.
+        let mut text = rope();
+        let mut folds = Folds::default();
+        folds.fold(&text, 1, 5, 6);
+        let start = line_end(&text, 5);
+        text.insert(start, "\n");
+        folds.edited(&[Edit { start, removed: String::new(), inserted: "\n".into() }], &text, 2);
+        assert_eq!(folds.heads(), [5]);
     }
 
     #[test]
