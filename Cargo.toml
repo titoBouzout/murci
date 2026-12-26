@@ -225,9 +225,10 @@ windows-sys = { version = "0.61.2", features = [
 # Which names Windows can only say in its long form: `disk::spelled`.
 dunce = "1.0.5"
 
-# glibc keeps what is freed: `workers::release` asks it to give that back.
-# Already in the tree, under nearly everything.
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# glibc keeps what is freed: `workers::release` asks it to give that back. And
+# what a Mac keeps beside a file's bytes: `disk::dress`. Already in the tree,
+# under nearly everything.
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))'.dependencies]
 libc = "0.2.191"
 
 # The icon, version and manifest of `murci.exe`.

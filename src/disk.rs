@@ -141,7 +141,7 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
     }
     drop(open);
     let beside = target.parent().and_then(|folder| create_in(folder, true).ok());
-    let replaces = beside.as_ref().is_some_and(|(_, file)| replaceable(&target, &held) && dress(file, &held));
+    let replaces = beside.as_ref().is_some_and(|(_, file)| replaceable(&target, &held) && dress(file, &target, &held));
     let (new, file) = match beside {
         Some(beside) => beside,
         None => create_in(&std::env::temp_dir(), true)?,
@@ -279,13 +279,17 @@ fn has_attributes(path: &Path) -> bool {
     }
 }
 
+/// [`dress`] gives those to the new file.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn has_attributes(_path: &Path) -> bool {
     false
 }
 
-/// Give the new file the old one's owner and permissions, or say it cannot be.
-fn dress(file: &std::fs::File, held: &std::fs::Metadata) -> bool {
+/// Give the new file the old one's owner, permissions and, on a Mac, access
+/// list, tags and other attributes, or say it cannot be.
+fn dress(file: &std::fs::File, old: &Path, held: &std::fs::Metadata) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    let _ = old;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -293,6 +297,18 @@ fn dress(file: &std::fs::File, held: &std::fs::Metadata) -> bool {
         if (now.uid(), now.gid()) != (held.uid(), held.gid())
             && std::os::unix::fs::fchown(file, Some(held.uid()), Some(held.gid())).is_err()
         {
+            return false;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(old) = std::fs::File::open(old) else { return false };
+        // SAFETY: two open files that outlive the call, and no state to keep.
+        let copied = unsafe {
+            libc::fcopyfile(old.as_raw_fd(), file.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL | libc::COPYFILE_XATTR)
+        };
+        if copied != 0 {
             return false;
         }
     }
