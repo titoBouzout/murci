@@ -130,6 +130,8 @@ pub enum FsRequest {
     /// `save` is the number the reply is matched by: two saves of one file are
     /// two replies, and each is about the text it was sent with.
     WriteFile { save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc> },
+    /// Delete a file a save made by mistake, if that is still all it is.
+    TakeBack(Stray),
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
     /// diffs it against what is installed, so no call site can leak a watch by
@@ -334,6 +336,9 @@ impl FsHandle {
     }
     pub fn write_file(&self, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
         let _ = self.io.send(FsRequest::WriteFile { save, path, text, encoding });
+    }
+    pub fn take_back(&self, stray: Stray) {
+        let _ = self.io.send(FsRequest::TakeBack(stray));
     }
     /// Declare the directories `scope` wants watched — all of them, and only
     /// them. Each one is watched non-recursively: a recursive watch on a deep
@@ -861,6 +866,7 @@ impl FsRequest {
             FsRequest::Create { path, .. }
             | FsRequest::Make { path, .. }
             | FsRequest::WriteFile { path, .. }
+            | FsRequest::TakeBack(Stray { path, .. })
             | FsRequest::Splice { path, .. } => vec![path],
             FsRequest::Rename { from, to } | FsRequest::Copy { from, to } => vec![from, to],
             FsRequest::Remove { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
@@ -1451,7 +1457,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                         let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
-                req @ (FsRequest::WriteFile { .. } | FsRequest::Create { .. } | FsRequest::Make { .. } | FsRequest::Splice { .. }) => {
+                req @ (FsRequest::WriteFile { .. } | FsRequest::TakeBack(_) | FsRequest::Create { .. } | FsRequest::Make { .. } | FsRequest::Splice { .. }) => {
                     if let Err(why) = put(req, &actions) {
                         load.failed(why);
                     }
@@ -1547,6 +1553,33 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
     }
 }
 
+/// A file that a save made under a name its own had just left, and what the
+/// save wrote in it.
+pub struct Stray {
+    pub path: PathBuf,
+    pub text: Rope,
+    pub encoding: Option<crate::state::encoding::Enc>,
+}
+
+impl Stray {
+    /// Whether the file is still what was written, to the byte, and no link.
+    fn is_untouched(&self) -> std::io::Result<bool> {
+        let there = std::fs::symlink_metadata(&self.path)?;
+        if !there.is_file() {
+            return Ok(false);
+        }
+        let text = self.text.to_string();
+        let written = match self.encoding {
+            None => text.into_bytes(),
+            Some(encoding) => match crate::state::encoding::encode(&text, encoding) {
+                Ok(bytes) => bytes,
+                Err(_) => return Ok(false),
+            },
+        };
+        Ok(there.len() == written.len() as u64 && std::fs::read(&self.path)? == written)
+    }
+}
+
 /// Tell the user why nothing was done at `path`, and whoever asked.
 fn refused(actions: &Sender<Action>, path: &Path, why: impl std::fmt::Display) -> Result<(), String> {
     let why = format!("{}: {why}", path.display());
@@ -1560,6 +1593,16 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
     match req {
         FsRequest::Splice { path, edits, since } => return splice(&path, &edits, since, actions),
         FsRequest::Make { path, edits } => return make(&path, &edits, actions),
+        FsRequest::TakeBack(stray) => match stray.is_untouched() {
+            Ok(true) => match crate::workers::delete::file(&stray.path) {
+                Ok(()) => notify_parent(actions, &stray.path, Touch::Deleted),
+                Err(e) => return refused(actions, &stray.path, e),
+            },
+            // Somebody has written in it since: it is theirs.
+            Ok(false) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return refused(actions, &stray.path, e),
+        },
                 FsRequest::WriteFile { save, path, text, encoding } => {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -3413,6 +3456,38 @@ mod tests {
     #[cfg(unix)]
     fn saved(action: &Action, wanted: u64) -> bool {
         matches!(action, Action::FileSaved { save, .. } if *save == wanted)
+    }
+
+    /// What a save made by mistake goes, and nothing anybody has touched.
+    #[test]
+    fn only_what_a_save_wrote_is_taken_back() {
+        let folder = crate::testing::temp_path("take-back");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let latin = crate::state::encoding::named("windows-1252");
+        assert!(latin.is_some());
+        for (name, there, encoding, stays) in [
+            ("same", "café\n".as_bytes(), None, false),
+            ("latin", b"caf\xe9\n", latin, false),
+            ("as long", b"other\n", None, true),
+            ("longer", "café\n\n".as_bytes(), None, true),
+        ] {
+            let path = folder.join(name);
+            std::fs::write(&path, there).unwrap();
+            put(FsRequest::TakeBack(Stray { path: path.clone(), text: Rope::from_str("café\n"), encoding }), &actions).unwrap();
+            assert_eq!(path.exists(), stays, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            let (own, link) = (folder.join("own"), folder.join("link"));
+            std::fs::write(&own, "café\n").unwrap();
+            std::os::unix::fs::symlink(&own, &link).unwrap();
+            put(FsRequest::TakeBack(Stray { path: link.clone(), text: Rope::from_str("café\n"), encoding: None }), &actions).unwrap();
+            assert!(link.exists() && own.exists());
+        }
+        // One that is gone already is no complaint.
+        put(FsRequest::TakeBack(Stray { path: folder.join("gone"), text: Rope::new(), encoding: None }), &actions).unwrap();
+        assert!(!rx.try_iter().any(|action| matches!(action, Action::Error(_))));
     }
 
     /// What another machine writes on a disk nobody here is told of, so it is

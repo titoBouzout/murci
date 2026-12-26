@@ -580,6 +580,14 @@ pub struct Placing {
 struct Saving {
     path: PathBuf,
     state: u64,
+    text: Rope,
+    encoding: Option<encoding::Enc>,
+    /// The buffer has gone on to another name by Save As: the file this makes
+    /// was asked for, and stays.
+    is_left: bool,
+    /// Files earlier writes of it made under names it had left by then, to be
+    /// taken away once this one is safe.
+    strays: Vec<crate::workers::fs::Stray>,
 }
 
 /// What `AppState::journal_due` remembers between frames.
@@ -5334,7 +5342,12 @@ impl AppState {
     fn saved_as(&mut self, doc: DocId, path: PathBuf, close: Option<TabId>, w: &Workers) {
         let had = self.docs.get(doc).and_then(|d| d.path.clone());
         match had {
-            Some(from) => self.retarget(&from, &path, w),
+            Some(from) => {
+                for saving in self.saving.values_mut().filter(|saving| saving.path == from) {
+                    saving.is_left = true;
+                }
+                self.retarget(&from, &path, w)
+            }
             None => {
                 // One file, one buffer, here too: writing an untitled buffer
                 // over a file that is already open makes them the same file.

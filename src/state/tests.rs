@@ -2802,7 +2802,7 @@
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("mine\n")));
         state.open_doc_tab(doc);
-        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state(), text: Rope::new(), encoding: None, is_left: false, strays: Vec::new() });
 
         state.apply(Action::FsLostTrack, &w);
         // The tree relists — that is what losing track means — but nothing
@@ -3157,7 +3157,7 @@
         let mine = state.docs[doc].text.to_string();
 
         // The save goes out; the reply has not come back yet.
-        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state(), text: Rope::new(), encoding: None, is_left: false, strays: Vec::new() });
 
         // A read that started before it, arriving now.
         state.apply(
@@ -4193,7 +4193,7 @@ delete::file(&a.join("one")).unwrap();
 
         // A save of this buffer, still in flight: the file is being written by
         // us, and reading it now would answer about neither version.
-        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state() });
+        state.saving.insert(0, Saving { path: path.clone(), state: state.docs[doc].history.state(), text: Rope::new(), encoding: None, is_left: false, strays: Vec::new() });
         state.apply(Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]), &w);
         assert!(quiet(&rx, &path), "a write of ours still in flight was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");

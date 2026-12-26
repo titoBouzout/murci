@@ -1323,6 +1323,38 @@ fn a_save_that_a_rename_overtakes_is_in_the_file_that_was_renamed() {
     settle(&mut state, &w, &rx);
     assert_eq!(std::fs::read_to_string(&to).unwrap(), "typed was here\n");
     assert!(state.doc_by_path(&to).is_none(), "and its tab went once it was written");
+    assert!(until_gone(&paths[0]), "and no file is left of the old name");
+}
+
+/// A file made by Save As is the user's, though the text went on to another
+/// name before it was written.
+#[test]
+fn a_file_saved_as_twice_at_once_is_there_twice() {
+    let (mut state, w, rx, paths) = opened(&[("twice.txt", b"was here\n")]);
+    let tab = view_of(&state, &paths[0]);
+    type_in(&mut state, &w, tab, "typed ");
+    let doc = state.views[&tab].doc;
+    let names = [temp_path("twice-one.txt"), temp_path("twice-two.txt")];
+    for path in &names {
+        state.apply(Action::SavedAs { doc, path: path.clone(), close: None }, &w);
+    }
+    until(&mut state, &w, &rx, "the saves", |state| state.saving.is_empty());
+    // What was asked of the file worker before this is done when this is.
+    let last = temp_path("twice-last.txt");
+    w.fs.create(last.clone(), false);
+    until(&mut state, &w, &rx, "the worker", |state| state.doc_by_path(&last).is_some());
+    for path in &names {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "typed was here\n");
+    }
+}
+
+/// The file worker takes a file away on its own time.
+fn until_gone(path: &Path) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while path.exists() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    !path.exists()
 }
 
 /// Tabs, windows and files opened, cloned, moved, renamed, saved and closed in

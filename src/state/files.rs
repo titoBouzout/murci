@@ -1733,19 +1733,31 @@ impl AppState {
     }
 
     pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, made: bool, w: &Workers) {
-                let saved = self.saving.remove(&save);
+                let mut saved = self.saving.remove(&save);
                 // Another program renamed it as it was being written: what was
                 // made is a file of the old name, and its own has the old text.
                 if made
-                    && let Some(now) = saved.as_ref().map(|saved| &saved.path).filter(|now| **now != path)
-                    && let Some(doc) = self.doc_by_path(now)
+                    && let Some(saved) = saved.take_if(|saved| saved.path != path && self.doc_by_path(&saved.path).is_some())
+                    && let Some(doc) = self.doc_by_path(&saved.path)
                 {
                     self.write_doc(doc, None, w);
+                    if let Some(again) = self.saving.get_mut(&self.next_save) {
+                        again.strays = saved.strays;
+                        if !saved.is_left {
+                            again.strays.push(crate::workers::fs::Stray { path, text: saved.text, encoding: saved.encoding });
+                        }
+                    }
                     return;
                 }
                 // Under the name it has now, which a rename may have changed
                 // while the write was out.
                 let path = saved.as_ref().map_or(path, |saved| saved.path.clone());
+                for stray in saved.iter_mut().flat_map(|saved| std::mem::take(&mut saved.strays)) {
+                    let is_wanted = stray.path == path || self.opening.contains_key(&stray.path) || self.doc_by_path(&stray.path).is_some();
+                    if !is_wanted {
+                        w.fs.take_back(stray);
+                    }
+                }
                 if let Some(Saving { state, .. }) = saved
                     && let Some(id) = self.doc_by_path(&path)
                         && let Some(doc) = self.docs.get_mut(id) {

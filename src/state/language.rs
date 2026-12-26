@@ -1600,7 +1600,8 @@ impl AppState {
             w.lsp.will_save(path.clone(), doc.language, doc.lsp_root.clone());
         }
         self.next_save += 1;
-        self.saving.insert(self.next_save, Saving { path: path.clone(), state });
+        let (text, encoding) = (doc.text.clone(), doc.encoding);
+        self.saving.insert(self.next_save, Saving { path: path.clone(), state, text, encoding, is_left: false, strays: Vec::new() });
         w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding);
         // And the run of typing ends here, whatever the clock says. A save
         // names a state — this one — and the next character would otherwise
