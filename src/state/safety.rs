@@ -1326,6 +1326,54 @@ fn a_save_that_a_rename_overtakes_is_in_the_file_that_was_renamed() {
     assert!(until_gone(&paths[0]), "and no file is left of the old name");
 }
 
+/// The same when it is a folder above them that was renamed: the folders the
+/// writes made again go with the files, but for one somebody has put a file in.
+#[test]
+fn saves_that_a_folders_rename_overtakes_leave_no_folder_of_the_old_name() {
+    for is_used in [false, true] {
+        let top = temp_path("overtaken-folders");
+        let (from, to) = (top.join("old"), top.join("new"));
+        std::fs::create_dir_all(from.join("deep")).unwrap();
+        let names = ["deep/one.txt", "deep/two.txt"];
+        let (mut state, w, rx, _) = opened(&[("above.txt", b"")]);
+        for name in names {
+            std::fs::write(from.join(name), "was here\n").unwrap();
+            state.apply(Action::OpenPath(from.join(name)), &w);
+            until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&from.join(name)).is_some());
+            let tab = view_of(&state, &from.join(name));
+            type_in(&mut state, &w, tab, "typed ");
+        }
+        crate::testing::rename(&from, &to).unwrap();
+        for name in names {
+            let doc = state.doc_by_path(&from.join(name)).unwrap();
+            state.write_doc(doc, None, &w);
+        }
+        if is_used {
+            until_there(&from.join(names[1]));
+            std::fs::write(from.join("theirs.txt"), "").unwrap();
+        }
+        state.apply(Action::PathMoved { from: from.clone(), to: to.clone() }, &w);
+        until(&mut state, &w, &rx, "the saves", |state| state.saving.is_empty());
+        for name in names {
+            assert_eq!(std::fs::read_to_string(to.join(name)).unwrap(), "typed was here\n");
+        }
+        assert!(until_gone(&from.join("deep")));
+        match is_used {
+            true => assert!(from.join("theirs.txt").exists()),
+            false => assert!(until_gone(&from), "and the folder above it, made as well"),
+        }
+        assert!(top.is_dir(), "which was there before");
+    }
+}
+
+fn until_there(path: &Path) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(std::time::Instant::now() < end, "{} was never written", path.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A file made by Save As is the user's, though the text went on to another
 /// name before it was written.
 #[test]

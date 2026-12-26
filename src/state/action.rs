@@ -1089,8 +1089,9 @@ pub enum Action {
     /// in that folder gets the same answer, and one folder is one read.
     GitBranch { dir: PathBuf, branch: Option<String> },
     /// `save` is the number the write went out under.
-    /// `made` when there was no file of that name.
-    FileSaved { save: u64, path: PathBuf, disk: Option<u64>, made: bool },
+    /// `made` when there was no file of that name: the folders made for it, the
+    /// one it is in first.
+    FileSaved { save: u64, path: PathBuf, disk: Option<u64>, made: Option<Vec<PathBuf>> },
     /// A write that did not land. Named, like a failed read, because things
     /// wait on a save by path — a tab closing after it, in particular, which
     /// must not close later on the back of some other successful write.

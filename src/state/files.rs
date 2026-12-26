@@ -1732,19 +1732,26 @@ impl AppState {
         true
     }
 
-    pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, made: bool, w: &Workers) {
+    pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, made: Option<Vec<PathBuf>>, w: &Workers) {
                 let mut saved = self.saving.remove(&save);
                 // Another program renamed it as it was being written: what was
                 // made is a file of the old name, and its own has the old text.
-                if made
+                if let Some(mut folders) = made
                     && let Some(saved) = saved.take_if(|saved| saved.path != path && self.doc_by_path(&saved.path).is_some())
                     && let Some(doc) = self.doc_by_path(&saved.path)
                 {
+                    // Made for another file of theirs that is as much a stray:
+                    // whichever goes last leaves them empty.
+                    for folder in self.saving.values().flat_map(|saving| &saving.strays).flat_map(|stray| &stray.folders) {
+                        if path.starts_with(folder) && !folders.contains(folder) {
+                            folders.push(folder.clone());
+                        }
+                    }
                     self.write_doc(doc, None, w);
                     if let Some(again) = self.saving.get_mut(&self.next_save) {
                         again.strays = saved.strays;
                         if !saved.is_left {
-                            again.strays.push(crate::workers::fs::Stray { path, text: saved.text, encoding: saved.encoding });
+                            again.strays.push(crate::workers::fs::Stray { path, text: saved.text, encoding: saved.encoding, folders });
                         }
                     }
                     return;

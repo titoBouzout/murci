@@ -1559,9 +1559,25 @@ pub struct Stray {
     pub path: PathBuf,
     pub text: Rope,
     pub encoding: Option<crate::state::encoding::Enc>,
+    /// The folders made for it, the innermost first.
+    pub folders: Vec<PathBuf>,
 }
 
 impl Stray {
+    /// Take away the file, and the folders that leaves empty. What went last.
+    fn take_back(&self) -> std::io::Result<&Path> {
+        crate::workers::delete::file(&self.path)?;
+        let mut last = self.path.as_path();
+        for folder in &self.folders {
+            crate::workers::delete::empty_dir(folder)?;
+            if folder.exists() {
+                break;
+            }
+            last = folder;
+        }
+        Ok(last)
+    }
+
     /// Whether the file is still what was written, to the byte, and no link.
     fn is_untouched(&self) -> std::io::Result<bool> {
         let there = std::fs::symlink_metadata(&self.path)?;
@@ -1580,6 +1596,15 @@ impl Stray {
     }
 }
 
+/// Make a folder and those above it that are not there. Which were made, the
+/// innermost first; the write that follows says what could not be.
+fn make_folders(folder: &Path) -> Vec<PathBuf> {
+    let missing: Vec<&Path> = folder.ancestors().take_while(|folder| !folder.as_os_str().is_empty() && !folder.exists()).collect();
+    let mut made: Vec<PathBuf> = missing.into_iter().rev().filter(|folder| std::fs::create_dir(folder).is_ok()).map(Path::to_path_buf).collect();
+    made.reverse();
+    made
+}
+
 /// Tell the user why nothing was done at `path`, and whoever asked.
 fn refused(actions: &Sender<Action>, path: &Path, why: impl std::fmt::Display) -> Result<(), String> {
     let why = format!("{}: {why}", path.display());
@@ -1594,8 +1619,8 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
         FsRequest::Splice { path, edits, since } => return splice(&path, &edits, since, actions),
         FsRequest::Make { path, edits } => return make(&path, &edits, actions),
         FsRequest::TakeBack(stray) => match stray.is_untouched() {
-            Ok(true) => match crate::workers::delete::file(&stray.path) {
-                Ok(()) => notify_parent(actions, &stray.path, Touch::Deleted),
+            Ok(true) => match stray.take_back() {
+                Ok(last) => notify_parent(actions, last, Touch::Deleted),
                 Err(e) => return refused(actions, &stray.path, e),
             },
             // Somebody has written in it since: it is theirs.
@@ -1604,9 +1629,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
             Err(e) => return refused(actions, &stray.path, e),
         },
                 FsRequest::WriteFile { save, path, text, encoding } => {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
+                    let folders = path.parent().map(make_folders).unwrap_or_default();
                     // Said to be new by whoever looked first: Save As, or a file
                     // deleted while it was open.
                     let new = !path.exists();
@@ -1630,7 +1653,7 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
                             // What is on disk now, so the notification this write is
                             // about to cause is recognised as this write.
                             let made = new.then(|| Action::PathsCreated(vec![path.clone()]));
-                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk), made: new });
+                            let _ = actions.send(Action::FileSaved { save, path, disk: Some(disk), made: new.then_some(folders) });
                             if let Some(made) = made {
                                 let _ = actions.send(made);
                             }
@@ -3474,7 +3497,7 @@ mod tests {
         ] {
             let path = folder.join(name);
             std::fs::write(&path, there).unwrap();
-            put(FsRequest::TakeBack(Stray { path: path.clone(), text: Rope::from_str("café\n"), encoding }), &actions).unwrap();
+            put(FsRequest::TakeBack(Stray { path: path.clone(), text: Rope::from_str("café\n"), encoding, folders: Vec::new() }), &actions).unwrap();
             assert_eq!(path.exists(), stays, "{name}");
         }
         #[cfg(unix)]
@@ -3482,11 +3505,11 @@ mod tests {
             let (own, link) = (folder.join("own"), folder.join("link"));
             std::fs::write(&own, "café\n").unwrap();
             std::os::unix::fs::symlink(&own, &link).unwrap();
-            put(FsRequest::TakeBack(Stray { path: link.clone(), text: Rope::from_str("café\n"), encoding: None }), &actions).unwrap();
+            put(FsRequest::TakeBack(Stray { path: link.clone(), text: Rope::from_str("café\n"), encoding: None, folders: Vec::new() }), &actions).unwrap();
             assert!(link.exists() && own.exists());
         }
         // One that is gone already is no complaint.
-        put(FsRequest::TakeBack(Stray { path: folder.join("gone"), text: Rope::new(), encoding: None }), &actions).unwrap();
+        put(FsRequest::TakeBack(Stray { path: folder.join("gone"), text: Rope::new(), encoding: None, folders: Vec::new() }), &actions).unwrap();
         assert!(!rx.try_iter().any(|action| matches!(action, Action::Error(_))));
     }
 
