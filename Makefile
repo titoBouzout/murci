@@ -154,8 +154,8 @@ servers: ## installs a server of each kind from the network and talks to it
 	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "servers" $(CARGO) test -- --ignored --nocapture what_is_installed_answers; \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
 
-# Hundreds of megabytes each time, so nothing else runs it, CI included: by hand,
-# when how LanguageTool is installed or started has changed. In a folder of its own.
+# Hundreds of megabytes each time: for CI, and by hand only when how LanguageTool
+# is installed or started has changed. In a folder of its own.
 languagetool: ## downloads LanguageTool (~300 MB), checks a text with it, removes it
 	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "languagetool" $(CARGO) test -- --ignored --nocapture languagetool_for_real; \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
