@@ -36,6 +36,13 @@
 //!              a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
 //!              `wheelright`), or a click (`click`, `doubleclick`,
 //!              `tripleclick`, `middleclick`, `rightclick`)
+//! `left_` or `right_` before a modifier asks for that one of the pair
+//! (`right_ctrl+j`), and `keypad_` before a key for the one on the keypad
+//! (`keypad_enter`, `keypad_5`, `keypad_plus`, `keypad_divide`); without them
+//! either will do. A keypad key is named by what it types, so it is
+//! `keypad_home` while Num Lock is off, and its `*` cannot be bound: egui has
+//! no such key. A right Alt that types characters (AltGr) is not a modifier.
+//! Only keys have sides, not clicks nor the wheel.
 //! A shifted chord may name the key rather than what it types: `ctrl+shift+/`
 //! is matched by where the key sits whenever its `?` is bound to nothing.
 //!
@@ -116,8 +123,143 @@ impl Trigger {
     }
 }
 
-/// One key chord: the modifiers held, and the key struck.
-pub type Chord = (Modifiers, Key);
+/// Where on the keyboard a chord is struck, in the numbers `side_of` in
+/// `vendor/egui-winit` gives: on the keypad, and with which modifier of each
+/// pair. As a binding's, only what it asks for; nothing is anywhere.
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub struct Place(u16);
+
+/// Whether one of the two is held, what they are called, and the left one's bit.
+type Pair = (fn(Modifiers) -> bool, &'static str, u16);
+
+impl Place {
+    const ANYWHERE: Place = Place(0);
+    const KEYPAD: Place = Place(1);
+
+    /// The modifiers with two keys. Asked by field: egui's `contains` takes `command` for Control and for ⌘.
+    const PAIRS: [Pair; 4] = [
+        (|held| held.ctrl, if MAC { "Control" } else { "Ctrl" }, 1 << 1),
+        (|held| held.shift, "Shift", 1 << 3),
+        (|held| held.alt, if MAC { "Option" } else { "Alt" }, 1 << 5),
+        (|held| held.mac_cmd, if MAC { "Command" } else { "Super" }, 1 << 7),
+    ];
+
+    fn with(self, other: Place) -> Place {
+        Place(self.0 | other.0)
+    }
+
+    /// Whether a press made there is one asked for here.
+    fn takes(self, at: Place) -> bool {
+        self.0 & at.0 == self.0
+    }
+
+    /// The sides of the modifiers a name stands for.
+    fn side(of: Modifiers, is_right: bool) -> Place {
+        let pairs = Place::PAIRS.iter().filter(|(is_held, ..)| is_held(of));
+        Place(pairs.fold(0, |bits, (_, _, left)| bits | left << u16::from(is_right)))
+    }
+}
+
+/// Where the keys of this frame were struck. A frame never has one chord from
+/// two places (`ui::in_order`), so the chord is enough to look it up by.
+#[derive(Clone, Default, Debug)]
+pub struct Struck(Vec<(Modifiers, Key, Place)>);
+
+impl Struck {
+    /// What the backend left beside a window's events, one for each press.
+    pub fn places(ctx: &egui::Context, viewport: egui::ViewportId) -> Vec<Place> {
+        let left = ctx.data_mut(|data| data.remove_temp::<Vec<u16>>(egui::Id::unique(("struck-at", viewport))));
+        left.unwrap_or_default().into_iter().map(Place).collect()
+    }
+
+    fn id(viewport: egui::ViewportId) -> egui::Id {
+        egui::Id::unique(("struck", viewport))
+    }
+
+    /// Say it for the frame about to begin.
+    pub fn leave(self, ctx: &egui::Context, viewport: egui::ViewportId) {
+        ctx.data_mut(|data| match self.0.is_empty() {
+            true => data.remove::<Struck>(Struck::id(viewport)),
+            false => {
+                data.insert_temp(Struck::id(viewport), self);
+            }
+        });
+    }
+
+    fn now(ctx: &egui::Context) -> Struck {
+        ctx.data(|data| data.get_temp(Struck::id(ctx.viewport_id()))).unwrap_or_default()
+    }
+
+    /// Whether it was in the same place as every other press of the chord.
+    pub fn add(&mut self, modifiers: Modifiers, key: Key, place: Place) -> bool {
+        match self.0.iter().find(|(held, struck, _)| (*held, *struck) == (modifiers, key)) {
+            Some((.., before)) => *before == place,
+            None => {
+                self.0.push((modifiers, key, place));
+                true
+            }
+        }
+    }
+
+    fn of(&self, held: Modifiers, typed: Key) -> Place {
+        self.0.iter().find(|(modifiers, key, _)| (*modifiers, *key) == (held, typed)).map_or(Place::ANYWHERE, |(.., place)| *place)
+    }
+}
+
+/// One key chord: the modifiers held, the key struck, and where.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct Chord {
+    modifiers: Modifiers,
+    key: Key,
+    place: Place,
+}
+
+impl From<(Modifiers, Key)> for Chord {
+    fn from((modifiers, key): (Modifiers, Key)) -> Chord {
+        Chord { modifiers, key, place: Place::ANYWHERE }
+    }
+}
+
+impl Chord {
+    /// As it is shown while the next is waited for: nobody asked where.
+    pub fn anywhere(self) -> Chord {
+        Chord { place: Place::ANYWHERE, ..self }
+    }
+
+    /// Whether striking `struck` strikes this.
+    fn takes(&self, struck: &Chord) -> bool {
+        (self.modifiers, self.key) == (struck.modifiers, struck.key) && self.place.takes(struck.place)
+    }
+
+    /// egui names Super only on a Mac (as ⌘), so elsewhere it is spelled here,
+    /// and it has no name at all for a side or for the keypad.
+    fn text(&self, ctx: &egui::Context) -> String {
+        if self.place == Place::ANYWHERE {
+            let text = ctx.format_shortcut(&egui::KeyboardShortcut::new(self.modifiers, self.key));
+            return match !MAC && self.modifiers.mac_cmd {
+                true => format!("Super+{text}"),
+                false => text,
+            };
+        }
+        let mut parts = Vec::new();
+        for (_, name, left) in Place::PAIRS.iter().filter(|(is_held, ..)| is_held(self.modifiers)) {
+            let sides = [("Left ", *left), ("Right ", left << 1)].into_iter().filter(|(_, bit)| self.place.0 & bit != 0);
+            let sided: Vec<String> = sides.map(|(side, _)| format!("{side}{name}")).collect();
+            match sided.is_empty() {
+                true => parts.push(name.to_string()),
+                false => parts.extend(sided),
+            }
+        }
+        let keypad = if Place::KEYPAD.takes(self.place) { "Keypad " } else { "" };
+        parts.push(format!("{keypad}{}", self.key.symbol_or_name()));
+        parts.join("+")
+    }
+}
+
+/// Whether what was struck is these chords, as far as it goes.
+fn begins(chords: &[Chord], struck: &[Chord]) -> bool {
+    chords.len() >= struck.len() && chords.iter().zip(struck).all(|(chord, struck)| chord.takes(struck))
+}
 
 #[derive(Clone)]
 pub struct Binding {
@@ -125,6 +267,7 @@ pub struct Binding {
     /// matches by equality and Ctrl+⌘+A is never also ⌘A.
     pub modifiers: Modifiers,
     pub trigger: Trigger,
+    pub place: Place,
     pub command: Command,
     /// The chords of a sequence struck before this one; empty for one chord.
     pub prefix: Vec<Chord>,
@@ -133,43 +276,41 @@ pub struct Binding {
 impl Binding {
     /// Whether the two are struck the same way, so one shadows the other.
     fn same_keys(&self, other: &Binding) -> bool {
-        self.trigger == other.trigger && self.modifiers == other.modifiers && self.prefix == other.prefix
+        self.trigger == other.trigger && self.modifiers == other.modifiers && self.place == other.place && self.prefix == other.prefix
+    }
+
+    /// The last of its chords, if the binding is keys.
+    fn chord(&self) -> Option<Chord> {
+        let Trigger::Key(key) = self.trigger else {
+            return None;
+        };
+        Some(Chord { modifiers: self.modifiers, key, place: self.place })
     }
 
     /// Every chord struck to run it, if the binding is keys.
     fn struck(&self) -> Option<Vec<Chord>> {
-        let Trigger::Key(key) = self.trigger else {
-            return None;
-        };
-        Some(self.prefix.iter().copied().chain([(self.modifiers, key)]).collect())
+        Some(self.prefix.iter().copied().chain([self.chord()?]).collect())
     }
 }
 
 /// The keys that run a command, as shown beside it: one chord, or a sequence.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Shortcut(pub Vec<egui::KeyboardShortcut>);
+pub struct Shortcut(Vec<Chord>);
 
 impl Shortcut {
-    pub fn of(chords: impl IntoIterator<Item = Chord>) -> Shortcut {
-        Shortcut(chords.into_iter().map(|(modifiers, key)| egui::KeyboardShortcut::new(modifiers, key)).collect())
+    pub fn of(chords: impl IntoIterator<Item = impl Into<Chord>>) -> Shortcut {
+        Shortcut(chords.into_iter().map(Into::into).collect())
     }
 
-    /// As the menus, the palette and the status line show it. egui names Super
-    /// only on a Mac (as ⌘), so elsewhere it is spelled here.
+    /// As the menus, the palette and the status line show it.
     pub fn text(&self, ctx: &egui::Context) -> String {
-        let chord = |chord: &egui::KeyboardShortcut| {
-            let text = ctx.format_shortcut(chord);
-            match !MAC && chord.modifiers.mac_cmd {
-                true => format!("Super+{text}"),
-                false => text,
-            }
-        };
-        self.0.iter().map(chord).collect::<Vec<_>>().join(" ")
+        self.0.iter().map(|chord| chord.text(ctx)).collect::<Vec<_>>().join(" ")
     }
 }
 
 /// What decides whether a sequence's command may run from here, now.
 struct Gate<'g, R> {
+    places: &'g Struck,
     state: &'g AppState,
     target: &'g command::Target,
     /// A text field has the keyboard and reads bare keys.
@@ -445,6 +586,10 @@ impl Keymap {
                 // reaches what is under it: a map below, or the text.
                 Ok(binding) if binding.command == Command::None => {
                     self.bindings.retain(|b| !b.same_keys(&binding));
+                    // Of one place, while the chord is still bound for the rest.
+                    if binding.place != Place::ANYWHERE && binding.prefix.is_empty() {
+                        self.bindings.push(binding);
+                    }
                     self.has_wheel = self.bindings.iter().any(|b| b.trigger.is_wheel());
                 }
                 // Rejected where it was written, so the status line says so
@@ -493,8 +638,8 @@ impl Keymap {
     /// Whether striking these keys does something else here: a binding from
     /// `from` on is struck the same way, or any sequence goes on past them.
     fn takes(&self, struck: &[Chord], from: usize) -> bool {
-        self.bindings[from..].iter().any(|b| b.struck().as_deref() == Some(struck))
-            || self.bindings.iter().any(|b| b.prefix.starts_with(struck))
+        self.bindings[from..].iter().any(|b| b.struck().is_some_and(|chords| chords.len() == struck.len() && begins(&chords, struck)))
+            || self.bindings.iter().any(|b| begins(&b.prefix, struck))
     }
 
     /// Match this frame's input against the map. Matched input is consumed, so
@@ -544,12 +689,13 @@ impl Keymap {
         let runs = |action: &Action| !(text_elsewhere && moves_the_text(action)) && wanted(action);
         let pending = &state.win().pending_keys;
         let mut keys = pending.clone();
+        let places = Struck::now(ctx);
 
         ctx.input_mut(|input| {
             // Most frames strike no key, and the scans below are over the map.
             let struck = input.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
             if struck && (!pending.is_empty() || self.bindings.iter().any(|b| !b.prefix.is_empty())) {
-                let gate = Gate { state, target, typing, runs: &runs };
+                let gate = Gate { places: &places, state, target, typing, runs: &runs };
                 self.sequences(&mut keys, input, &gate, &mut fired);
             }
 
@@ -558,17 +704,25 @@ impl Keymap {
             // while a sequence is under way: every key is the sequence's.
             let singles = struck && pending.is_empty() && keys.is_empty();
             for physical in [false, true].into_iter().filter(|_| singles) {
+                // Taken out of the map in one place only.
+                let mut freed: Vec<Chord> = Vec::new();
                 for binding in self.bindings.iter().rev().filter(|b| b.prefix.is_empty()) {
-                    let Trigger::Key(key) = binding.trigger else {
+                    let Some(chord) = binding.chord() else {
                         continue;
                     };
-                    if typing && a_field_reads(binding.modifiers, key) {
+                    if binding.command == Command::None {
+                        freed.push(chord);
+                        continue;
+                    }
+                    if typing && a_field_reads(chord) {
                         continue;
                     }
                     // Gated on the chord having actually been pressed, so
                     // resolving — which builds an `Action` — happens for the one
                     // or two chords in play, not for every binding every frame.
-                    let pressed = |e: &egui::Event| self.pressed(e, binding.modifiers, key, physical);
+                    let pressed = |e: &egui::Event| {
+                        self.pressed(e, chord, &places, physical) && !freed.iter().any(|freed| self.pressed(e, *freed, &places, false))
+                    };
                     if !input.events.iter().any(pressed) {
                         continue;
                     }
@@ -620,6 +774,7 @@ impl Keymap {
                         b.trigger == Trigger::Key(key)
                             && b.modifiers == PRIMARY
                             && b.prefix.is_empty()
+                            && b.place == Place::ANYWHERE
                             && b.command.to_action_for(state, target).is_some_and(|a| wanted(&a))
                     });
                     match binding {
@@ -733,7 +888,7 @@ impl Keymap {
             if !keys.is_empty() {
                 // A map holds the sequence if any of its own go on from, or
                 // end after, what was struck.
-                let mine = self.layer == Layer::Main || self.bindings.iter().any(|b| b.prefix.starts_with(keys));
+                let mine = self.layer == Layer::Main || self.bindings.iter().any(|b| begins(&b.prefix, keys));
                 if !mine {
                     input.events.push(event);
                     continue;
@@ -762,21 +917,21 @@ impl Keymap {
 
     /// The bindings of sequences that go on past these chords.
     fn goes_on<'a>(&'a self, keys: &'a [Chord]) -> impl Iterator<Item = &'a Binding> {
-        self.bindings.iter().filter(|b| b.prefix.len() > keys.len() && b.prefix.starts_with(keys))
+        self.bindings.iter().filter(|b| b.prefix.len() > keys.len() && begins(&b.prefix, keys))
     }
 
     /// What one key press does after these chords. Ending a sequence comes
     /// first, then going on with one; a sequence that could not run its
     /// command from here does not wait for a key.
     fn step<'a>(&'a self, keys: &[Chord], event: &egui::Event, gate: &Gate<impl Fn(&Action) -> bool>) -> Step<'a> {
-        let struck = |(modifiers, key): Chord| {
-            self.pressed(event, modifiers, key, false) || self.pressed(event, modifiers, key, true)
+        let struck = |chord: Chord| {
+            self.pressed(event, chord, gate.places, false) || self.pressed(event, chord, gate.places, true)
         };
         if !keys.is_empty() {
             let ends = self.bindings.iter().rev().find(|b| {
-                let Trigger::Key(key) = b.trigger else { return false };
-                b.prefix == keys
-                    && struck((b.modifiers, key))
+                b.prefix.len() == keys.len()
+                    && begins(&b.prefix, keys)
+                    && b.chord().is_some_and(struck)
                     && gate.runs(&b.command)
             });
             if let Some(binding) = ends {
@@ -787,8 +942,13 @@ impl Keymap {
         self.goes_on(keys)
             .filter(|b| gate.may_run(&b.command))
             .map(|b| b.prefix[keys.len()])
-            .filter(|&(modifiers, key)| !(keys.is_empty() && gate.typing && a_field_reads(modifiers, key)))
+            .filter(|chord| !(keys.is_empty() && gate.typing && a_field_reads(*chord)))
             .find(|chord| struck(*chord))
+            // Where it really was, for a sequence that asks to go on from it.
+            .map(|chord| match event {
+                egui::Event::Key { key, modifiers, .. } => Chord { place: gate.places.of(*modifiers, *key), ..chord },
+                _ => chord,
+            })
             .map_or(Step::Miss, Step::Wait)
     }
 
@@ -806,7 +966,7 @@ impl Keymap {
     /// nothing by what it typed: by where the key sits, since Shift made it
     /// type something else, or with that Shift counted. Never by where a
     /// letter sits, which is a different layout and keeps its own meaning.
-    fn pressed(&self, event: &egui::Event, modifiers: Modifiers, key: Key, physical: bool) -> bool {
+    fn pressed(&self, event: &egui::Event, Chord { modifiers, key, place }: Chord, places: &Struck, physical: bool) -> bool {
         let egui::Event::Key {
             key: typed,
             physical_key,
@@ -817,6 +977,10 @@ impl Keymap {
         else {
             return false;
         };
+        let at = places.of(*held, *typed);
+        if !place.takes(at) {
+            return false;
+        }
         let meant = typed_with(*held, *typed, *physical_key);
         if !physical {
             return *typed == key && meant == modifiers;
@@ -831,7 +995,7 @@ impl Keymap {
             && !self
                 .bindings
                 .iter()
-                .any(|b| b.trigger == Trigger::Key(*typed) && meant == b.modifiers)
+                .any(|b| b.trigger == Trigger::Key(*typed) && meant == b.modifiers && b.place.takes(at))
     }
 }
 
@@ -865,7 +1029,7 @@ fn is_letter(key: Key) -> bool {
 /// Whether a focused text field reads this chord as typing: a key with no
 /// modifier but Shift, which only picks a letter's case. Escape and the
 /// function keys type nothing and move nothing, so a field leaves them to us.
-fn a_field_reads(modifiers: Modifiers, key: Key) -> bool {
+fn a_field_reads(Chord { modifiers, key, .. }: Chord) -> bool {
     if !(Modifiers { shift: false, ..modifiers }).is_none() {
         return false;
     }
@@ -923,9 +1087,9 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, String> {
     let Some((last, earlier)) = chords.split_last() else {
         return Err("no keys".into());
     };
-    let (modifiers, trigger) = parse_chord(last)?;
-    let key_only = |(modifiers, trigger)| match trigger {
-        Trigger::Key(key) => Ok((modifiers, key)),
+    let (modifiers, trigger, place) = parse_chord(last)?;
+    let key_only = |(modifiers, trigger, place)| match trigger {
+        Trigger::Key(key) => Ok(Chord { modifiers, key, place }),
         _ => Err("a sequence is keys only".to_string()),
     };
     let prefix = earlier
@@ -933,20 +1097,21 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, String> {
         .map(|chord| parse_chord(chord).and_then(key_only))
         .collect::<Result<Vec<Chord>, String>>()?;
     if !prefix.is_empty() {
-        key_only((modifiers, trigger))?;
+        key_only((modifiers, trigger, place))?;
     }
     let command = Command::parse(&raw.command.to_lowercase(), &raw.args)?;
     Ok(Binding {
         modifiers,
         trigger,
+        place,
         command,
         prefix,
     })
 }
 
-/// `"primary+shift+p"` -> modifiers + trigger. `+` is both the separator and a
+/// `"primary+shift+p"` -> modifiers + trigger, and the place it asks for. `+` is both the separator and a
 /// legal key, so `"ctrl++"` binds Ctrl and the plus key.
-fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
+fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger, Place), String> {
     let mut parts: Vec<String> = Vec::new();
     let mut current = String::new();
     for ch in chord.trim().to_lowercase().chars() {
@@ -965,17 +1130,34 @@ fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
     };
 
     let mut modifiers = Modifiers::NONE;
+    let mut place = Place::ANYWHERE;
     for name in mods {
-        match name.as_str() {
-            "primary" => modifiers = modifiers.plus(PRIMARY),
-            "ctrl" | "control" => modifiers = modifiers.plus(CONTROL),
-            "cmd" | "command" | "super" | "win" => modifiers = modifiers.plus(CMD),
-            "alt" | "option" => modifiers = modifiers.plus(Modifiers::ALT),
-            "shift" => modifiers = modifiers.plus(Modifiers::SHIFT),
-            other => return Err(format!("unknown modifier `{other}`")),
+        let left = name.strip_prefix("left");
+        let side = left.or_else(|| name.strip_prefix("right"));
+        let modifier = match side.map_or(name.as_str(), |rest| rest.trim_start_matches('_')) {
+            "primary" => PRIMARY,
+            "ctrl" | "control" => CONTROL,
+            "cmd" | "command" | "super" | "win" => CMD,
+            "alt" | "option" => Modifiers::ALT,
+            "shift" => Modifiers::SHIFT,
+            _ => return Err(format!("unknown modifier `{name}`")),
+        };
+        modifiers = modifiers.plus(modifier);
+        if side.is_some() {
+            place = place.with(Place::side(modifier, left.is_none()));
         }
     }
-    Ok((modifiers, parse_trigger(trigger)?))
+    let trigger = match trigger.strip_prefix("keypad").or_else(|| trigger.strip_prefix("numpad")) {
+        Some(name) => {
+            place = place.with(Place::KEYPAD);
+            Trigger::Key(keypad_key(name.trim_start_matches('_')).ok_or_else(|| format!("unknown key `{trigger}`"))?)
+        }
+        None => parse_trigger(trigger)?,
+    };
+    if place != Place::ANYWHERE && !matches!(trigger, Trigger::Key(_)) {
+        return Err("only keys tell left from right".into());
+    }
+    Ok((modifiers, trigger, place))
 }
 
 fn parse_trigger(name: &str) -> Result<Trigger, String> {
@@ -1019,6 +1201,16 @@ fn click_trigger(name: &str) -> Option<Trigger> {
     Some(Trigger::Click { button, count })
 }
 
+fn keypad_key(name: &str) -> Option<Key> {
+    key_from_name(match name {
+        "add" => "plus",
+        "subtract" => "minus",
+        "divide" => "slash",
+        "decimal" => "period",
+        other => other,
+    })
+}
+
 /// `Key::from_name` wants egui's spelling (`PageUp`, `Comma`); keymaps are
 /// written in lower case, so any key's name is matched ignoring case, beside
 /// the short spellings a human would use.
@@ -1043,6 +1235,13 @@ fn key_from_name(name: &str) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chord that asks for no place.
+    fn parse_chord(chord: &str) -> Result<(Modifiers, Trigger), String> {
+        let (modifiers, trigger, place) = super::parse_chord(chord)?;
+        assert_eq!(place, Place::ANYWHERE, "{chord}");
+        Ok((modifiers, trigger))
+    }
 
     /// What a text that cannot be read whole says of itself, for the maps it
     /// was laid over to stand.
@@ -1134,6 +1333,10 @@ mod tests {
              holds no text — see vendor/PATCH.md"
         );
         assert!(
+            vendored.contains(r#"egui::Id::unique(("struck-at", self.viewport_id))"#) && vendored.contains("fn side_of("),
+            "the patch is not in force: the keypad and the sides of modifiers are not told apart — see vendor/PATCH.md"
+        );
+        assert!(
             vendored.contains("self.modifiers.mac_cmd = super_;"),
             "the patch is not in force: Super is dropped off a Mac, and `super+` \
              chords never fire — see vendor/PATCH.md"
@@ -1141,6 +1344,10 @@ mod tests {
         assert!(
             vendored.contains("if self.control_click { egui::PointerButton::Secondary }"),
             "the patch is not in force: a Mac's Control-click is a left click — see vendor/PATCH.md"
+        );
+        assert!(
+            vendored.contains(r#"egui::Id::unique(("native-window", self.viewport_id))"#),
+            "the patch is not in force: no window knows its virtual desktop — see vendor/PATCH.md"
         );
         let clipboard = include_str!("../../vendor/egui-winit/src/clipboard.rs");
         assert!(
@@ -1546,6 +1753,132 @@ mod tests {
         (fired, left)
     }
 
+    const LEFT_CTRL: Place = Place(1 << 1);
+    const RIGHT_CTRL: Place = Place(1 << 2);
+
+    /// The commands these bindings, over nothing, run for presses made at these places.
+    fn struck_at(bindings: &str, presses: &[(Modifiers, Key, Place)]) -> Vec<Action> {
+        let mut keymap = Keymap { bindings: Vec::new(), ..Keymap::default() };
+        assert!(keymap.extend_from_json(bindings, "mine") && keymap.errors.is_empty(), "{:?}", keymap.errors);
+        let (w, _rx) = crate::workers::Workers::new();
+        let ctx = egui::Context::default();
+        ctx.add_plugin(crate::ui::in_order::InOrder::default());
+        let mut state = AppState::default();
+        let mut events: Vec<egui::Event> = presses.iter().map(|(held, struck, _)| key(*struck, *struck, *held)).collect();
+        // As the backend leaves them.
+        let places: Vec<u16> = presses.iter().map(|(.., place)| place.0).collect();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("struck-at", egui::ViewportId::ROOT)), places));
+        let mut all = Vec::new();
+        for _ in 0..presses.len() + 1 {
+            let input = egui::RawInput { events: std::mem::take(&mut events), ..Default::default() };
+            let mut fired = Vec::new();
+            let _ = crate::testing::frame(&ctx, input, |ui| fired = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None));
+            for action in fired {
+                match action {
+                    action @ Action::PendingKeys(..) => state.apply(action, &w),
+                    action => all.push(action),
+                }
+            }
+        }
+        all
+    }
+
+    /// `n` for a new file and `w` for a new window, in the order they ran.
+    fn ran(bindings: &str, presses: &[(Modifiers, Key, Place)]) -> String {
+        let name = |action: &Action| match action {
+            Action::NewFile => 'n',
+            Action::NewWindow => 'w',
+            _ => '?',
+        };
+        struck_at(bindings, presses).iter().map(name).collect()
+    }
+
+    #[test]
+    fn the_keypad_is_bound_apart() {
+        let there = Place::KEYPAD;
+        let here = Place::ANYWHERE;
+        let none = Modifiers::NONE;
+        let both = r#"[{ "keys": "f5", "command": "new_file" }, { "keys": "keypad_enter", "command": "new_window" }]"#;
+        assert_eq!(ran(both, &[(none, Key::Enter, there), (none, Key::Enter, here)]), "w");
+        // Without a place either will do, and the later of two wins.
+        let over = r#"[{ "keys": "ctrl+5", "command": "new_file" }, { "keys": "ctrl+numpad5", "command": "new_window" }]"#;
+        let struck = [(CONTROL, Key::Num5, there), (CONTROL, Key::Num5, here), (CONTROL, Key::Num5, there)];
+        assert_eq!(ran(over, &struck), "wnw", "in one slow frame, in their order");
+        let under = r#"[{ "keys": "ctrl+numpad5", "command": "new_window" }, { "keys": "ctrl+5", "command": "new_file" }]"#;
+        assert_eq!(ran(under, &struck), "nnn");
+        // Taken out of the map there only.
+        let freed = r#"[{ "keys": "ctrl+5", "command": "new_file" }, { "keys": "ctrl+keypad_5", "command": "none" }]"#;
+        assert_eq!(ran(freed, &struck), "n");
+        let again = r#"[{ "keys": "ctrl+keypad_5", "command": "none" }, { "keys": "ctrl+5", "command": "new_file" }]"#;
+        assert_eq!(ran(again, &struck), "nnn");
+    }
+
+    #[test]
+    fn each_of_a_pair_of_modifiers_is_bound_apart() {
+        let j = |place| (CONTROL, Key::J, place);
+        let map = r#"[{ "keys": "ctrl+j", "command": "new_file" }, { "keys": "right_ctrl+j", "command": "new_window" }]"#;
+        assert_eq!(ran(map, &[j(LEFT_CTRL), j(RIGHT_CTRL)]), "nw");
+        assert_eq!(ran(map, &[j(LEFT_CTRL.with(RIGHT_CTRL))]), "w", "both are held");
+        assert_eq!(ran(map, &[j(Place::ANYWHERE)]), "n", "nobody says which");
+        // The Shift is asked about too, or not.
+        let shifted = r#"[{ "keys": "right_ctrl+shift+j", "command": "new_file" }]"#;
+        let held = CONTROL.plus(Modifiers::SHIFT);
+        let left_shift = Place(1 << 3);
+        assert_eq!(ran(shifted, &[(held, Key::J, RIGHT_CTRL.with(left_shift)), (held, Key::J, LEFT_CTRL.with(left_shift))]), "n");
+    }
+
+    #[test]
+    fn a_sequence_asks_for_places_too() {
+        let map = r#"[
+            { "keys": ["ctrl+k", "keypad_1"], "command": "new_file" },
+            { "keys": ["right_ctrl+k", "2"], "command": "new_window" }
+        ]"#;
+        let k = |place| (CONTROL, Key::K, place);
+        let digit = |key, place| (Modifiers::NONE, key, place);
+        assert_eq!(ran(map, &[k(LEFT_CTRL), digit(Key::Num1, Place::KEYPAD)]), "n");
+        assert_eq!(ran(map, &[k(LEFT_CTRL), digit(Key::Num1, Place::ANYWHERE)]), "");
+        assert_eq!(ran(map, &[k(RIGHT_CTRL), digit(Key::Num2, Place::ANYWHERE)]), "w");
+        assert_eq!(ran(map, &[k(RIGHT_CTRL), digit(Key::Num1, Place::KEYPAD)]), "n", "it is a Ctrl+K as well");
+        assert_eq!(ran(map, &[k(LEFT_CTRL), digit(Key::Num2, Place::ANYWHERE)]), "");
+    }
+
+    #[test]
+    fn places_are_read_and_shown() {
+        let parsed = |chord| super::parse_chord(chord).unwrap();
+        assert_eq!(parsed("left_ctrl+j"), (CONTROL, Trigger::Key(Key::J), LEFT_CTRL));
+        assert_eq!(parsed("RightControl+j"), (CONTROL, Trigger::Key(Key::J), RIGHT_CTRL));
+        assert_eq!(parsed("left_ctrl+right_ctrl+j").2, LEFT_CTRL.with(RIGHT_CTRL));
+        for (name, key) in [("keypad_plus", Key::Plus), ("numpad_divide", Key::Slash), ("keypad7", Key::Num7), ("keypad_home", Key::Home), ("keypad_decimal", Key::Period)] {
+            assert_eq!(parsed(name), (Modifiers::NONE, Trigger::Key(key), Place::KEYPAD), "{name}");
+        }
+        // The arrows are keys, not sides.
+        assert_eq!(parsed("ctrl+left"), (CONTROL, Trigger::Key(Key::ArrowLeft), Place::ANYWHERE));
+        for wrong in ["keypad", "keypad_multiply", "keypad_click", "left+j", "right_ctrl+click", "left_alt+wheelup", "left_hyper+j"] {
+            assert!(super::parse_chord(wrong).is_err(), "{wrong}");
+        }
+        let ctx = egui::Context::default();
+        let shown = |chord| {
+            let (modifiers, Trigger::Key(key), place) = parsed(chord) else { panic!("{chord}") };
+            Chord { modifiers, key, place }.text(&ctx)
+        };
+        if !MAC {
+            assert_eq!(shown("right_ctrl+shift+keypad_5"), "Right Ctrl+Shift+Keypad 5");
+            assert_eq!(shown("left_super+j"), "Left Super+J");
+            assert_eq!(shown("ctrl+j"), "Ctrl+J");
+        }
+    }
+
+    /// Beside a command: a chord taken over in one place still runs it.
+    #[test]
+    fn a_chord_taken_in_one_place_is_still_shown() {
+        let mut keymap = Keymap { bindings: Vec::new(), ..Keymap::default() };
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+j", "command": "new_file" }, { "keys": "right_ctrl+j", "command": "new_window" }]"#, "mine");
+        assert_eq!(shown(&keymap, &Command::NewFile), Some(Shortcut::of([(CONTROL, Key::J)])));
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+j", "command": "quit" }]"#, "mine");
+        assert_eq!(shown(&keymap, &Command::NewFile), None);
+        assert_eq!(shown(&keymap, &Command::NewWindow), None);
+    }
+
     fn editing() -> AppState {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
@@ -1675,8 +2008,8 @@ mod tests {
                 }
                 let event = key(*typed, bound, binding.modifiers);
                 assert!(
-                    keymap.pressed(&event, binding.modifiers, bound, false)
-                        || keymap.pressed(&event, binding.modifiers, bound, true)
+                    keymap.pressed(&event, (binding.modifiers, bound).into(), &Struck::default(), false)
+                        || keymap.pressed(&event, (binding.modifiers, bound).into(), &Struck::default(), true)
                         || keymap.bindings.iter().any(|b| b.trigger == Trigger::Key(*typed)),
                     "{layer:?}: {:?}+{bound:?} cannot be typed",
                     binding.modifiers
@@ -1871,13 +2204,13 @@ mod tests {
         let press = vec![key(Key::K, Key::K, PRIMARY)];
         let (fired, left) = fire(&keymap, &waiting(Vec::new()), press, &command::Target::None, false);
         assert!(left.is_empty(), "{left:?}");
-        assert!(matches!(fired.as_slice(), [Action::PendingKeys(_, keys)] if keys == &[(PRIMARY, Key::K)]));
+        assert!(matches!(fired.as_slice(), [Action::PendingKeys(_, keys)] if keys == &[Chord::from((PRIMARY, Key::K))]));
     }
 
     #[test]
     fn the_next_chord_ends_the_sequence() {
         let keymap = with_sequence();
-        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let state = waiting(vec![(PRIMARY, Key::K).into()]);
         let (fired, left) = fire(&keymap, &state, vec![key(Key::U, Key::U, PRIMARY)], &command::Target::None, false);
         assert!(left.is_empty(), "{left:?}");
         assert!(matches!(fired.as_slice(), [Action::ToggleSidebar, Action::PendingKeys(_, keys)] if keys.is_empty()));
@@ -1888,7 +2221,7 @@ mod tests {
     #[test]
     fn a_key_that_completes_nothing_ends_the_wait() {
         let keymap = with_sequence();
-        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let state = waiting(vec![(PRIMARY, Key::K).into()]);
         let (fired, left) = fire(&keymap, &state, vec![key(Key::B, Key::B, PRIMARY)], &command::Target::None, false);
         assert!(left.is_empty(), "{left:?}");
         assert!(matches!(fired.as_slice(), [Action::PendingKeys(_, keys)] if keys.is_empty()));
@@ -1899,7 +2232,7 @@ mod tests {
     fn a_bare_second_chord_types_nothing() {
         let mut keymap = Keymap::default();
         keymap.extend_from_json(r#"[{ "keys": ["primary+k", "u"], "command": "toggle_sidebar" }]"#, "test");
-        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let state = waiting(vec![(PRIMARY, Key::K).into()]);
         let ctx = egui::Context::default();
         let events = vec![key(Key::U, Key::U, Modifiers::NONE), egui::Event::Text("u".into())];
         let mut fired = Vec::new();
@@ -1917,7 +2250,7 @@ mod tests {
     #[test]
     fn another_maps_sequence_is_left_to_it() {
         let tree = Keymap::built_in(Layer::Tree);
-        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let state = waiting(vec![(PRIMARY, Key::K).into()]);
         let press = vec![key(Key::ArrowDown, Key::ArrowDown, Modifiers::NONE)];
         let (fired, left) = fire(&tree, &state, press.clone(), &command::Target::Selection, false);
         assert!(fired.is_empty(), "{}", fired.len());
@@ -1930,7 +2263,7 @@ mod tests {
     fn a_surfaces_sequence_ends_there() {
         let mut tree = Keymap::built_in(Layer::Tree);
         tree.extend_from_json(r#"[{ "keys": ["primary+k", "primary+u"], "command": "toggle_sidebar" }]"#, "test");
-        let state = waiting(vec![(PRIMARY, Key::K)]);
+        let state = waiting(vec![(PRIMARY, Key::K).into()]);
         let (fired, left) = fire(&tree, &state, vec![key(Key::U, Key::U, PRIMARY)], &command::Target::Selection, false);
         assert!(left.is_empty(), "{left:?}");
         assert!(matches!(fired.as_slice(), [Action::ToggleSidebar, Action::PendingKeys(_, keys)] if keys.is_empty()));
@@ -1952,7 +2285,7 @@ mod tests {
                 state.apply(action, &w);
             }
         }
-        assert_eq!(state.win().pending_keys, [(PRIMARY, Key::K)]);
+        assert_eq!(state.win().pending_keys, [Chord::from((PRIMARY, Key::K))]);
     }
 
     /// A field keeps the keys it types, so a sequence cannot start on one there.

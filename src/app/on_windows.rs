@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::workers::desktops::Area;
 use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
 use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE};
@@ -56,7 +57,7 @@ fn bring_into_sight(window: HWND) {
         if IsIconic(window) != 0 || GetWindowRect(window, &mut at) == 0 {
             return;
         }
-        let edge = RECT { bottom: at.top + 24, left: at.left + 24, right: (at.right - 24).max(at.left + 25), ..at };
+        let edge = rect(area(at).edge());
         if !MonitorFromRect(&edge, MONITOR_DEFAULTTONULL).is_null() {
             return;
         }
@@ -65,20 +66,16 @@ fn bring_into_sight(window: HWND) {
         if GetMonitorInfoW(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
             return;
         }
-        let to = placed_in(at, screen.rcWork);
+        let to = area(at).placed_in(area(screen.rcWork));
         SetWindowPos(window, std::ptr::null_mut(), to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
-/// The nearest place to `at` that is whole on a screen, no bigger than it.
-fn placed_in(at: RECT, screen: RECT) -> RECT {
-    let along = |from: i32, to: i32, start: i32, end: i32| {
-        let long = (to - from).min(end - start);
-        let from = from.clamp(start, end - long);
-        (from, from + long)
-    };
-    let (left, right) = along(at.left, at.right, screen.left, screen.right);
-    let (top, bottom) = along(at.top, at.bottom, screen.top, screen.bottom);
+fn area(RECT { left, top, right, bottom }: RECT) -> Area {
+    Area { left, top, right, bottom }
+}
+
+fn rect(Area { left, top, right, bottom }: Area) -> RECT {
     RECT { left, top, right, bottom }
 }
 
@@ -169,29 +166,6 @@ mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WM_QUERYENDSESSION, WS_OVERLAPPEDWINDOW};
 
-    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT { left, top, right, bottom }
-    }
-    fn sides(rect: RECT) -> [i32; 4] {
-        [rect.left, rect.top, rect.right, rect.bottom]
-    }
-
-    #[test]
-    fn a_window_is_moved_no_further_than_it_has_to_be() {
-        let screen = rect(0, 0, 1920, 1040);
-        for (at, to) in [
-            // On a second screen, to the right or above, that is gone.
-            (rect(2500, 100, 3300, 700), [1120, 100, 1920, 700]),
-            (rect(100, -900, 900, -300), [100, 0, 900, 600]),
-            // Bigger than what is left.
-            (rect(-3000, -50, 0, 2000), [0, 0, 1920, 1040]),
-            (rect(5, 5, 50, 50), [5, 5, 50, 50]),
-        ] {
-            assert_eq!(sides(placed_in(at, screen)), to);
-        }
-        assert_eq!(sides(placed_in(rect(0, 0, 100, 100), rect(-1920, 0, -10, 1000))), [-110, 0, -10, 100]);
-    }
-
     static DRAWN_WHILE_ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// What a frame does of it.
@@ -219,7 +193,7 @@ mod tests {
             let mut at = RECT::default();
             // SAFETY: a window of this test's.
             unsafe { GetWindowRect(window, &mut at) };
-            sides(at)
+            [at.left, at.top, at.right, at.bottom]
         };
         let (here, gone) = (place(40, 50), place(30_000, 20_000));
         assert_eq!(windows().len(), 2);

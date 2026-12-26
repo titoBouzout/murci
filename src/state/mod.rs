@@ -1102,6 +1102,8 @@ pub struct AppState {
     reload_asked: Option<Option<String>>,
     colors_known: [crate::user::colors::Colors; Shade::ALL.len()],
     colors_touched: [Option<std::time::Instant>; Shade::ALL.len()],
+    /// The virtual desktop the user is looking at, where the system says.
+    desktop_shown: Option<session::Desktop>,
     /// What the desktop last said of its own light mode.
     system_is_light: Option<bool>,
     /// The application's icon and the plate colour it was drawn on; `None`
@@ -1412,6 +1414,7 @@ impl Default for AppState {
             reload_asked: None,
             colors_known: Shade::ALL.map(crate::user::colors::Colors::built_in),
             colors_touched: Default::default(),
+            desktop_shown: None,
             system_is_light: None,
             icon: None,
             icon_drawing: false,
@@ -2912,6 +2915,12 @@ impl AppState {
                 self.settings_mut().font = name;
             }
             Action::SetAppearance(appearance) => self.settings_mut().appearance = appearance,
+            Action::WindowDesktop(id, desktop) => {
+                if let Some(win) = self.win_by_mut(id) {
+                    win.geometry.desktop = Some(desktop);
+                }
+            }
+            Action::DesktopShown(desktop) => self.desktop_shown = desktop,
             Action::SystemAppearance(is_light) => self.system_is_light = is_light,
             Action::OpenPalette(kind) => self.open_palette(kind, w),
             Action::SetColorScheme(name) => self.set_color_scheme(name),
@@ -3056,7 +3065,8 @@ impl AppState {
             Action::CloseWindow(id) => self.close_window(id, w),
             Action::WindowGeometry(id, geometry) => {
                 if let Some(win) = self.windows.iter_mut().find(|win| win.id == id) {
-                    win.geometry = geometry;
+                    // Which desktop is not the frame loop's to know.
+                    win.geometry = session::Geometry { desktop: win.geometry.desktop, ..geometry };
                 }
             }
             // Only the frame loop can talk to the window manager, so this is

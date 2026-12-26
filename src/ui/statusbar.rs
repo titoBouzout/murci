@@ -221,7 +221,7 @@ fn news(state: &AppState, ui: &mut egui::Ui) {
     // stands in for the message until it ends.
     let waiting = &state.win().pending_keys;
     if !waiting.is_empty() {
-        fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().copied()).text(ui.ctx())));
+        fact(state, ui, &format!("{} …", crate::keymap::Shortcut::of(waiting.iter().map(|chord| chord.anywhere())).text(ui.ctx())));
     } else if !state.win().status.is_empty() && StatusItem::Messages.shown(state.settings()) {
         let said = one_line(&state.win().status);
         fact(state, ui, &said);

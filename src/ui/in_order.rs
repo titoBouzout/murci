@@ -7,10 +7,19 @@ use std::collections::HashMap;
 
 use egui::{Event, ImeEvent, RawInput, ViewportId};
 
+use crate::keymap::{self, Place};
+
 /// The events of each window still to be handed over.
 #[derive(Default)]
 pub struct InOrder {
-    waiting: HashMap<ViewportId, Vec<Event>>,
+    waiting: HashMap<ViewportId, Waiting>,
+}
+
+#[derive(Default)]
+struct Waiting {
+    events: Vec<Event>,
+    /// Where each press among them was made.
+    places: Vec<Place>,
 }
 
 impl egui::Plugin for InOrder {
@@ -18,14 +27,19 @@ impl egui::Plugin for InOrder {
         "in order"
     }
 
-    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut RawInput) {
-        let mut events = self.waiting.remove(&input.viewport_id).unwrap_or_default();
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut RawInput) {
+        let Waiting { mut events, mut places } = self.waiting.remove(&input.viewport_id).unwrap_or_default();
         events.append(&mut input.events);
-        let rest = events.split_off(together(&events));
-        input.events = events;
+        places.append(&mut keymap::Struck::places(ctx, input.viewport_id));
+        let (count, struck) = together(&events, &places);
+        struck.leave(ctx, input.viewport_id);
+        let rest = events.split_off(count);
         if !rest.is_empty() {
-            self.waiting.insert(input.viewport_id, rest);
+            let presses = events.iter().filter(|event| matches!(event, Event::Key { pressed: true, .. })).count();
+            let places = places.split_off(presses.min(places.len()));
+            self.waiting.insert(input.viewport_id, Waiting { events: rest, places });
         }
+        input.events = events;
     }
 
     // Not where they are held back: the frame about to begin would answer it.
@@ -43,14 +57,16 @@ enum Struck {
     Chord(egui::Modifiers, egui::Key),
 }
 
-/// How many of `events` one frame may have.
-fn together(events: &[Event]) -> usize {
+/// How many of `events` one frame may have, and where its keys were struck.
+fn together(events: &[Event], places: &[Place]) -> (usize, keymap::Struck) {
     let mut before = None;
+    let mut struck = keymap::Struck::default();
+    let mut places = places.iter().copied();
     // A click is read under the keys held at the end of its frame.
     let mut clicked = false;
     for (at, event) in events.iter().enumerate() {
         if clicked && matches!(event, Event::ModifiersChanged(_)) {
-            return at;
+            return (at, struck);
         }
         clicked |= matches!(event, Event::PointerButton { .. });
         let now = match event {
@@ -68,11 +84,16 @@ fn together(events: &[Event]) -> usize {
             _ => continue,
         };
         if before.as_ref().is_some_and(|before| now.is_none() || *before != now) {
-            return at;
+            return (at, struck);
+        }
+        if let Event::Key { key, modifiers, .. } = event
+            && !struck.add(*modifiers, *key, places.next().unwrap_or_default())
+        {
+            return (at, struck);
         }
         before = Some(now);
     }
-    events.len()
+    (events.len(), struck)
 }
 
 #[cfg(test)]

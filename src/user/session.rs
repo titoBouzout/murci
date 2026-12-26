@@ -57,6 +57,41 @@ pub struct Geometry {
     pub w: f32,
     pub h: f32,
     pub maximized: bool,
+    /// The virtual desktop it was on, where the system says.
+    pub desktop: Option<Desktop>,
+}
+
+/// A virtual desktop, by the number the system knows it by: its place in the
+/// row on X11, a GUID on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desktop(pub u128);
+
+impl Desktop {
+    /// A window that is on every one of them.
+    pub const ALL: Desktop = Desktop(u128::MAX);
+    /// No window of ours is on the one that is shown.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const NONE: Desktop = Desktop(u128::MAX - 1);
+
+    /// Whether a window there can be seen, `shown` being the one on the
+    /// screen. All of them can, where nobody knows.
+    pub fn is_shown(self, shown: Option<Desktop>) -> bool {
+        self == Desktop::ALL || shown.is_none_or(|shown| shown == self)
+    }
+}
+
+/// As text: JSON has no number this long.
+impl Serialize for Desktop {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(&format_args!("{:x}", self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Desktop {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Desktop, D::Error> {
+        let text = String::deserialize(from)?;
+        u128::from_str_radix(&text, 16).map(Desktop).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Geometry {

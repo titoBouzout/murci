@@ -15815,21 +15815,24 @@ fn main(el: DOMElement)
     /// screen, which is a shape nobody chose.
     #[test]
     fn a_window_comes_back_the_size_it_was() {
-        use crate::user::session::Geometry;
+        use crate::user::session::{Desktop, Geometry};
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let first = state.windows[0].id;
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
 
-        let one = Geometry { x: 20.0, y: 40.0, w: 900.0, h: 700.0, maximized: false };
+        let one = Geometry { x: 20.0, y: 40.0, w: 900.0, h: 700.0, maximized: false, desktop: None };
         // The second one was left filling the screen, and what it un-maximizes
         // to is remembered beside that rather than instead of it.
-        let two = Geometry { x: -1200.0, y: 0.0, w: 640.0, h: 480.0, maximized: true };
+        let two = Geometry { x: -1200.0, y: 0.0, w: 640.0, h: 480.0, maximized: true, desktop: Some(Desktop(u128::MAX - 7)) };
         state.apply(Action::WindowGeometry(first, one), &w);
         state.apply(Action::WindowGeometry(second, two), &w);
+        state.apply(Action::WindowDesktop(second, Desktop(u128::MAX - 7)), &w);
 
-        let session = state.session();
+        // By way of the file.
+        let session = serde_json::from_str(&serde_json::to_string(&state.session()).unwrap()).unwrap();
+        let session: crate::user::session::Session = session;
         assert_eq!(session.geometry, one);
         assert_eq!(session.windows[0].geometry, two);
 
@@ -16526,7 +16529,7 @@ fn main(el: DOMElement)
     fn a_drop_opens_a_window_shaped_like_the_one_it_left() {
         use crate::user::session::Geometry;
         let (w, _rx) = Workers::new();
-        let from = Geometry { x: 30.0, y: 40.0, w: 1234.0, h: 777.0, maximized: true };
+        let from = Geometry { x: 30.0, y: 40.0, w: 1234.0, h: 777.0, maximized: true, desktop: None };
         for (at_top, pointer, maximized) in [
             (false, None, false),
             (true, None, true),

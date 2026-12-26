@@ -39,6 +39,7 @@ use crossbeam_channel::{Sender, unbounded};
 
 use crate::launch::{Launch, Named, What};
 use crate::state::action::{Action, Waiter};
+use crate::workers::desktops::DesktopsHandle;
 
 pub struct IpcHandle {
     tx: Sender<Request>,
@@ -124,7 +125,7 @@ enum Claim {
     Elsewhere,
 }
 
-pub fn spawn(actions: Sender<Action>) -> IpcHandle {
+pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
     let (tx, rx) = unbounded::<Request>();
 
     // With no runtime directory to meet in, every claim is granted, which is
@@ -132,7 +133,7 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
     let dir = registry_dir();
     let me = dir.as_ref().and_then(|dir| {
         let socket = dir.join(format!("w-{}.sock", std::process::id()));
-        listen(&socket, actions.clone()).then_some(socket)
+        listen(&socket, desktops).then_some(socket)
     });
 
     let later = tx.clone();
@@ -479,11 +480,11 @@ fn told(stream: &mut (impl Read + Write), message: &str) -> bool {
 
 /// Listen for other windows. One line per connection, so a peer that dies
 /// mid-sentence costs one accepted connection and nothing else.
-fn listen(socket: &Path, actions: Sender<Action>) -> bool {
+fn listen(socket: &Path, desktops: DesktopsHandle) -> bool {
     // Our own name, from our own pid: anything already there belonged to a
     // process that is not us.
     let _ = crate::workers::delete::file(socket);
-    meeting::serve(socket, move |stream| hear(stream, &actions))
+    meeting::serve(socket, move |stream| hear(stream, &desktops))
 }
 
 #[cfg(unix)]
@@ -560,7 +561,7 @@ mod port {
 }
 
 /// What another process was launched with, in the terms this one acts in.
-fn hear(mut stream: impl Read + Write + Send + 'static, actions: &Sender<Action>) {
+fn hear(mut stream: impl Read + Write + Send + 'static, desktops: &DesktopsHandle) {
     let mut line = String::new();
     if BufReader::new((&mut stream).take(HEARD as u64 + 16)).read_line(&mut line).is_err() {
         return;
@@ -580,7 +581,8 @@ fn hear(mut stream: impl Read + Write + Send + 'static, actions: &Sender<Action>
     }
     if let Some(launch) = launch {
         let held = launch.wait.then(|| Waiter { _stream: Box::new(stream) });
-        let _ = actions.send(Action::Launched { launch: Box::new(launch), held });
+        // Which window it goes to depends on the desktop they are on.
+        desktops.then(Action::Launched { launch: Box::new(launch), held });
     }
 }
 
@@ -595,11 +597,11 @@ mod tests {
         let deep = temp_dir("deep").join("d".repeat(60)).join("e".repeat(60));
         std::fs::create_dir_all(&deep).unwrap();
         let (tx, _rx) = unbounded();
-        assert!(!listen(&deep.join("w-1.sock"), tx.clone()), "this system binds a longer one");
+        assert!(!listen(&deep.join("w-1.sock"), crate::workers::desktops::spawn(tx.clone())), "this system binds a longer one");
         let near = reachable(deep, || crate::testing::temp_root().to_path_buf());
         std::fs::create_dir_all(&near).unwrap();
         let socket = near.join("w-1.sock");
-        assert!(listen(&socket, tx));
+        assert!(listen(&socket, crate::workers::desktops::spawn(tx)));
         assert!(say(&socket, "ping\n"));
     }
 
@@ -618,7 +620,7 @@ mod tests {
         let file = PathBuf::from("/tmp/some/file.rs");
         let (tx, rx) = unbounded();
         let first = dir.join("w-1.sock");
-        assert!(listen(&first, tx));
+        assert!(listen(&first, crate::workers::desktops::spawn(tx)));
 
         assert!(matches!(
             claim(&dir, &first, &file),
@@ -640,7 +642,7 @@ mod tests {
         let dir = temp_dir("handoff");
         let (tx, rx) = unbounded();
         let live = dir.join("w-10.sock");
-        assert!(listen(&live, tx));
+        assert!(listen(&live, crate::workers::desktops::spawn(tx)));
         // One left behind by a process that crashed is passed over, and swept
         // when it is met: before the live one or not at all, as the directory reads.
         let ghost = dir.join("w-11.sock");
@@ -683,7 +685,8 @@ mod tests {
         let dir = temp_dir("port");
         let (tx, rx) = unbounded();
         let live = dir.join("w-20.sock");
-        assert!(port::serve(&live, move |stream| hear(stream, &tx)));
+        let desktops = crate::workers::desktops::spawn(tx);
+        assert!(port::serve(&live, move |stream| hear(stream, &desktops)));
         let say = |file: &Path, message: &str| port::connect(file).is_some_and(|mut stream| told(&mut stream, message));
         assert!(say(&live, "ping\n"));
         assert!(say(&live, &format!("show\t{}\n", written(Path::new("/tmp/a b\n%.rs")))));
@@ -734,7 +737,7 @@ mod tests {
 
         let live = dir.join("w-3.sock");
         let (tx, _rx) = unbounded();
-        assert!(listen(&live, tx));
+        assert!(listen(&live, crate::workers::desktops::spawn(tx)));
         assert!(matches!(
             claim(&dir, &live, &file),
             Claim::Ours { published: true }

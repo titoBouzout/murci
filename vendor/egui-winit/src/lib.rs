@@ -100,6 +100,9 @@ pub struct State {
     /// it onto per-event `modifiers` fields and emit [`egui::Event::ModifiersChanged`].
     modifiers: egui::Modifiers,
 
+    /// MURCI PATCH: which of each pair of modifiers is held, as `side_of` numbers them.
+    sides: u16,
+
     pointer_pos_in_points: Option<egui::Pos2>,
     any_pointer_button_down: bool,
     current_cursor_icon: Option<egui::CursorIcon>,
@@ -186,6 +189,7 @@ impl State {
             egui_ctx,
             egui_input,
             modifiers: egui::Modifiers::default(),
+            sides: 0,
             pointer_pos_in_points: None,
             any_pointer_button_down: false,
             current_cursor_icon: None,
@@ -342,6 +346,13 @@ impl State {
 
         // Tell egui which viewport is now active:
         self.egui_input.viewport_id = self.viewport_id;
+
+        // MURCI PATCH: and which window of the system it is, which nothing in
+        // egui says and its virtual desktop cannot be asked without. See vendor/PATCH.md.
+        if let Some(native) = native_window(window) {
+            let id = egui::Id::unique(("native-window", self.viewport_id));
+            self.egui_ctx.data_mut(|data| data.insert_temp(id, native));
+        }
 
         self.egui_input
             .viewports
@@ -504,6 +515,7 @@ impl State {
                 } else {
                     // Avoid sticky modifiers when focus is lost (egui clears its own copy too).
                     self.modifiers = egui::Modifiers::default();
+                    self.sides = 0;
                 }
                 self.egui_input
                     .events
@@ -574,6 +586,12 @@ impl State {
                 // keymap can bind it; upstream drops it off a Mac. See vendor/PATCH.md.
                 self.modifiers.mac_cmd = super_;
                 self.modifiers.command = if is_mac { super_ } else { ctrl };
+                // MURCI PATCH: one let go of where no key event said so.
+                for (at, held) in [ctrl, shift, alt, super_].into_iter().enumerate() {
+                    if !held {
+                        self.sides &= !(0b110 << (2 * at));
+                    }
+                }
 
                 self.egui_input
                     .events
@@ -1126,12 +1144,17 @@ impl State {
 
             state,
 
-            location: _, // e.g. is it on the numpad?
+            location, // e.g. is it on the numpad?
             repeat: _,   // egui will figure this out for us
             ..
         } = event;
 
         let pressed = *state == winit::event::ElementState::Pressed;
+
+        // MURCI PATCH: left and right modifiers are told apart. See vendor/PATCH.md.
+        if let Some(side) = side_of(winit_logical_key, *location) {
+            self.sides = if pressed { self.sides | side } else { self.sides & !side };
+        }
 
         let physical_key = if let winit::keyboard::PhysicalKey::Code(keycode) = *physical_key {
             key_from_key_code(keycode)
@@ -1189,6 +1212,15 @@ impl State {
                 }
             }
 
+            // MURCI PATCH: where each press was made, which the event has no
+            // room for: one number a press, in order. See vendor/PATCH.md.
+            if pressed {
+                let on_keypad = u16::from(*location == winit::keyboard::KeyLocation::Numpad);
+                let id = egui::Id::unique(("struck-at", self.viewport_id));
+                self.egui_ctx.data_mut(|data| {
+                    data.get_temp_mut_or_default::<Vec<u16>>(id).push(on_keypad | self.sides);
+                });
+            }
             self.egui_input.events.push(egui::Event::Key {
                 key: active_key,
                 physical_key,
@@ -1559,6 +1591,36 @@ pub fn update_viewport_info(
 
     viewport_info.fullscreen = Some(window.fullscreen().is_some());
     viewport_info.focused = Some(window.has_focus());
+}
+
+/// MURCI PATCH: the bit of a modifier key that has a side. The keypad is the
+/// first bit; Control, Shift, Alt and Super follow, each left then right.
+fn side_of(key: &winit::keyboard::Key, location: winit::keyboard::KeyLocation) -> Option<u16> {
+    use winit::keyboard::{Key, KeyLocation, NamedKey};
+    let left = match key {
+        Key::Named(NamedKey::Control) => 1 << 1,
+        Key::Named(NamedKey::Shift) => 1 << 3,
+        Key::Named(NamedKey::Alt) => 1 << 5,
+        Key::Named(NamedKey::Super) => 1 << 7,
+        _ => return None,
+    };
+    match location {
+        KeyLocation::Left => Some(left),
+        KeyLocation::Right => Some(left << 1),
+        KeyLocation::Standard | KeyLocation::Numpad => None,
+    }
+}
+
+/// MURCI PATCH: the number X11 or Windows knows a window by.
+fn native_window(window: &Window) -> Option<u64> {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        #[allow(clippy::useless_conversion, reason = "Not as long everywhere")]
+        RawWindowHandle::Xlib(handle) => Some(handle.window.into()),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get().into()),
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as u64),
+        _ => None,
+    }
 }
 
 fn open_url_in_browser(_url: &str) {

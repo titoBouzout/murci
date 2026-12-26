@@ -833,6 +833,52 @@ fn a_launch_that_waits_goes_on_when_its_files_are_closed() {
     until(&mut state, &w, &rx, "the refusal", |_| is_held.strong_count() == 0);
 }
 
+/// A launch is served on the virtual desktop it was made from, except for a
+/// file or a folder that is open on another.
+#[test]
+fn a_launch_stays_on_its_desktop() {
+    use crate::launch::{Launch, Named};
+    use crate::user::session::{Desktop, Geometry};
+    let (mut state, w, rx, paths) = opened(&[("plum.txt", b"plum\n"), ("fig.txt", b"fig\n"), ("pear.txt", b"pear\n")]);
+    let launched = |state: &mut AppState, launch: Launch| {
+        state.apply(Action::Launched { launch: Box::new(launch), held: None }, &w);
+        state.should_raise.take().unwrap()
+    };
+    let of = |path: &Path| Launch { named: vec![Named::of(path.to_path_buf())], ..Default::default() };
+    let text = || Launch { text: Some("piped".into()), ..Default::default() };
+    let first = state.window;
+    let new = paths[0].with_file_name("quince.txt");
+    std::fs::write(&new, "quince\n").unwrap();
+
+    // Where nobody says, it is all one desktop.
+    assert_eq!(launched(&mut state, of(&new)), first);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&new).is_some());
+
+    state.apply(Action::WindowDesktop(first, Desktop(1)), &w);
+    state.apply(Action::DesktopShown(Some(Desktop(0))), &w);
+    let other = new.with_file_name("medlar.txt");
+    std::fs::write(&other, "medlar\n").unwrap();
+    let second = launched(&mut state, of(&other));
+    assert_ne!(second, first, "a window of its own, here");
+    state.apply(Action::WindowDesktop(second, Desktop(0)), &w);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&other).is_some());
+    state.apply(Action::FocusWindow(first), &w);
+    assert_eq!(launched(&mut state, text()), second, "not the one used last");
+    assert_eq!(launched(&mut state, of(&paths[0])), first, "it is open there");
+    assert_eq!(state.windows().len(), 2);
+
+    // The frame loop says where a window is, never on which desktop.
+    state.apply(Action::WindowGeometry(first, Geometry { x: 9.0, ..Default::default() }), &w);
+    let geometry = state.win_by(first).unwrap().geometry;
+    assert_eq!((geometry.x, geometry.desktop), (9.0, Some(Desktop(1))));
+
+    state.apply(Action::DesktopShown(Some(Desktop(5))), &w);
+    state.apply(Action::WindowDesktop(first, Desktop::ALL), &w);
+    assert_eq!(launched(&mut state, text()), first, "it is on every desktop");
+    // One that was closed meanwhile.
+    state.apply(Action::WindowDesktop(crate::state::window::WindowId(999), Desktop(0)), &w);
+}
+
 /// A file from outside goes to the window with it or with its folder, not to
 /// the last one used, and a folder on show is not shown a second time.
 #[test]

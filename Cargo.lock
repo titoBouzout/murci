@@ -2083,6 +2083,7 @@ dependencies = [
  "winit",
  "winresource",
  "wl-clipboard-rs",
+ "x11rb",
  "zbus",
 ]
 

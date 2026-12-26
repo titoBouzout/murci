@@ -3,6 +3,7 @@ pub mod anything;
 pub mod appearance;
 pub mod check;
 pub mod delete;
+pub mod desktops;
 pub mod disks;
 pub mod find;
 pub mod fonts;
@@ -45,6 +46,8 @@ pub struct Workers {
     /// The other windows: who holds which file open, so no file is ever held
     /// by two of them.
     pub ipc: ipc::IpcHandle,
+    /// Which virtual desktop each window is on.
+    pub desktops: desktops::DesktopsHandle,
     /// Kept so the UI can push synthetic actions (e.g. from a file dialog).
     pub actions: Sender<Action>,
     /// The window to wake when a reply is posted. See [`Workers::wakes`].
@@ -88,6 +91,7 @@ impl Workers {
                 }
             }
         });
+        let desktops = desktops::spawn(tx.clone());
         let workers = Workers {
             fs: fs::spawn(tx.clone()),
             find: find::spawn(tx.clone()),
@@ -95,7 +99,8 @@ impl Workers {
             lsp: lsp::spawn(tx.clone()),
             prose: languagetool::spawn(tx.clone()),
             glyphs: glyphs::spawn(tx.clone()),
-            ipc: ipc::spawn(tx.clone()),
+            ipc: ipc::spawn(tx.clone(), desktops.clone()),
+            desktops,
             actions: tx,
             wake,
         };

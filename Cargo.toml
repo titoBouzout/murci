@@ -237,6 +237,13 @@ dunce = "1.0.5"
 [target.'cfg(target_os = "linux")'.dependencies.log]
 version = "0.4.35"
 
+# Which virtual desktop a window is on, which `winit` does not say:
+# `workers::desktops`. Already in the tree, under it.
+[target.'cfg(target_os = "linux")'.dependencies.x11rb]
+version = "0.13.2"
+default-features = false
+features = ["randr"]
+
 # glibc keeps what is freed: `workers::release` asks it to give that back. And
 # what a Mac keeps beside a file's bytes: `disk::dress`. Already in the tree,
 # under nearly everything.

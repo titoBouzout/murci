@@ -32,10 +32,10 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 /// COM on this thread, which parts of the shell need, until it is dropped.
-struct Com(bool);
+pub struct Com(bool);
 
 impl Com {
-    fn new() -> Com {
+    pub fn new() -> Com {
         // SAFETY: paired with `CoUninitialize` when it succeeds, on this thread.
         Com(unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) } >= 0)
     }
@@ -50,7 +50,7 @@ impl Drop for Com {
     }
 }
 
-fn said(code: i32) -> io::Result<()> {
+pub fn said(code: i32) -> io::Result<()> {
     match code {
         0.. => Ok(()),
         // An error of Windows' own, inside of COM's.

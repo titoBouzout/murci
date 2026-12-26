@@ -227,7 +227,8 @@ impl AppState {
         let files: Vec<PathBuf> = launch.files().map(|named| named.path.clone()).collect();
         let has_folder = launch.folders().next().is_some();
         for folder in launch.folders() {
-            let showing = self.recent_window(|win| !launch.new_window && win.tree.is_root(folder));
+            let shows = |win: &Window| !launch.new_window && win.tree.is_root(folder);
+            let showing = self.recent_window(|win| self.is_in_sight(win) && shows(win)).or_else(|| self.recent_window(shows));
             match showing {
                 Some(id) => self.window = id,
                 None => {
@@ -244,11 +245,14 @@ impl AppState {
         self.pending_goto.retain(|goto| !files.contains(&goto.0));
         for named in launch.files() {
             if !is_placed {
-                self.window = self.window_for(&named.path);
+                self.window = self.window_for(&named.path).unwrap_or_else(|| self.open_window());
             }
             self.open_named(named, w);
         }
         if let Some(text) = launch.text {
+            if !is_placed {
+                self.window = self.window_here().unwrap_or_else(|| self.open_window());
+            }
             self.apply(Action::RestoreBuffer { path: None, text }, w);
         }
         self.held.extend(held.map(|waiter| Awaited { files, _waiter: waiter }));
@@ -269,18 +273,28 @@ impl AppState {
         }
     }
 
-    /// The window a file from outside belongs in: one it is open in, else the
-    /// one whose folder is nearest above it, else where the user works.
-    fn window_for(&self, path: &Path) -> WindowId {
+    /// Whether a window is on the virtual desktop the user is looking at.
+    fn is_in_sight(&self, win: &Window) -> bool {
+        win.geometry.desktop.is_none_or(|desktop| desktop.is_shown(self.desktop_shown))
+    }
+
+    /// The window a file from outside belongs in: one it is open in, else, of
+    /// those on this desktop, the one whose folder is nearest above it or where
+    /// the user works. `None` when there is none on this desktop.
+    fn window_for(&self, path: &Path) -> Option<WindowId> {
         let doc = self.doc_by_path(path);
         let has_it = |win: &Window| win.tabs.iter().any(|tab| doc.is_some() && self.views.get(&tab.id).map(|view| view.doc) == doc);
-        self.recent_window(has_it)
+        self.recent_window(|win| self.is_in_sight(win) && has_it(win))
+            .or_else(|| self.recent_window(has_it))
             .or_else(|| {
                 let root = self.folder_containing(path)?;
-                self.recent_window(|win| win.tree.is_root(&root))
+                self.recent_window(|win| self.is_in_sight(win) && win.tree.is_root(&root))
             })
-            .or_else(|| self.work_window())
-            .unwrap_or(self.window)
+            .or_else(|| self.window_here())
+    }
+
+    fn window_here(&self) -> Option<WindowId> {
+        self.recent_window(|win| self.is_in_sight(win))
     }
 
     /// The window last used of those like this.
@@ -1068,7 +1082,7 @@ impl AppState {
                 }
                 // The size of the window it came from — what that one un-maximizes
                 // to, if it is maximized: only the top edge opens one that is.
-                let shape = crate::user::session::Geometry { maximized: at_top || drop.at_top, ..like };
+                let shape = crate::user::session::Geometry { maximized: at_top || drop.at_top, desktop: None, ..like };
                 let win = self.win_mut();
                 win.placed = Some(shape);
                 win.geometry = shape;

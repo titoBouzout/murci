@@ -67,6 +67,8 @@ pub struct App {
     /// this is what says whether asking for attention instead is the honest
     /// answer or a taskbar left flashing on a window already in front.
     wayland: bool,
+    /// The windows `workers::desktops` was told of, by what the system calls them.
+    followed: Vec<(WindowId, u64)>,
     /// Since when no window of ours has had the focus.
     away: Option<std::time::Instant>,
     /// A drag the compositor is carrying for us.
@@ -81,7 +83,7 @@ pub struct App {
     #[cfg(target_os = "linux")]
     compositor_drag: Option<CompositorDrag>,
     /// The windows there were when `on_windows::look_after` last looked.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     looked_after: Vec<WindowId>,
 }
 
@@ -138,7 +140,7 @@ impl App {
         let mut app = App {
             #[cfg(target_os = "linux")]
             compositor_drag: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             looked_after: Vec::new(),
             state,
             workers,
@@ -151,6 +153,7 @@ impl App {
             applied_icon: ui::icon::default_app_icon(),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
+            followed: Vec::new(),
             away: None,
         };
 
@@ -596,6 +599,33 @@ fn title(ctx: &egui::Context, state: &AppState, id: WindowId) {
     }
 }
 
+/// Say which windows there are, by the system's names for them, when that
+/// changed. A Mac and Wayland have none, and are never asked.
+fn follow(ctx: &egui::Context, state: &AppState, workers: &Workers, followed: &mut Vec<(WindowId, u64)>) {
+    let native = |id| ctx.data(|d| d.get_temp::<u64>(crate::workers::desktops::native_id(viewport_of(state, id))));
+    let now = || state.windows().iter().filter_map(|win| Some((win, native(win.id)?)));
+    if now().map(|(win, native)| (win.id, native)).eq(followed.iter().copied()) {
+        return;
+    }
+    *followed = now().map(|(win, native)| (win.id, native)).collect();
+    let held = |(win, native): (&crate::state::window::Window, u64)| crate::workers::desktops::Held { window: win.id, native, to: win.geometry.desktop };
+    workers.desktops.follow(now().map(held).collect());
+}
+
+/// Move a window that came back on a screen that is gone: a Mac does it by
+/// itself only for a window with its own title bar.
+#[cfg(target_os = "macos")]
+fn bring_into_sight(ctx: &egui::Context, viewport: egui::ViewportId) {
+    let is_lost = ctx.input_for(viewport, |i| {
+        let on = i.viewport();
+        on.outer_rect.is_some() && on.monitor_size.is_none() && !on.minimized.unwrap_or(false)
+    });
+    if is_lost {
+        // Under the menu bar of the first screen.
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(egui::pos2(40.0, 40.0)));
+    }
+}
+
 /// Read where this window is and how big, and say so when it moved.
 ///
 /// Every frame, because there is no event for "the user finished dragging the
@@ -693,12 +723,13 @@ impl eframe::App for App {
             applied_icon,
             applied_ui_font,
             wayland,
+            followed,
             away,
             #[cfg(target_os = "linux")]
             compositor_drag,
             #[cfg(target_os = "linux")]
             is_listening,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             looked_after,
         } = self;
         let wayland = *wayland;
@@ -881,6 +912,15 @@ impl eframe::App for App {
             });
         }
 
+        follow(&ctx, state, workers, followed);
+        #[cfg(target_os = "macos")]
+        if *looked_after != windows {
+            for id in windows.iter().filter(|id| !looked_after.contains(id)) {
+                bring_into_sight(&ctx, viewport_of(state, *id));
+            }
+            *looked_after = windows.clone();
+        }
+
         #[cfg(windows)]
         if *looked_after != windows && state.should_place.is_none() {
             on_windows::look_after(&ctx);
@@ -946,6 +986,9 @@ impl eframe::App for App {
                 state.apply(Action::FocusWindow(id), workers);
                 if let Some(since) = away.take() {
                     workers.fs.attend(true);
+                    // A window is moved to another desktop from outside it.
+                    #[cfg(windows)]
+                    workers.desktops.look();
                     if since.elapsed() >= ELSEWHERE {
                         state.apply(Action::Returned, workers);
                     }

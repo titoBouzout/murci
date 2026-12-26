@@ -425,6 +425,23 @@ the program to say so: upstream passes it on as a left click. In
 with Control is `Secondary`, and so is its release, which `control_click`
 remembers.
 
+## Which window a viewport is
+
+egui says nothing about the window behind a viewport, and a window's virtual
+desktop can only be asked about by the number X11 or Windows knows it by. So
+`State::take_egui_input`, marked `MURCI PATCH:`, leaves `native_window` in
+egui's memory, where `workers::desktops::native_id` finds it. Wayland and a Mac
+have no such number.
+
+## Where a key was struck
+
+`egui::Event::Key` says neither that a key is on the keypad nor which Control,
+Shift, Alt or Super was held. `State::on_keyboard_input`, marked `MURCI PATCH:`,
+leaves one number for each press in egui's memory, in the order of the events:
+`side_of` says what its bits are, `keymap::Place` reads them, and
+`ui::in_order` pairs them with the events. `WindowEvent::ModifiersChanged` and
+losing the focus forget the modifiers let go of meanwhile.
+
 ## Updating to a new egui version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,

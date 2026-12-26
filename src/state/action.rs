@@ -1024,6 +1024,10 @@ pub enum Action {
     SetFont(String),
     /// Wear this look from now on.
     SetAppearance(crate::user::settings::Appearance),
+    /// The virtual desktop a window of ours is on (`workers::desktops`).
+    WindowDesktop(crate::state::window::WindowId, crate::user::session::Desktop),
+    /// The one the user is looking at.
+    DesktopShown(Option<crate::user::session::Desktop>),
     /// The desktop is in its light mode, or not, or has nothing to say.
     SystemAppearance(Option<bool>),
     /// A font for characters nothing installed could draw, found by
