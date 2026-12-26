@@ -516,6 +516,8 @@ fn draw(
     );
     let [diag_x, numbers_x, fold_x] = starts;
     let gutter_edge = if has_gutter { edge } else { 0.0 };
+    // Where the marks answer the pointer: their column and the gaps around it.
+    let marks_w = if diag_w > 0.0 { diag_x + diag_w + gap } else { 0.0 };
     // The air this view leaves around its text.
     //
     // A view with chrome is a tab's and takes the editor's own padding, which
@@ -1044,6 +1046,7 @@ fn draw(
             state.tab_width(doc),
             carets,
             banding,
+            state.settings().minimap_border,
             doc.highlights.get().and_then(|h| h.palette(state.scheme().key)),
         );
     }
@@ -1440,7 +1443,7 @@ fn draw(
         ui.memory_mut(|mem| mem.surrender_focus(response.id));
     }
 
-    actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w));
+    actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w, marks_w));
     actions.extend(occurrence_watch(cx, ui, response.id, tab));
     actions.extend(decoration_watch(cx, ui, response.id, tab, &layout, rows_fit));
 
@@ -1878,13 +1881,7 @@ impl Page<'_> {
                 Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
             );
             painter.rect_filled(mark, state.metrics().rounding(state.metrics().row_rounding), g.selection);
-            painter.text(
-                mark.center(),
-                Align2::CENTER_CENTER,
-                "…",
-                font.clone(),
-                g.gutter_foreground,
-            );
+            crate::ui::ink::mark(painter, mark.center(), crate::ui::icon::FOLDED, w.min(row_h), g.gutter_foreground_highlight);
             fold_marks.push((mark, line.line));
         } else if !hints.is_empty() && row_end == n {
             // At the end of the line and not where they belong, so what they
@@ -3127,14 +3124,33 @@ impl Page<'_> {
 struct Rest {
     pos: Pos2,
     since: f64,
-    /// The *word* we have already asked about from this rest, if any. A word
+    /// What we have already asked about from this rest, if anything. A word
     /// and not a character: a hand resting on a mouse crosses a character
     /// boundary without meaning anything by it, and a second question about
     /// the same word is answered with a second popup — which is a flash.
-    asked: Option<(usize, usize)>,
+    asked: Option<Pointed>,
     /// The text it was resting on. Over any other it asks nothing until it
     /// moves: a pointer left lying there while somebody types is no question.
     version: u64,
+}
+
+/// What the pointer can rest on and be told about.
+#[derive(Copy, Clone, PartialEq)]
+enum Pointed {
+    Word { start: usize, end: usize },
+    /// The mark in the gutter of a line with problems.
+    Mark { line: usize },
+}
+
+impl Pointed {
+    /// Whether a popup is the answer about this.
+    fn is_of(self, doc: &Document, popup: &crate::state::popup::Popup) -> bool {
+        let of_mark = popup.kind == crate::state::popup::PopupKind::Problems;
+        match self {
+            Pointed::Word { start, end } => !of_mark && word_bounds(doc, popup.anchor) == (start, end),
+            Pointed::Mark { line } => of_mark && doc.line_of(popup.anchor) == line,
+        }
+    }
 }
 
 /// Whether the pointer is inside the report this view is showing.
@@ -3208,6 +3224,7 @@ fn hover_watch(
     layout: &Layout,
     m: &Metrics,
     gutter_w: f32,
+    marks_w: f32,
 ) -> Vec<Action> {
     let state = cx.state;
     let mut actions = Vec::new();
@@ -3263,16 +3280,23 @@ fn hover_watch(
     };
     let stay = |clock: egui::Id| ui.data_mut(|d| d.remove::<Leaving>(clock));
 
-    // Over the gutter, off the widget, dragging, or out in the blank beyond
-    // the end of a line: not a question. Resting past the last word of a line
-    // is the pointer being nowhere, not the pointer being on that word.
+    // Off the widget, dragging, over the gutter but for its marks, or out in the
+    // blank beyond the end of a line: not a question. Resting past the last word
+    // of a line is the pointer being nowhere, not the pointer being on that word.
     let target = response
         .hover_pos()
-        .filter(|pos| pos.x >= m.rect.left() + gutter_w)
         .filter(|_| !ui.input(|i| i.pointer.any_down()))
-        .and_then(|pos| Some((pos, layout.char_under(m, pos)?)));
+        .and_then(|pos| {
+            let x = pos.x - m.rect.left();
+            if x < marks_w {
+                return Some((pos, Pointed::Mark { line: layout.mark_under(m, doc, pos)? }, None));
+            }
+            let at = layout.char_under(m, pos).filter(|_| x >= gutter_w)?;
+            let (start, end) = word_bounds(doc, at);
+            Some((pos, Pointed::Word { start, end }, Some(at)))
+        });
 
-    let Some((pos, at)) = target else {
+    let Some((pos, here, at)) = target else {
         // The pointer is *inside* what this view opened, which is why the text
         // no longer sees it: a popup is a layer above, and a layer above takes
         // the hover. Nothing changes — least of all the rest, whose `asked`
@@ -3297,8 +3321,7 @@ fn hover_watch(
     let moved = previous
         .map(|rest| rest.pos.distance(pos) > 2.0)
         .unwrap_or(true);
-    let here = word_bounds(doc, at);
-    let rest = match previous {
+    let mut rest = match previous {
         Some(rest) if !moved => rest,
         // Moved, but not off the word it already asked about: the question
         // stays asked. Forgetting it would ask again — and the answer is on
@@ -3314,17 +3337,15 @@ fn hover_watch(
         },
     };
 
-    // A transient popup answers about one word; the pointer wandering off it
+    // A transient popup answers about one thing; the pointer wandering off it
     // makes the answer an answer to nothing. Asked every frame rather than
     // only on the ones where the pointer moved, because the grace has to keep
     // running while the pointer sits still one word to the left.
-    let off_word = transient
-        .map(|p| {
-            let (start, end) = word_bounds(doc, p.anchor);
-            at < start || at > end
-        })
-        .unwrap_or(false);
-    if off_word && !over_popup {
+    //
+    // And while it is still on it, asking again would replace that popup with
+    // the same popup.
+    let answered = transient.is_some_and(|popup| here.is_of(doc, popup));
+    if transient.is_some() && !answered && !over_popup {
         close_after_grace(&mut actions, leave_id, Action::ClosePopupsOf { view: tab });
     } else {
         stay(leave_id);
@@ -3333,33 +3354,26 @@ fn hover_watch(
     // Only over something a server could name. Whitespace and punctuation are
     // not symbols, and asking about them is a round trip that can only come
     // back empty.
-    let word = here;
-    // The word the popup on screen is already the answer to. Asking again
-    // would replace that popup with the same popup.
-    let answered = transient
-        .map(|p| {
-            let (start, end) = word_bounds(doc, p.anchor);
-            at >= start && at <= end
-        })
-        .unwrap_or(false);
-
-    let mut rest = rest;
+    let says_something = !matches!(here, Pointed::Word { start, end } if start == end);
     if delay > 0
-        && word.1 > word.0
+        && says_something
         && rest.version == doc.version
-        && rest.asked != Some(word)
+        && rest.asked != Some(here)
         && !answered
         && !over_popup
         && !over_report
     {
         let waited = (now - rest.since) * 1000.0;
         if waited >= delay as f64 {
-            rest.asked = Some(word);
-            actions.push(Action::LspQuery {
-                view: tab,
-                kind: crate::workers::lsp::Ask::Hover,
-                at: Some(at),
-                auto: true,
+            rest.asked = Some(here);
+            actions.push(match here {
+                Pointed::Mark { line } => Action::ShowLineProblems { view: tab, line },
+                Pointed::Word { .. } => Action::LspQuery {
+                    view: tab,
+                    kind: crate::workers::lsp::Ask::Hover,
+                    at,
+                    auto: true,
+                },
             });
         } else {
             // Nothing else would wake the frame loop: the pointer is still.
@@ -4591,6 +4605,16 @@ impl Layout {
         // before it, taken back to the start of its grapheme.
         let at = line.cols.partition_point(|&c| c <= col).saturating_sub(1);
         Some(line.start + grapheme_start(&line.cols, at.clamp(row_start, row_end.saturating_sub(1))))
+    }
+
+    /// The line whose mark in the gutter is at this height, where it has one:
+    /// for a problem of its own, or in what is folded under it.
+    fn mark_under(&self, m: &Metrics, doc: &Document, pos: Pos2) -> Option<usize> {
+        let rel = (pos.y - m.top) / m.row_h + m.frac;
+        let row = self.rows.get(rel.floor() as usize).filter(|row| rel >= 0.0 && row.range.0 == 0)?;
+        let line = &self.lines[row.line];
+        let last = line.folded.unwrap_or(line.line);
+        (!doc.diagnostics_in(line.line..last + 1).is_empty()).then_some(line.line)
     }
 
     /// Where a character sits across a given row. Only ever asked about a
@@ -5935,6 +5959,7 @@ fn draw_minimap(
     tab_width: usize,
     carets: &[Caret],
     current_line: bool,
+    border: bool,
     // What this window's scheme makes of the map's scopes, worked out where
     // the map arrived. The diagram is the same colours as the text it is a
     // diagram of, so it is handed the same column rather than looking one up.
@@ -5999,6 +6024,13 @@ fn draw_minimap(
     }
 
     painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
+    if border {
+        // Inside the pane, or the one at an end of the strip would be cut off.
+        let line = Vec2::new(rail.thumb.width(), theme.metrics.border.min(rail.thumb.height()));
+        for corner in [rail.thumb.left_top(), rail.thumb.left_bottom() - Vec2::new(0.0, line.y)] {
+            painter.rect_filled(Rect::from_min_size(corner, line), 0.0, theme.accent);
+        }
+    }
 }
 
 /// How the map's text is laid out in texels: one per column across, and down
@@ -6811,6 +6843,36 @@ mod tests {
                 frame(&mut state, wheel());
             }
             assert_ne!(place(&state), before, "the wheel moves nothing at line {line}");
+        }
+    }
+
+    /// The part of the minimap on screen has a line at its top and its bottom,
+    /// unless the setting says otherwise.
+    #[test]
+    fn the_visible_part_of_the_minimap_is_bordered() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        for border in [true, false] {
+            let mut state = crate::state::AppState::default();
+            state.settings.minimap_border = border;
+            state.apply(Action::NewFile, &workers);
+            let doc = state.views[&state.active_tab_id().unwrap()].doc;
+            state.docs[doc].text = ropey::Rope::from_str(&"pears and plums\n".repeat(300));
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+            let rects = |fill: Color32| -> Vec<Rect> {
+                let out = crate::testing::frame(&ctx, raw.clone(), |ui| _ = crate::ui::render(&state, ui));
+                out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+                    _ => None,
+                }).collect()
+            };
+            let pane = rects(state.theme().accent.gamma_multiply(MAP_VIEWPORT));
+            let pane = pane.iter().find(|rect| rect.width() == state.metrics().minimap_width).expect("the pane");
+            let lines: Vec<Rect> = rects(state.theme().accent).into_iter().filter(|rect| rect.x_range() == pane.x_range()).collect();
+            match border {
+                true => assert_eq!((lines.len(), lines[0].top(), lines[1].bottom()), (2, pane.top(), pane.bottom())),
+                false => assert!(lines.is_empty(), "{lines:?}"),
+            }
         }
     }
 

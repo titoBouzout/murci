@@ -238,6 +238,9 @@ pub enum PopupKind {
     /// The call being typed. It has what a hover has, but opened by the typing
     /// it is the caret's and not the pointer's: up while the caret is in the call.
     Signature,
+    /// What is wrong with a line, from its mark in the gutter. About no word, so
+    /// there is nothing to ask next.
+    Problems,
     /// Composed text: a message, a scope name. Read-only.
     Info,
 }

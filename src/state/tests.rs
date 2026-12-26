@@ -108,7 +108,7 @@
             .into(),
         );
         // Under the word it marks.
-        let (markdown, severities) = diagnostics_markdown(&doc, 5);
+        let (markdown, severities) = diagnostics_markdown(&doc.diagnostics_at(5));
         assert_eq!(severities, vec![Severity::Warning]);
         assert!(markdown.contains("warning"), "{markdown:?}");
         assert!(markdown.contains("rustc"), "{markdown:?}");
@@ -127,7 +127,7 @@
         assert!(rendered.text.contains("let unused: i32"));
         assert!(!rendered.emphasis.is_empty());
         // Anywhere else on the line it says nothing at all.
-        assert_eq!(diagnostics_markdown(&doc, 0).0, "");
+        assert_eq!(diagnostics_markdown(&doc.diagnostics_at(0)).0, "");
     }
     use ropey::Rope;
     use super::tab::Transform;
@@ -6362,7 +6362,7 @@ delete::file(&a.join("one")).unwrap();
             doc
         };
 
-        let (markdown, severities) = diagnostics_markdown(&doc, 1);
+        let (markdown, severities) = diagnostics_markdown(&doc.diagnostics_at(1));
         assert_eq!(severities, vec![Severity::Error, Severity::Hint]);
         // With an answer under it, as a real hover has.
         let rendered = crate::syntax::markdown::render(
@@ -14444,6 +14444,109 @@ fn main(el: DOMElement)
         }
     }
 
+    /// The server the first popup was asked of answers these.
+    fn answers(state: &mut AppState, next: &[Ask]) {
+        let asked = state.win().popups[0].asked.clone().expect("the popup's own");
+        let able = crate::workers::lsp::Abilities { next: next.to_vec(), ..Default::default() };
+        state.able.insert((asked.language, asked.root), std::sync::Arc::new(able));
+    }
+
+    fn error_at(start: usize, end: usize, message: &str) -> document::Diagnostic {
+        document::Diagnostic {
+            said: Default::default(),
+            line: 0,
+            start_u16: start,
+            end_line: 0,
+            end_u16: end,
+            severity: Severity::Error,
+            message: message.into(),
+            source: None,
+            unused: false,
+            deprecated: false,
+            related: Vec::new(),
+            page: None,
+        }
+    }
+
+    /// The buttons under a hover are what its server answers, and there are none
+    /// where all there is to say of the word is what is wrong with it.
+    #[test]
+    fn a_hover_offers_only_what_can_be_answered() {
+        let offered = |said: &str, next: &[Ask]| -> Vec<String> {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            let version = state.docs[doc].version;
+            state.docs[doc].accept_diagnostics(version, Default::default(), vec![error_at(3, 7, "wrong")]);
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover(said.into()) }, &w);
+            assert_eq!(state.win().popups.len(), 1);
+            if !said.is_empty() {
+                answers(&mut state, next);
+            }
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+            let mut words = Vec::new();
+            for _ in 0..2 {
+                let out = crate::testing::frame(&ctx, raw.clone(), |ui| {
+                    let cx = crate::ui::Ctx { state: &state, tab: Some(tab), is_active_tab: true };
+                    crate::ui::popup::show(&cx, ui, &state.win().popups[0], egui::pos2(100.0, 100.0));
+                });
+                words = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                }).filter(|text| ["definition", "type", "implementation", "references"].contains(&text.as_str())).collect();
+            }
+            words
+        };
+        assert_eq!(offered("`main`", &[Ask::Definition, Ask::References]), ["definition", "references"]);
+        assert!(offered("`main`", &[]).is_empty());
+        assert!(offered("", &[]).is_empty());
+    }
+
+    /// Resting on a line's mark in the gutter says all that is wrong with it,
+    /// what is under no character included, and it goes when the pointer does.
+    #[test]
+    fn a_mark_in_the_gutter_says_what_is_wrong_with_its_line() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        let past = state.docs[doc].line_range(0).1;
+        state.docs[doc].accept_diagnostics(version, Default::default(), vec![error_at(3, 7, "a bad name"), error_at(past, past, "something is missing")]);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let mut time = 0.0;
+        let mut rest = |state: &mut AppState, at: egui::Pos2| {
+            let mut mark = None;
+            for _ in 0..12 {
+                time += 0.1;
+                let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                mark = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == crate::ui::icon::ERROR => Some(text.visual_bounding_rect().center()),
+                    _ => None,
+                }).min_by(|a, b| a.y.total_cmp(&b.y));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+            }
+            mark
+        };
+        let away = screen.center();
+        let mark = rest(&mut state, away).expect("the line is marked");
+        assert!(state.win().popups.is_empty());
+        rest(&mut state, mark);
+        let popup = state.win().popups.first().expect("the mark says nothing");
+        assert_eq!(popup.kind, PopupKind::Problems);
+        let id = popup.id;
+        let said = state.docs[state.views[&id].doc].text.to_string();
+        assert!(said.contains("a bad name") && said.contains("something is missing"), "{said:?}");
+        rest(&mut state, mark);
+        assert_eq!(state.win().popups.first().map(|popup| popup.id), Some(id), "asked again while it is up");
+        rest(&mut state, away);
+        assert!(state.win().popups.is_empty(), "it outlived the pointer");
+    }
+
     /// The arrows are at the right of the row of buttons, and take no row of
     /// their own; a box with no buttons has the same row for them alone.
     #[test]
@@ -14458,6 +14561,9 @@ fn main(el: DOMElement)
                 state.refresh_signature(tab, &EditOp::Insert("(".into()), &w);
                 let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Signature).expect("it asks").0;
                 state.apply(Action::LspReply { request, reply: LspReply::Signature(ways(&["f(a)", "f(b)"], 0)) }, &w);
+            }
+            if hover {
+                answers(&mut state, &crate::workers::lsp::ASKED_NEXT);
             }
             let ctx = egui::Context::default();
             let popup = state.win().popups[0].id;

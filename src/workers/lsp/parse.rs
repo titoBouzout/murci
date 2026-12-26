@@ -892,6 +892,10 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
         widen: says("/selectionRangeProvider"),
         blocks: says("/foldingRangeProvider"),
         colors: says("/colorProvider"),
+        next: ASKED_NEXT
+            .into_iter()
+            .filter(|kind| provider_of(kind.method(&Detail::None)).is_some_and(|at| says(&format!("/{}", at.join("/")))))
+            .collect(),
         // Which server it is says this as well (`sweep::way`).
         check: false,
     }

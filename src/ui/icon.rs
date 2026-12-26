@@ -155,6 +155,8 @@ pub const CHECK_BOX_BLANK: &str = "\u{e835}"; // check_box_outline_blank
 /// one glyph in the window with its own weight and its own idea of centre.
 pub const CHEVRON_DOWN: &str = "\u{e313}"; // keyboard_arrow_down
 pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
+/// What stands in the text for the lines a fold hides.
+pub const FOLDED: &str = "\u{e5d3}"; // more_horiz
 /// The tab strip's scroll arrows: the right-hand one is `CHEVRON_RIGHT`.
 pub const CHEVRON_LEFT: &str = "\u{e314}"; // keyboard_arrow_left
 /// The mark on the status line's progress button: the arc of a circle that is
@@ -464,6 +466,7 @@ mod tests {
             (super::BRANCH, "BRANCH"),
             (super::RADIO_ON, "RADIO_ON"),
             (super::RADIO_OFF, "RADIO_OFF"),
+            (super::FOLDED, "FOLDED"),
         ] {
             has(icon, name);
         }

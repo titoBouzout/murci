@@ -50,6 +50,9 @@ pub struct Settings {
     /// only thing that can say the document is longer than the window, so it is
     /// always drawn.
     pub minimap_scrollbar: bool,
+    /// Whether the part of the minimap that is on screen has a line above and
+    /// below it: over a page full of text, its tint alone is hard to make out.
+    pub minimap_border: bool,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
     /// Draw a dot where a space is and an arrow where a tab is.
@@ -568,6 +571,7 @@ impl Default for Settings {
             word_wrap: false,
             minimap: true,
             minimap_scrollbar: false,
+            minimap_border: true,
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
@@ -1382,6 +1386,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways. Can be changed per view."),
     ("minimap", "Show a miniature of the document at the edge of the view, in place of the scrollbar. Can be changed per view."),
     ("minimap_scrollbar", "Show the scrollbar beside the minimap too. A view without a minimap always has one."),
+    ("minimap_border", "Draw a line above and below the visible part of the minimap, in the accent color."),
     ("current_line", "Highlight the lines that have a caret or part of a selection. Can be changed per view."),
     ("show_whitespace", "Show spaces as dots and tabs as arrows. Invisible characters such as a zero-width space are always marked. Can be changed per view."),
     ("indent_guides", "Draw a thin line at each level of indentation. Can be changed per view."),
