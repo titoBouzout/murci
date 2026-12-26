@@ -215,7 +215,7 @@ No backward compatibility: no released versions, no other readers.
 
 Every file of answers — `settings.json`, `editor.json`, `theme.json`,
 `colors.json`, `colors-light.json`, `lsp.json`, `language-tool.json`, `git.json`, `find.json`,
-`format.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
+`format.json`, `external.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
 table and the value's type.
 
 - **No list of settings in `src/ui/settings.rs`** — only what a type cannot
@@ -378,7 +378,7 @@ the platform config dir only if the install folder is read-only), laid out as
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
   color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
   with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (what find-in-files
-  skips and shows), `format.json` (formatters, then the language server).
+  skips and shows), `format.json` (formatters, then the language server), `external.json` (where every server and tool is downloaded from).
 - `theme/`: `theme.json` (every gap and size), `colors.json` (every
   interface colour) and `colors-light.json` (the same for the light look).
   Which look is worn is `appearance`; each has a color scheme of its own, and
@@ -437,6 +437,9 @@ answers, and every colour function, are measured from Sublime
 - **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
   globally or as root. `MURCI_LSP_<LANG>` overrides (empty disables).
+- **Anything downloaded while Murci runs**: its address or package is an entry of
+  `src/user/external.rs`, never a literal where it is used, so that a user can
+  put it right when it moves. An install names it in braces: `{clangd}`.
 - **LanguageTool** (`src/workers/languagetool/`) installs the same way, with a Java
   of its own: downloaded by the user from who makes them, never shipped by us.
   It starts at the first text to check and stays until Murci ends.

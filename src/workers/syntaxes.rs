@@ -33,17 +33,6 @@ use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 
-/// Where the definitions come from unless `syntax_source` says otherwise:
-/// Sublime Text's own default packages, and the same archive `build.rs`
-/// compiles the built-in set from. `codeload` is GitHub's plain-file endpoint,
-/// so this is one download rather than a clone of the history.
-///
-/// Running this is only worth it between builds: a build of the editor already
-/// fetches this archive and compiles what it holds in, so a folder written
-/// here is the same definitions, read at startup instead of at build time.
-pub const DEFAULT_SOURCE: &str =
-    "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master";
-
 /// Files copied out of the archive. A cap, not an expectation: the archive is
 /// a few hundred definitions, and anything wildly past that is not the archive
 /// we think it is.
@@ -307,7 +296,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let copied = update(&tx, &dir, DEFAULT_SOURCE, &AtomicBool::new(false)).expect("update");
+        let copied = update(&tx, &dir, &crate::user::external::External::default().syntaxes, &AtomicBool::new(false)).expect("update");
         drop(tx);
         assert!(copied > 0);
         let said: Vec<String> = rx

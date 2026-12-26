@@ -98,6 +98,7 @@ impl AppState {
             UserFile::Git => Read::Git((*self.git_settings).clone(), none()),
             UserFile::Find => Read::Find((*self.find_settings).clone(), none()),
             UserFile::Format => Read::Format((*self.format_settings).clone(), none()),
+            UserFile::External => Read::External((*self.external).clone(), none()),
             UserFile::Folders => Read::Folders(self.folders.clone(), none()),
             UserFile::ColorScheme => return None,
         })
@@ -115,6 +116,7 @@ impl AppState {
             UserFile::Git => Held::Git(self.git_settings.clone()),
             UserFile::Find => Held::Find(self.find_settings.clone()),
             UserFile::Format => Held::Format(self.format_settings.clone()),
+            UserFile::External => Held::External(self.external.clone()),
             UserFile::Folders => Held::Folders(self.folders.clone()),
             UserFile::Keymap | UserFile::Menus | UserFile::ColorScheme => Held::Fixed,
         }
@@ -187,6 +189,7 @@ impl AppState {
             Read::Git(_, errors) => Some((UserFile::Git, errors)),
             Read::Find(_, errors) => Some((UserFile::Find, errors)),
             Read::Format(_, errors) => Some((UserFile::Format, errors)),
+            Read::External(_, errors) => Some((UserFile::External, errors)),
             Read::Folders(_, errors) => Some((UserFile::Folders, errors)),
             _ => None,
         };
@@ -220,6 +223,7 @@ impl AppState {
             // file said at the time, and re-deciding it half way through would
             // apply one tool's answer under another tool's name.
             Read::Format(format, _) => self.format_settings = std::sync::Arc::new(format),
+            Read::External(external, _) => self.external = std::sync::Arc::new(external),
             Read::Folders(folders, _) => self.folders_changed(folders, w),
         }
     }
@@ -753,6 +757,7 @@ impl AppState {
         let git = self.git_settings.clone();
         let find = self.find_settings.clone();
         let format = self.format_settings.clone();
+        let external = self.external.clone();
         let scheme = (self.scheme.custom_name().to_string(), self.scheme.custom.clone());
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx);
             let (name, path, written) = match file {
@@ -780,6 +785,7 @@ impl AppState {
                     crate::user::format_settings_path(),
                     format.save(),
                 ),
+                UserFile::External => ("external.json", crate::user::external_path(), external.save()),
                 // Nothing else is ever put in the set: the files above are the
                 // ones the settings window and the colour wheel edit.
                 _ => return,
@@ -835,6 +841,7 @@ impl AppState {
             UserFile::Git => self.git_settings.save(),
             UserFile::Find => self.find_settings.save(),
             UserFile::Format => self.format_settings.save(),
+            UserFile::External => self.external.save(),
             UserFile::ColorScheme => self.scheme.custom.save(self.scheme.custom_name()).map(|(_, text)| text),
             _ => return None,
         })

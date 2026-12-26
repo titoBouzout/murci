@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::syntax::Language;
+use crate::user::external::External;
 
 /// One command of an install, ready to run: no placeholders left, so what is
 /// shown to the user and what is executed are the same strings.
@@ -144,7 +145,7 @@ pub fn installable(language: Language) -> impl Iterator<Item = &'static Known> {
 /// Every candidate for a language that we can actually install, expanded, in
 /// the registry's order. Empty when every one of them needs a package manager
 /// we should not drive.
-pub fn install_plans(language: Language) -> Vec<Plan> {
+pub fn install_plans(language: Language, external: &External) -> Vec<Plan> {
     let Some(root) = crate::user::servers_dir() else {
         return Vec::new();
     };
@@ -152,7 +153,7 @@ pub fn install_plans(language: Language) -> Vec<Plan> {
         .map(|known| {
             let folder = known.release.map(|release| root.join(release.folder));
             let steps = known.install.iter().map(|step| PlanStep {
-                argv: step.argv.iter().map(|a| expand(a)).collect(),
+                argv: step.argv.iter().map(|word| expand_word(word, external)).collect(),
                 env: expand_env(step.env),
             });
             Plan { command: known.command.to_string(), needs: known.hint, steps: steps.collect(), root: root.clone(), folder }
@@ -163,6 +164,39 @@ pub fn install_plans(language: Language) -> Vec<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `external.json` says is what is run, for this machine.
+    #[test]
+    fn an_install_downloads_what_the_user_said() {
+        let said = |language, external: &External| -> Vec<String> {
+            install_plans(language, external).into_iter().flat_map(|plan| plan.steps).flat_map(|step| step.argv).collect()
+        };
+        let theirs = External {
+            jdtls: "https://mirror.test/jdtls.tar.gz".into(),
+            intelephense: "intelephense@1.0".into(),
+            marksman: "https://mirror.test/{platform}".into(),
+            ..External::default()
+        };
+        assert!(said(Language::Java, &theirs).contains(&theirs.jdtls));
+        let php = said(Language::Php, &theirs);
+        assert!(php.contains(&theirs.intelephense) && !php.contains(&External::default().intelephense));
+        if let Some(url) = said(Language::Markdown, &theirs).into_iter().find(|word| word.starts_with("https:")) {
+            assert!(url.starts_with("https://mirror.test/marksman") && !url.contains('{'), "{url}");
+        }
+        // An address left empty is the built-in one.
+        let empty = External { jdtls: String::new(), ..External::default() };
+        assert!(said(Language::Java, &empty).contains(&External::default().jdtls));
+    }
+
+    /// The folder in a release is called by its version, whichever that is.
+    #[test]
+    fn a_release_of_any_version_is_found() {
+        let root = crate::testing::temp_path("servers-versions");
+        std::fs::create_dir_all(root.join("releases/clangd/clangd_99.0.0/bin")).unwrap();
+        let dirs = release_bin_dirs(&root);
+        assert!(dirs.contains(&root.join("releases/clangd").join("clangd_99.0.0").join("bin")), "{dirs:?}");
+        assert!(dirs.contains(&root.join("releases/jdtls").join("bin")), "{dirs:?}");
+    }
 
     /// One that is stopped or fails leaves the server there was, and nothing
     /// that would be taken for a server.

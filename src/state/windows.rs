@@ -347,6 +347,7 @@ impl AppState {
                 git: (*self.git_settings).clone(),
                 find: (*self.find_settings).clone(),
                 format: (*self.format_settings).clone(),
+                external: (*self.external).clone(),
                 scheme: (self.scheme.custom_name().to_string(), self.scheme.custom.globals.clone()),
             },
         );
@@ -502,6 +503,13 @@ impl AppState {
                 self.format_settings = std::sync::Arc::new(next.clamped());
                 self.user_file_touched(crate::user::UserFile::Format);
             }
+            SettingsGroup::External => {
+                let Some(next) = merged(&*self.external, &name, value) else {
+                    return;
+                };
+                self.external = std::sync::Arc::new(next);
+                self.user_file_touched(crate::user::UserFile::External);
+            }
             // Into the customization of the scheme in force, as Sublime's
             // "Customize Color Scheme" would have it; `null` leaves it to the
             // scheme again.
@@ -600,6 +608,11 @@ impl AppState {
                 serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default(),
                 serde_json::to_value(&*self.format_settings).unwrap_or_default(),
             ),
+            (
+                SettingsGroup::External,
+                serde_json::to_value(crate::user::external::External::default()).unwrap_or_default(),
+                serde_json::to_value(&*self.external).unwrap_or_default(),
+            ),
         ] {
             if !wanted(group) {
                 continue;
@@ -665,6 +678,7 @@ impl AppState {
                 let git = serde_json::to_value(&page.was.git).unwrap_or_default();
                 let find = serde_json::to_value(&page.was.find).unwrap_or_default();
                 let format = serde_json::to_value(&page.was.format).unwrap_or_default();
+                let external = serde_json::to_value(&page.was.external).unwrap_or_default();
                 // Only while the scheme is the one the window opened on: the
                 // globals it held belong to that scheme's file.
                 let scheme = (page.was.scheme.0 == self.scheme.custom_name()).then_some(&page.was.scheme.1);
@@ -685,6 +699,7 @@ impl AppState {
                         SettingsGroup::Git => git.get(name),
                         SettingsGroup::Find => find.get(name),
                         SettingsGroup::Format => format.get(name),
+                        SettingsGroup::External => external.get(name),
                         SettingsGroup::ColorScheme => None,
                     };
                     if let Some(was) = was.cloned() {

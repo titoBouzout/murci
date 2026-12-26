@@ -138,7 +138,8 @@ mod tests {
         let row = candidates(crate::syntax::Language::TypeScript).iter().find(|known| known.found == Found::Typescript).expect("a row");
         let argv = row.install[0].argv;
         assert!(argv.contains(&format!("{{root}}/{OURS}").as_str()), "{argv:?}");
-        assert!(argv.contains(&format!("typescript@^{}.{}", FROM.0, FROM.1).as_str()), "{argv:?}");
+        assert!(argv.contains(&"{native_typescript_server}"), "{argv:?}");
+        assert_eq!(crate::user::external::External::default().native_typescript_server, format!("typescript@^{}.{}", FROM.0, FROM.1));
     }
 
     #[test]

@@ -825,6 +825,8 @@ pub struct AppState {
     /// worker takes a copy, so a file edited mid-walk is the next question's
     /// answer rather than this one's.
     pub find_settings: std::sync::Arc<crate::user::find::Find>,
+    /// Where servers and tools are downloaded from: `settings/external.json`.
+    pub external: std::sync::Arc<crate::user::external::External>,
     /// How a file is laid out on the way to disk, and by what:
     /// `settings/format.json`. Program-wide like the three above — it is about
     /// the tool the *project* is kept with, and every window that has that
@@ -1345,6 +1347,7 @@ impl Default for AppState {
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
+            external: Default::default(),
             format_settings: std::sync::Arc::new(crate::user::format::Format::default()),
             find_mode: shelf::Match::Plain,
             find_case: false,
@@ -6705,6 +6708,7 @@ enum Held {
     Lsp(std::sync::Arc<crate::user::lsp::Lsp>),
     Git(std::sync::Arc<crate::user::git::Git>),
     Find(std::sync::Arc<crate::user::find::Find>),
+    External(std::sync::Arc<crate::user::external::External>),
     Format(std::sync::Arc<crate::user::format::Format>),
     Folders(Vec<PathBuf>),
     /// Keymaps and menus: nothing but their files changes them.

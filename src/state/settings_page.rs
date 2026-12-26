@@ -2,7 +2,7 @@
 //!
 //! The window shows every file of ours that is a list of *answers* as one page
 //! — `settings.json`, `editor.json`, `theme.json`, `colors.json`, `colors-light.json`, `lsp.json`,
-//! `language-tool.json`, `git.json`, `find.json`, `format.json` — and every change it makes is applied to the
+//! `language-tool.json`, `git.json`, `find.json`, `format.json`, `external.json` — and every change it makes is applied to the
 //! editor the moment it is made, because that is the only honest preview: a
 //! preference held in here and not in `AppState` would be a second answer to
 //! what the editor is, and the file on disk would be a third (the sixth rule
@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::user::colors::{Colors, Shade};
+use crate::user::external::External;
 use crate::user::find::Find;
 use crate::user::format::Format;
 use crate::user::git::Git;
@@ -49,6 +50,8 @@ pub enum Group {
     Find,
     /// How a file is laid out, and by what: `format.json`.
     Format,
+    /// Where servers and tools are downloaded from: `external.json`.
+    External,
     /// The editing area's colours: the scheme's `globals`, written to its
     /// `.sublime-color-scheme`.
     ColorScheme,
@@ -69,6 +72,7 @@ pub struct Was {
     pub git: Git,
     pub find: Find,
     pub format: Format,
+    pub external: External,
     /// The globals the scheme's customization said, and which scheme that was.
     pub scheme: (String, BTreeMap<String, serde_json::Value>),
 }

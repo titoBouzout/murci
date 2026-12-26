@@ -114,7 +114,9 @@ language servers already installed, and `curl` for spelling and grammar and for
 **Install LanguageTool**, or the button on the status line, downloads with a Java of its own, and which then runs on
 your computer while Murci does; `server` in `language-tool.json` names another
 instead, and `syntaxes` there is what is checked. Installing a language server takes what it is distributed with: `npm`
-for most, `python3` or `curl` for others.
+for most, `python3` or `curl` for others. Where all of it is downloaded
+from is `external.json`, or **External Downloads** in the settings, for when an
+address has moved.
 
 ## Configuring it
 

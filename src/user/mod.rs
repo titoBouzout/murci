@@ -22,6 +22,7 @@
 
 pub mod colors;
 pub mod editor_config;
+pub mod external;
 pub mod find;
 pub mod folders;
 pub mod highlights;
@@ -205,6 +206,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: git::GIT, text: git::DEFAULT_GIT, caption: "Git Settings", start: OBJECT },
     BuiltIn { name: find::FIND, text: find::DEFAULT_FIND, caption: "Find Settings", start: OBJECT },
     BuiltIn { name: format::FORMAT, text: format::DEFAULT_FORMAT, caption: "Format Settings", start: OBJECT },
+    BuiltIn { name: external::EXTERNAL, text: external::DEFAULT_EXTERNAL, caption: "External Downloads", start: OBJECT },
     BuiltIn { name: KEYMAP, text: DEFAULT_KEYMAP, caption: "Keymap", start: LIST },
     BuiltIn { name: MOUSEMAP, text: DEFAULT_MOUSEMAP, caption: "Mousemap", start: LIST },
     BuiltIn { name: KEYMAP_TREE, text: DEFAULT_KEYMAP_TREE, caption: "File Tree Keymap", start: LIST },
@@ -724,7 +726,7 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
         root.join("venv").join("Scripts"),
         root.join("gems").join("bin"),
     ];
-    dirs.extend(crate::workers::lsp::release_bin_dirs().map(|dir| root.join(dir)));
+    dirs.extend(crate::workers::lsp::release_bin_dirs(&root));
     dirs
 }
 
@@ -787,6 +789,12 @@ pub fn find_settings_path() -> Option<PathBuf> {
 /// back when the settings window moves one of its answers.
 pub fn format_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(format::FORMAT))
+}
+
+/// Where what is not ours to ship is downloaded from. Watched and written like
+/// `format.json`.
+pub fn external_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(external::EXTERNAL))
 }
 
 /// The folder of fonts. Read once, at start and on a settings reload: adding a
@@ -856,13 +864,15 @@ pub enum UserFile {
     Find,
     /// `format.json`: how a file is laid out on the way to disk, and by what.
     Format,
+    /// `external.json`: where servers and tools are downloaded from.
+    External,
     /// `folders.json`: the folders on offer.
     Folders,
 }
 
 impl UserFile {
     /// Every one of them, in the order a whole reload puts them in force.
-    pub const ALL: [UserFile; 13] = [
+    pub const ALL: [UserFile; 14] = [
         UserFile::Keymap,
         UserFile::Menus,
         UserFile::LanguageTool,
@@ -870,6 +880,7 @@ impl UserFile {
         UserFile::Git,
         UserFile::Find,
         UserFile::Format,
+        UserFile::External,
         UserFile::Folders,
         UserFile::Theme,
         UserFile::Colors(colors::Shade::Dark),
@@ -893,6 +904,7 @@ pub enum Read {
     Git(git::Git, Vec<String>),
     Find(find::Find, Vec<String>),
     Format(format::Format, Vec<String>),
+    External(external::External, Vec<String>),
     Folders(Vec<PathBuf>, Vec<String>),
 }
 
@@ -918,6 +930,7 @@ impl Read {
             Read::Git(last, _) => with(git::Git::load(&last), Read::Git),
             Read::Find(last, _) => with(find::Find::load(&last), Read::Find),
             Read::Format(last, _) => with(format::Format::load(&last), Read::Format),
+            Read::External(last, _) => with(external::External::load(&last), Read::External),
             Read::Folders(last, _) => with(folders::load(&last), Read::Folders),
         }
     }
@@ -976,6 +989,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     if is(format_settings_path()) {
         return Some(UserFile::Format);
+    }
+    if is(external_path()) {
+        return Some(UserFile::External);
     }
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);
@@ -1185,6 +1201,7 @@ mod tests {
             (git::GIT, Some(UserFile::Git)),
             (find::FIND, Some(UserFile::Find)),
             (format::FORMAT, Some(UserFile::Format)),
+            (external::EXTERNAL, Some(UserFile::External)),
             (language_tool::LANGUAGE_TOOL, Some(UserFile::LanguageTool)),
             (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
             ("menus/tab.json", Some(UserFile::Menus)),

@@ -14086,7 +14086,7 @@ fn main(el: DOMElement)
         state.running_jobs.insert(shelf::Job::Server(Language::Json));
         assert!(state.installing(Language::Css) && state.installing(Language::Html));
         assert!(!state.installing(Language::Yaml), "another package");
-        let plan = crate::workers::lsp::install_plans(Language::Json).remove(0);
+        let plan = crate::workers::lsp::install_plans(Language::Json, &Default::default()).remove(0);
         for language in [Language::Json, Language::Css, Language::Html] {
             assert!(plan.languages().contains(&language), "{language:?}");
         }
@@ -14183,7 +14183,7 @@ fn main(el: DOMElement)
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::OfferInstall { view: tab }, &w);
         let view = state.win().tabs[state.win().active_tab.unwrap()].id;
-        let plans = crate::workers::lsp::install_plans(Language::Python);
+        let plans = crate::workers::lsp::install_plans(Language::Python, &Default::default());
         assert!(plans.len() > 1, "python has more than one server to offer");
         let picks = |state: &AppState| -> Vec<(String, bool)> {
             state.shelves[&view]
@@ -14300,7 +14300,7 @@ fn main(el: DOMElement)
         let ended = |ok, stopped| Action::InstallFinished { job, ok, stopped, detail: "npm is not installed".into() };
         // What `start_install` leaves, without running the command.
         let running = |state: &mut AppState| {
-            let plan = crate::workers::lsp::install_plans(Language::Rust).remove(0);
+            let plan = crate::workers::lsp::install_plans(Language::Rust, &Default::default()).remove(0);
             state.running_jobs.insert(job);
             state.untabbed_installs.insert(Language::Rust, jobs::UntabbedInstall::new(plan));
             state.apply(Action::InstallOutput { job, line: "downloading…".into() }, &w);

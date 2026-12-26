@@ -1408,7 +1408,7 @@ mod tests {
     /// One install of a shared server is every language's that it answers.
     #[test]
     fn an_install_is_every_language_the_server_answers_for() {
-        let plan = install_plans(Language::JavaScript).into_iter().next().expect("installable");
+        let plan = install_plans(Language::JavaScript, &Default::default()).into_iter().next().expect("installable");
         let languages = plan.languages();
         for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
             assert!(languages.contains(&language), "{language:?}");
@@ -2948,7 +2948,7 @@ while True:
         }
         let root_text = root.to_string_lossy().into_owned();
 
-        for plan in Language::ALL.iter().flat_map(|language| install_plans(*language)) {
+        for plan in Language::ALL.iter().flat_map(|language| install_plans(*language, &Default::default())) {
             assert_eq!(plan.root, root);
             // rustup is the one documented exception: a toolchain component
             // belongs to the toolchain, and rustup is already per-user.
