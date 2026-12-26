@@ -42,13 +42,9 @@ jobs:
         with:
           cache-on-failure: true
       - run: make test
-      # Whether it fails without what is there for it.
+      # A race is lost only now and then: what goes while the watching changes, over and over.
       - if: '!cancelled()'
-        run: |
-          sed -i '' 's/^\( *\)look |= .*/\1let _ = (\&dropped, \&added);/' src/workers/fs.rs
-          git diff --stat
-          for round in 1 2 3; do cargo test a_root_that_goes 2>&1 | grep -E "^test |never|warning|error" || true; cargo test a_missing_root 2>&1 | grep -E "^test |never" || true; done
-          git checkout src/workers/fs.rs
+        run: for round in $(seq 20); do cargo test -- a_missing_root a_root_that_goes what_happens_as || exit 1; done
       - if: '!cancelled()'
         run: make syntax-tests
       - if: '!cancelled()'
