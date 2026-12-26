@@ -48,7 +48,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # As README.md has it, from a clean copy.
       - run: ./install.sh INSTALL_DIR="$RUNNER_TEMP/murci"
-      - run: tools/mac-probe/probe.sh "$RUNNER_TEMP/murci/murci"
+      - run: make app
+      - run: tools/mac-probe/probe.sh "$RUNNER_TEMP/murci/murci" "$PWD/target/Murci.app"
+      # For numbers to compare with: a runner is too noisy to hold anything to them.
+      - if: '!cancelled()'
+        run: make bench bench-frame bench-search
       - if: '!cancelled()'
         uses: actions/upload-artifact@v7
         with:

@@ -2,7 +2,7 @@
 # What a Mac nobody sits at allows: whether Murci's window opens there, and
 # whether a script may press keys, click, and find a button by its name.
 #
-#   tools/mac-probe/probe.sh /where/murci/is
+#   tools/mac-probe/probe.sh /where/murci/is /where/Murci.app/is
 #
 # It opens a window and types into it, so it is for GitHub's machines alone.
 # Everything is printed, and nothing here fails: the answers are the point.
@@ -58,6 +58,13 @@ sleep 2
 ask cat "$work/project/a.txt"
 ask screencapture -x "$out/typed.png"
 
+echo; echo "=== what an editor nobody uses costs while files pour in below its folder"
+idle() { ps -o time= -p "$pid"; }
+idle; sleep 10; idle
+mkdir -p "$work/project/deep/er"
+i=0; while [ $i -lt 200 ]; do mkdir "$work/project/deep/er/$i"; (cd "$work/project/deep/er/$i" && touch $(seq 1 100)); i=$((i+1)); done
+idle; sleep 5; idle
+
 ask osascript -e 'tell application "Finder" to get name of home'
 ask osascript -e 'tell application "System Events" to keystroke "q" using command down'
 sleep 3
@@ -85,4 +92,31 @@ osascript -e 'tell application "System Events" to key code 53'
 sleep 1
 ask ps -o pid,stat,command -p "$pid"
 kill "$pid" 2>/dev/null
+sleep 2
+
+echo; echo "=== Murci.app: Finder's way in, closed and running, then marked as a download"
+app=$2
+[ -d "$app" ] || exit 0
+ask plutil -lint "$app/Contents/Info.plist"
+ask codesign --verify --strict "$app"
+launchctl setenv MURCI_USER_DIR "$work/user3"
+running() { pgrep -fl "Contents/MacOS/murci"; }
+ask open -a "$app" "$work/project/a.txt"
+sleep 12
+ask running
+ask open -a "$app" "$work/project/b.txt"
+sleep 4
+ask running
+ask screencapture -x "$out/app.png"
+ask osascript -e 'tell application "System Events" to keystroke "q" using command down'
+sleep 4
+ask running
+ask grep -oE '[ab][.]txt' "$work/user3/session/session.json"
+cp -R "$app" "$work/Downloaded.app"
+xattr -w com.apple.quarantine "0083;00000000;Safari;" "$work/Downloaded.app"
+ask open -a "$work/Downloaded.app"
+sleep 10
+ask running
+ask screencapture -x "$out/downloaded.png"
+pkill -f "Contents/MacOS/murci"
 exit 0
