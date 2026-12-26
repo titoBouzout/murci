@@ -173,6 +173,8 @@ chardetng = "1.0.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # What a project's `.editorconfig` says, and which files each part of it is about.
 ec4rs = "1.2.0"
+# LanguageTool comes as a zip, and not every Linux has a program that reads one.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 
 # The window layer eframe already runs on, named here for one thing only: the
@@ -225,7 +227,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "even
 # Already in the tree, under eframe.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
-    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_DataExchange",
+    "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_DataExchange",
     "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices",
     "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
 ] }

@@ -647,7 +647,7 @@ pub struct AppState {
     /// same folder, or a second install of the same server, is the same work
     /// twice and the first one is still doing it. Not read off the shelves,
     /// because a tab can be closed while the job it was reporting carries on.
-    running_jobs: std::collections::HashSet<shelf::Job>,
+    pub(crate) running_jobs: std::collections::HashSet<shelf::Job>,
     untabbed_installs: HashMap<Language, jobs::UntabbedInstall>,
     next_tab_id: u64,
 
@@ -803,6 +803,8 @@ pub struct AppState {
     /// one question ("what does the checker do here?") and it travels with
     /// every check.
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
+    /// What its worker last found: there is none installed to ask.
+    language_tool_missing: bool,
     /// Where to go in a file Go To Anything opened, once it is in front.
     goto_after: Option<(Option<PathBuf>, anything::Rest)>,
     /// Everything the status line has said, for the Log tab.
@@ -1337,6 +1339,7 @@ impl Default for AppState {
             keymaps: Keymaps::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
+            language_tool_missing: false,
             log: log::Log::default(),
             goto_after: None,
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
@@ -3413,6 +3416,9 @@ impl AppState {
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::LspProcessEnded(pid) => self.forget_server_questions(pid),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
+            Action::InstallLanguageTool => self.install_language_tool(w),
+            Action::UninstallLanguageTool => w.prose.uninstall(),
+            Action::LanguageToolMissing(missing) => self.language_tool_missing = missing,
             Action::RunShelf { view } => self.run_shelf(view, w),
             Action::StopShelf { view } => self.stop_shelf(view),
             Action::DismissShelf { view } => self.dismiss_shelf(view),
@@ -3420,6 +3426,7 @@ impl AppState {
             Action::InstallFinished { job, ok, stopped, detail } => match job {
                 Job::Server(language) => self.install_finished(language, ok, stopped, &detail, w),
                 Job::Syntaxes => self.syntaxes_finished(ok, &detail, w),
+                Job::LanguageTool => self.language_tool_installed(ok, stopped, &detail, w),
             },
             Action::Scroll { tab, dx, dy } => self.scroll(tab, dx, dy, w),
             Action::ScrollTo { tab, y, x, follow } => self.scroll_to(tab, y, x, follow, w),
@@ -4551,6 +4558,10 @@ impl AppState {
         let was = self.language_tool.clone();
         self.language_tool = std::sync::Arc::new(config.clamped());
         let now = self.language_tool.clone();
+        // The one Murci runs has nothing left to do.
+        if !now.enabled || !now.server.is_empty() {
+            w.prose.stop();
+        }
         // What the colourer was told to look for. Everything else in this file
         // is read after the map, on the answers, and costs it nothing.
         let recolour = was.enabled != now.enabled
@@ -4563,10 +4574,7 @@ impl AppState {
         // Bounded by what is open, which is bounded by the tabs there are.
         let mut needs_colour: Vec<DocId> = Vec::new();
         for (id, doc) in self.docs.iter_mut() {
-            let silenced = !now.enabled
-                || recolour
-                || doc.path.as_deref().is_some_and(|p| now.skips_file(p))
-                || !now.checks_syntax(doc.syntax.as_deref());
+            let silenced = recolour || !now.checks(doc.path.as_deref(), doc.syntax.as_deref());
             let version = doc.version;
             match silenced {
                 // Nothing that is up can be trusted: either the checker is off,
@@ -4676,9 +4684,7 @@ impl AppState {
         // them. Nothing is sent, and whatever the last check left behind goes
         // with it — a squiggle from before the switch is exactly the stale
         // answer this editor does not keep.
-        if document.path.as_deref().is_some_and(|p| config.skips_file(p))
-            || !config.checks_syntax(document.syntax.as_deref())
-        {
+        if !config.checks(document.path.as_deref(), document.syntax.as_deref()) {
             document.corrections.accept(document.version, Vec::new());
             document.prose_sent = None;
             return;

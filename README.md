@@ -110,9 +110,10 @@ returns once the files are closed, which is what `$EDITOR` and git's
 
 Some things use a program of yours when there is one: `git`, formatters,
 language servers already installed, and `curl` for spelling and grammar and for
-**Update Sublime Syntaxes…**. Spelling and grammar need a LanguageTool
-server running, which `language-tool.json` names; `syntaxes` there is what is
-checked. Installing a language server takes what it is distributed with: `npm`
+**Update Sublime Syntaxes…**. Spelling and grammar need LanguageTool, which
+**Install LanguageTool**, or the button on the status line, downloads with a Java of its own, and which then runs on
+your computer while Murci does; `server` in `language-tool.json` names another
+instead, and `syntaxes` there is what is checked. Installing a language server takes what it is distributed with: `npm`
 for most, `python3` or `curl` for others.
 
 ## Configuring it
@@ -136,7 +137,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | --- | --- |
 | `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
 | `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
-| `MURCI_SERVERS_DIR` | where language servers are installed; otherwise `servers/` beside the binary |
+| `MURCI_SERVERS_DIR` | where language servers and LanguageTool are installed; otherwise `servers/` beside the binary |
 | `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary, or a folder of the login session where that path is too long for a socket |
 | `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, with quotes around what has a space in it. Empty disables that language's server |
 | `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |

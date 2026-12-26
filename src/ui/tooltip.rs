@@ -45,7 +45,18 @@ pub fn on(state: &AppState, response: &egui::Response, text: impl AsRef<str>) {
         true => egui::Tooltip::for_enabled(response),
         false => egui::Tooltip::for_disabled(response),
     };
-    raise(state, tip, egui::RectAlign::BOTTOM, text.to_string());
+    // egui turns to the side that fits, but where the box is too wide to be
+    // centred at the window's edge none does, and it would be over its words.
+    let id = egui::Tooltip::next_tooltip_id(&response.ctx, response.id);
+    let height = egui::AreaState::load(&response.ctx, id).and_then(|area| area.size).map_or(0.0, |size| size.y);
+    let window = response.ctx.content_rect();
+    let below = window.bottom() - response.rect.bottom() - state.theme().metrics.tooltip_gap;
+    let above = response.rect.top() - window.top();
+    let side = match below < height && above > below {
+        true => egui::RectAlign::TOP,
+        false => egui::RectAlign::BOTTOM,
+    };
+    raise(state, tip, side, text.to_string());
 }
 
 /// The same for a row of a menu, beside it: under it is the next row.

@@ -14307,6 +14307,25 @@ fn main(el: DOMElement)
         assert!(state.win().status.contains("Install Language Server"), "{}", state.win().status);
     }
 
+    /// What was asked while there was no LanguageTool is asked again of the one
+    /// just installed, and one that failed says why.
+    #[test]
+    fn a_languagetool_just_installed_is_asked_at_once() {
+        let (mut state, w, _) = with_a_file();
+        let doc = state.docs.keys().next().unwrap();
+        let ended = |ok, stopped| Action::InstallFinished { job: Job::LanguageTool, ok, stopped, detail: "no network".into() };
+        for (ok, stopped, said) in [(true, false, "installed"), (false, true, "stopped"), (false, false, "no network")] {
+            state.running_jobs.insert(Job::LanguageTool);
+            state.docs[doc].prose_sent = Some((0, 1, 0));
+            state.apply(Action::InstallLanguageTool, &w);
+            assert!(state.win().status.starts_with("already installing"));
+            state.apply(ended(ok, stopped), &w);
+            assert!(state.win().status.contains(said), "{}", state.win().status);
+            assert!(state.running_jobs.is_empty());
+            assert_eq!(state.docs[doc].prose_sent.is_none(), ok);
+        }
+    }
+
     /// The button on the status line installs with no tab; one that fails opens
     /// it, with why, what was printed and a way to try again.
     #[test]

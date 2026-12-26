@@ -531,6 +531,7 @@ impl AppState {
                 self.start_install(language, plan, w);
             }
             Some(shelf::Job::Syntaxes) => self.update_syntaxes(w),
+            Some(shelf::Job::LanguageTool) => self.install_language_tool(w),
         }
     }
 
@@ -705,6 +706,51 @@ impl AppState {
                 doc.dirty.everything_from(0);
             }
             self.request_highlight(id, w);
+        }
+    }
+
+    pub(super) fn install_language_tool(&mut self, w: &Workers) {
+        if !self.running_jobs.insert(shelf::Job::LanguageTool) {
+            self.set_status("already installing LanguageTool");
+            return;
+        }
+        self.set_status("downloading LanguageTool, and the Java it runs on");
+        crate::workers::languagetool::install::run(&w.actions, &w.prose);
+    }
+
+    /// Whether this document would be checked if LanguageTool were installed,
+    /// and nobody is installing it. Not before its syntax is known, or the
+    /// offer would flash over code.
+    pub fn wants_language_tool(&self, doc: &Document) -> bool {
+        let config = &self.language_tool;
+        self.language_tool_missing
+            && config.server.is_empty()
+            && doc.syntax.is_some()
+            && config.checks(doc.path.as_deref(), doc.syntax.as_deref())
+            && !self.running_jobs.contains(&shelf::Job::LanguageTool)
+    }
+
+    /// Every open document asks again: what it asked before had no answer.
+    pub(super) fn language_tool_installed(&mut self, ok: bool, stopped: bool, detail: &str, w: &Workers) {
+        self.running_jobs.remove(&shelf::Job::LanguageTool);
+        self.set_status(match (ok, stopped) {
+            (true, _) if !self.language_tool.enabled => "installed LanguageTool; Language Tool is off".to_string(),
+            (true, _) if !self.language_tool.server.is_empty() => {
+                format!("installed LanguageTool; {} is used while \"server\" names it", self.language_tool.server)
+            }
+            (true, _) => "installed LanguageTool".to_string(),
+            (false, true) => "stopped installing LanguageTool".to_string(),
+            (false, false) => format!("LanguageTool was not installed: {detail}"),
+        });
+        if !ok {
+            return;
+        }
+        let docs: Vec<DocId> = self.docs.keys().collect();
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.prose_sent = None;
+            }
+            self.request_corrections(id, w);
         }
     }
 

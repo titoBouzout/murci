@@ -2,8 +2,8 @@
   // Check spelling and grammar. The editor's context menu switches this too.
   "enabled": true,
 
-  // Address of the LanguageTool server to use. The editor does not install or start one. "http://localhost:8010" is the usual container's port; the standalone jar uses 8081. A public server such as "https://api.languagetool.org" also works, but your text is sent to it, and it limits how often it answers.
-  "server": "http://localhost:8010",
+  // Address of a LanguageTool server to use instead of the one Install LanguageTool downloads, which runs on this computer while Murci does. Empty uses that one. "http://localhost:8010" is the usual container's port. A public server such as "https://api.languagetool.org" also works, but your text is sent to it, and it limits how often it answers.
+  "server": "",
 
   // Language of the text: "auto", or a code such as "en-US", "en-GB", "de-DE", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "uk", "ca-ES", "sv", "da", "ja-JP" or "zh-CN".
   "language": "auto",
@@ -21,10 +21,10 @@
   "scopes": "text, source comment, source string.quoted",
 
   // Parts never checked even if scopes covers them, written the same way: tags, escapes, names, and code embedded in text or strings. Disable Scope in a report adds to this.
-  "skip_scopes": "text source - comment - string.quoted, string source, markup.raw, markup.underline.link, meta.tag, meta.mapping.key, meta.preprocessor.include, comment.block.preprocessor, comment.block.documentation.directive, string.quoted.other, punctuation, constant, entity.name.tag, keyword, storage, support, variable",
+  "skip_scopes": "text source - comment - string.quoted, string source, markup.raw, markup.underline.link, meta.tag, meta.mapping.key, meta.preprocessor.include, comment.block.preprocessor, comment.block.documentation.directive, string.quoted.other, punctuation, constant, entity.name.tag, keyword, storage, support, variable, comment.line.git, string.other.literal, meta.block.source, meta.block.base64, meta.block.header - entity.name.class",
 
   // Which kinds of file are checked, by the syntax name in the status bar, such as "Plain Text" or "Markdown". Add a programming language to check its comments. Empty checks nothing. Check This Syntax in the editor adds or removes one. Case does not matter.
-  "syntaxes": ["Plain Text","Markdown","MultiMarkdown"],
+  "syntaxes": ["Plain Text","Markdown","MultiMarkdown","Git Commit","AsciiDoc (Asciidoctor)","Textile","orgmode","Email"],
 
   // Kinds of file never checked, by extension without the dot ("json", "lock") or by whole name for files without one ("CHANGELOG"). Case does not matter. To skip a single file use Disable File, which is kept in session/language-tool.json.
   "skipped_extensions": [],
@@ -56,6 +56,6 @@
   // Most characters sent in one check. Longer text is cut where a passage ends.
   "max_chars": 20000,
 
-  // How long to wait for the server before giving up on a check, in milliseconds.
+  // How long to wait for the server named in server before giving up on a check, in milliseconds.
   "timeout_ms": 8000
 }

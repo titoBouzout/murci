@@ -31,6 +31,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let bare = ui.interact(bar, ui.scope_id().with("bare"), egui::Sense::click() - egui::Sense::FOCUSABLE);
     menu_on(state, ui, &bare);
 
+    let key = Shares::key(ui.ctx());
+    let cap = ui.data(|d| d.get_temp::<Shares>(key)).map_or(f32::INFINITY, |last| last.cap);
+    ui.data_mut(|d| d.insert_temp(key, Shares { cap, ..Default::default() }));
+
     // Centred down the bar's whole height, not down whatever a row of text
     // happens to be: `horizontal` assumes one interactive widget's height and
     // lays the row out at the top of what is left, so the words sat centred
@@ -137,7 +141,50 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         actions.extend(ends(state, ui, Some(doc)));
     });
 
+    // How long its words are is known once they were all laid out.
+    let mut shares: Shares = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    shares.cap = shares.fair(ui.max_rect().width());
+    let same = shares.cap == cap || (shares.cap - cap).abs() <= 0.5;
+    if !same {
+        ui.ctx().request_discard("the status line shares its room anew");
+    }
+    ui.data_mut(|d| d.insert_temp(key, shares));
+
     actions
+}
+
+/// How the room of the line is shared when its words do not all fit: the
+/// longest give way first, down to one same width, and none goes without.
+#[derive(Clone, Default)]
+struct Shares {
+    /// The most room the words of one item take.
+    cap: f32,
+    /// How wide the words of each item are when nothing crops them.
+    whole: Vec<f32>,
+    /// And all of them as drawn.
+    drawn: f32,
+    /// What the line takes, words and the rest.
+    used: f32,
+}
+
+impl Shares {
+    fn key(ctx: &egui::Context) -> egui::Id {
+        egui::Id::unique(("status-line-shares", ctx.viewport_id()))
+    }
+
+    fn fair(&self, room: f32) -> f32 {
+        let mut left = room - (self.used - self.drawn);
+        let mut whole = self.whole.clone();
+        whole.sort_by(f32::total_cmp);
+        for (index, width) in whole.iter().enumerate() {
+            let share = left / (whole.len() - index) as f32;
+            if *width > share {
+                return share.max(0.0);
+            }
+            left -= width;
+        }
+        f32::INFINITY
+    }
 }
 
 /// The right end, and then whatever the editor last had to say in the
@@ -154,6 +201,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 /// as an explicit rectangle, and crops to a width that is now a fact.
 fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Action> {
     let room = ui.available_rect_before_wrap();
+    let gap = state.theme().metrics.statusbar_gap;
     let right = ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(room)
@@ -180,20 +228,20 @@ fn ends(state: &AppState, ui: &mut egui::Ui, doc: Option<&Document>) -> Vec<Acti
                 }
                 if StatusItem::LanguageServer.shown(state.settings()) {
                     actions.extend(server(state, ui, doc));
+                    actions.extend(prose_checker(state, ui, doc));
                 }
             }
             actions
         },
     );
 
-    let left = egui::Rect::from_min_max(
-        room.min,
-        egui::pos2(right.response.rect.left() - state.theme().metrics.statusbar_gap, room.max.y),
-    );
-    if left.width() > 0.0 {
-        let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
-        ui.scope_builder(builder, |ui| news(state, ui));
-    }
+    let end = (right.response.rect.left() - gap).max(room.left());
+    let left = egui::Rect::from_min_max(room.min, egui::pos2(end, room.max.y));
+    let builder = egui::UiBuilder::new().max_rect(left).layout(egui::Layout::left_to_right(egui::Align::Center));
+    let news = ui.scope_builder(builder, |ui| news(state, ui)).response.rect.width();
+    let used = room.left() - ui.max_rect().left() + right.response.rect.width() + gap + news;
+    let key = Shares::key(ui.ctx());
+    ui.data_mut(|d| d.get_temp_mut_or_default::<Shares>(key).used = used);
     right.inner
 }
 
@@ -357,11 +405,19 @@ fn place(
     let beside = if text.is_empty() { 0.0 } else { ui.spacing().icon_spacing };
     let lead = pad + glyph.map_or(0.0, |_| font.size + beside);
     let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
+    let whole = width(text).max(if room.is_empty() { 0.0 } else { width(room) });
+    let shares = Shares::key(ui.ctx());
+    let cap = ui.data(|d| d.get_temp::<Shares>(shares)).map_or(f32::INFINITY, |shares| shares.cap);
     // A gap rather than spaces: what is copied is what is read.
-    let gap = if room.is_empty() { 0.0 } else { (width(room) - width(text)).max(0.0) };
+    let gap = (whole.min(cap) - width(text)).max(0.0);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - gap - pad).max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - lead - gap - pad).min(cap).max(0.0));
     let galley = ui.painter().layout_job(job);
+    ui.data_mut(|d| {
+        let shares = d.get_temp_mut_or_default::<Shares>(shares);
+        shares.whole.push(whole);
+        shares.drawn += galley.size().x + gap;
+    });
     let sense = match look {
         Look::Fact => super::words::read_only(),
         Look::Link | Look::Button => egui::Sense::click_and_drag(),
@@ -755,6 +811,20 @@ fn problems(
     actions
 }
 
+/// A thing this file misses, and the click that installs it.
+fn install_button(state: &AppState, ui: &mut egui::Ui, caption: &str, hint: &str) -> bool {
+    let response = item(state, ui, Look::Button, Some(super::icon::DOWNLOAD), caption, state.theme().accent);
+    super::tooltip::on(state, &response, hint);
+    response.clicked()
+}
+
+/// The offer of LanguageTool over a file it would check.
+fn prose_checker(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Option<Action> {
+    let hint = "spelling and grammar are not checked: click to download LanguageTool and the Java it runs on, some 300 MB (turning Language Tool off takes this away)";
+    let clicked = state.wants_language_tool(doc) && install_button(state, ui, "install LanguageTool", hint);
+    clicked.then_some(Action::RunCommand(Command::InstallLanguageTool))
+}
+
 /// What the language server is doing, when that is something to act on.
 fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -791,16 +861,7 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
                 Some(known) => (known.command, format!("no language server for this file: click to install this one ({})", known.hint)),
                 None => (tried.split(',').next().unwrap_or(&tried).trim(), "no language server for this file: click to see how to get one".into()),
             };
-            let response = item(
-                state,
-                ui,
-                Look::Button,
-                Some(super::icon::DOWNLOAD),
-                &format!("install {name} lsp"),
-                theme.accent,
-            );
-            super::tooltip::on(state, &response, &hint);
-            if response.clicked() {
+            if install_button(state, ui, &format!("install {name} lsp"), &hint) {
                 actions.push(Action::InstallServer { language: doc.language, offer });
             }
         }
@@ -991,6 +1052,130 @@ mod tests {
         let items = vec![at(Severity::Error), at(Severity::Info), at(Severity::Hint)];
         state.docs[doc].diagnostics.accept(version, items.into());
         assert_eq!(counts(&said(&state)), [pair(INFO, "2"), pair(WARNING, ""), pair(ERROR, "1")]);
+    }
+
+    /// LanguageTool is offered over a file it would check, while there is none
+    /// and nobody is installing it, and a click on the offer installs it.
+    #[test]
+    fn languagetool_is_offered_over_prose() {
+        use crate::state::action::Action;
+        use crate::state::shelf::Job;
+        use crate::user::language_tool::LanguageTool;
+        use egui::{Event, Modifiers, PointerButton};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let frame = |state: &crate::state::AppState, events: Vec<Event>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 30.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions = super::ui(state, ui));
+            let at = out.shapes.into_iter().find_map(|shape| match shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "install LanguageTool" => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            });
+            (at, actions)
+        };
+        let offered = |state: &crate::state::AppState| {
+            frame(state, vec![]);
+            frame(state, vec![]).0
+        };
+        state.docs[doc].syntax = Some("Markdown".into());
+        assert!(offered(&state).is_none(), "before it was looked for");
+        state.apply(Action::LanguageToolMissing(true), &w);
+        let at = offered(&state).expect("an offer");
+        let mut clicked = Vec::new();
+        for pressed in [true, false] {
+            let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            clicked.extend(frame(&state, vec![Event::PointerMoved(at), button]).1);
+        }
+        assert!(matches!(clicked[..], [Action::RunCommand(super::Command::InstallLanguageTool)]));
+
+        for other in [Some("Rust"), None] {
+            state.docs[doc].syntax = other.map(Into::into);
+            assert!(offered(&state).is_none(), "over {other:?}");
+        }
+        state.docs[doc].syntax = Some("Markdown".into());
+        state.running_jobs.insert(Job::LanguageTool);
+        assert!(offered(&state).is_none(), "while it is installed");
+        state.running_jobs.clear();
+        for change in [|c: &mut LanguageTool| c.enabled = false, |c: &mut LanguageTool| c.server = "http://localhost:1".into()] {
+            let was = state.language_tool.clone();
+            change(std::sync::Arc::make_mut(&mut state.language_tool));
+            assert!(offered(&state).is_none(), "it is off, or another is asked");
+            state.language_tool = was;
+        }
+        assert!(offered(&state).is_some());
+        state.apply(Action::LanguageToolMissing(false), &w);
+        assert!(offered(&state).is_none(), "once there is one");
+    }
+
+    /// Long words are cropped to the room there is, with the whole of them in
+    /// a tooltip: nothing is over anything else or squeezed out of the line.
+    #[test]
+    fn nothing_on_the_line_hides_anything() {
+        use crate::state::action::Action;
+        use crate::workers::lsp::LspStatus;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &w);
+        let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        let long = "something went wrong while nobody was looking at it ".repeat(12);
+        state.docs[doc].syntax = Some("Markdown".into());
+        state.docs[doc].git_branch = Some("a-branch-with-a-name-somebody-thought-about".into());
+        state.apply(Action::LanguageToolMissing(true), &w);
+        state.apply(Action::Status(long.clone()), &w);
+        let language = state.docs[doc].language;
+        state.apply(Action::LspStatusChanged { language, root: None, status: LspStatus::Failed(long.clone()) }, &w);
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        for width in [1900.0, 1400.0, 1000.0, 800.0, 600.0] {
+            let frame = |events: Vec<egui::Event>| -> Vec<(egui::Rect, bool, String)> {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+                let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                let out = crate::testing::frame(&ctx, raw, |ui| {
+                    egui::Panel::bottom("bar").exact_size(30.0).show(ui, |ui| super::ui(&state, ui));
+                });
+                let words = out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => {
+                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        Some((rect, text.galley.elided, text.galley.text().to_owned()))
+                    }
+                    _ => None,
+                });
+                words.collect()
+            };
+            frame(vec![egui::Event::PointerGone]);
+            frame(vec![]);
+            let mut line = frame(vec![]);
+            line.retain(|(rect, _, _)| rect.top() > 560.0);
+            line.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+            assert!(line[0].0.left() >= 0.0 && line.last().unwrap().0.right() <= width, "at {width}: {line:?}");
+            for pair in line.windows(2) {
+                assert!(pair[0].0.right() <= pair[1].0.left(), "at {width}: {pair:?}");
+            }
+            for words in [long.as_str(), &format!("LSP: failed: {long}"), "install LanguageTool", "Markdown", "Ln 1, Col 1"] {
+                let (rect, cropped, _) = line.iter().find(|(_, _, text)| text == words).unwrap_or_else(|| panic!("no {words} at {width}: {line:?}"));
+                assert!(rect.width() > 20.0, "at {width} there is nothing to read of {words}");
+                assert!(*cropped || words.len() < 100);
+                if *cropped {
+                    // Whatever tooltip was up goes first.
+                    frame(vec![egui::Event::PointerGone]);
+                    frame(vec![]);
+                    frame(vec![egui::Event::PointerMoved(rect.center())]);
+                    frame(vec![]);
+                    let shown = frame(vec![]);
+                    assert!(shown.iter().any(|(rect, cropped, text)| text == words && !cropped && rect.bottom() < 575.0), "at {width}, over {words}: {:?}", shown.iter().filter(|(rect, ..)| rect.bottom() < 575.0).collect::<Vec<_>>());
+                }
+            }
+        }
     }
 
     /// A right click anywhere on the line opens its menu above it, with Copy last
