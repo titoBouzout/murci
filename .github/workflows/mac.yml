@@ -9,6 +9,9 @@ on:
       probe:
         description: Also install from source, and say what this Mac's desktop allows
         type: boolean
+      servers:
+        description: Also download the language servers and talk to them
+        type: boolean
 
 permissions:
   contents: read
@@ -42,13 +45,21 @@ jobs:
         with:
           cache-on-failure: true
       - run: make test
+      # Whether it fails without what is there for it.
+      - if: '!cancelled()'
+        run: |
+          sed -i '' 's/^\( *\)look |= .*/\1let _ = (\&dropped, \&added);/' src/workers/fs.rs
+          git diff --stat
+          for round in 1 2 3; do cargo test a_root_that_goes 2>&1 | grep -E "^test |never|warning|error" || true; cargo test a_missing_root 2>&1 | grep -E "^test |never" || true; done
+          git checkout src/workers/fs.rs
       - if: '!cancelled()'
         run: make syntax-tests
       - if: '!cancelled()'
         run: make clipboard
       - if: '!cancelled()'
         run: make mac
-      - if: '!cancelled()'
+      # Hundreds of megabytes, so only when asked.
+      - if: ${{ !cancelled() && inputs.servers }}
         run: make servers
 
   probe:
