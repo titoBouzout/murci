@@ -44,15 +44,18 @@ pub struct App {
     inbox: Receiver<Action>,
     /// Last zoom pushed into egui, so we only push it when it changes.
     applied_zoom: f32,
-    /// The font name the atlas was built from, and how many of the fonts
+    /// The fonts the atlas was built from, and how many of the fonts
     /// found for missing characters it holds (a list that only grows), for
     /// the same reason.
-    applied_fonts: (String, usize),
+    applied_fonts: (crate::workers::fonts::Wanted, usize),
     /// The colours egui's own frames — menus, tooltips, the shadow under a
     /// popup — were last dressed in, as the key that says which scheme and
     /// when it was read. Windows may wear different ones, so this is per
     /// *pass* rather than per frame, and only when it changed: see `dress`.
-    applied_scheme: (u64, u64),
+    applied_scheme: (u64, u64, bool),
+    /// Whether the desktop is being listened to for its light or dark mode.
+    #[cfg(target_os = "linux")]
+    is_listening: bool,
     /// The icon the root window wears.
     applied_icon: std::sync::Arc<egui::IconData>,
     /// And the size egui's own text styles were last set to, for the same
@@ -117,10 +120,10 @@ impl App {
         // able to cause one.
         workers.wakes(&cc.egui_ctx);
         let state = AppState::default();
-        state.theme().apply(&cc.egui_ctx);
+        state.theme().apply(&cc.egui_ctx, false);
         // Before anything is drawn: it rebuilds the font atlas, and every
         // glyph in the chrome comes out of it.
-        ui::icon::install(&cc.egui_ctx, None, &[]);
+        ui::icon::install(&cc.egui_ctx, &Default::default(), &[]);
         // What egui asks when no font has a character: answered by a worker,
         // never by the frame (`workers::glyphs`).
         cc.egui_ctx.add_plugin(ui::in_order::InOrder::default());
@@ -141,8 +144,10 @@ impl App {
             workers,
             inbox,
             applied_zoom: 1.0,
-            applied_fonts: (String::new(), 0),
-            applied_scheme: (0, 0),
+            applied_fonts: Default::default(),
+            applied_scheme: (0, 0, false),
+            #[cfg(target_os = "linux")]
+            is_listening: false,
             applied_icon: ui::icon::default_app_icon(),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
@@ -399,7 +404,7 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// Only when they changed, which after the first frame is only when a file was
 /// re-read. Everything the editor paints itself already reads `state.theme()`;
 /// this is for the parts egui draws.
-fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (u64, u64)) {
+fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (u64, u64, bool)) {
     // Keyed on the scheme's revision and on the theme's: a scheme put on moves
     // the first, and `theme.json` or `colors.json` read, or a colour picked in
     // the settings window, moves the second. Numbers, so this costs a comparison per window per frame rather
@@ -409,7 +414,7 @@ fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (u64, u64)) {
         return;
     }
     *applied = now;
-    state.theme().apply(ctx);
+    state.theme().apply(ctx, state.follows_system());
 }
 
 /// What the keyboard's modifiers are in the pass about to be drawn.
@@ -691,6 +696,8 @@ impl eframe::App for App {
             away,
             #[cfg(target_os = "linux")]
             compositor_drag,
+            #[cfg(target_os = "linux")]
+            is_listening,
             #[cfg(windows)]
             looked_after,
         } = self;
@@ -709,6 +716,21 @@ impl eframe::App for App {
                 break;
             }
         }
+
+        // Which look to wear, before anything is dressed in one.
+        #[cfg(target_os = "linux")]
+        if state.follows_system() && !*is_listening {
+            *is_listening = true;
+            crate::workers::appearance::follow(workers.actions.clone());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let is_light = ctx.system_theme().map(|theme| theme == egui::Theme::Light);
+            if state.system_is_light() != is_light {
+                state.apply(Action::SystemAppearance(is_light), workers);
+            }
+        }
+        state.sync_appearance();
 
         // 1b. Whatever those replies moved, the folds move with: a fold is
         //     stored as offsets an edit shifts, and the line numbers the screen
@@ -1021,11 +1043,11 @@ impl eframe::App for App {
         // the found ones go to the end of every chain whatever the face is.
         state.sync_font(workers);
         let found = state.glyph_fonts();
-        if let Some((name, bytes)) = state.font_face()
-            && (name != applied_fonts.0 || found.len() != applied_fonts.1)
+        if let Some((wanted, faces)) = state.font_faces()
+            && (*wanted != applied_fonts.0 || found.len() != applied_fonts.1)
         {
-            *applied_fonts = (name.to_string(), found.len());
-            ui::icon::install(&ctx, bytes.map(|bytes| (name, bytes)), found);
+            *applied_fonts = (wanted.clone(), found.len());
+            ui::icon::install(&ctx, faces, found);
         }
 
         // Dragging blank tab bar moves the window: there is no title bar to
@@ -1272,10 +1294,12 @@ impl App {
         if metrics && let Err(err) = self.state.metrics().save() {
             eprintln!("theme: {err}");
         }
-        if colors && let Err(err) = self.state.theme().colors.save() {
-            eprintln!("colors: {err}");
+        for shade in &colors {
+            if let Err(err) = self.state.theme().colors(*shade).save(*shade) {
+                eprintln!("{}: {err}", shade.file());
+            }
         }
-        if colors && let Err(err) = crate::user::save_icon(self.state.theme().colors.icon) {
+        if !colors.is_empty() && let Err(err) = crate::user::save_icon(self.state.theme().icon) {
             eprintln!("icon: {err}");
         }
         // And the four the settings window edits, for the same reason: a

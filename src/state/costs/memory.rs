@@ -192,7 +192,7 @@ fn what_memory_is_held() {
     };
     COUNTING.report("start");
     let mut bench = Bench::new();
-    crate::ui::icon::install(&bench.ctx, None, &[]);
+    crate::ui::icon::install(&bench.ctx, &Default::default(), &[]);
     idle(&mut bench);
     COUNTING.report("no file open");
 

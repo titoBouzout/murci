@@ -103,6 +103,8 @@ pub const EDITOR: &str = "settings/editor.json";
 /// a color scheme and a theme.
 pub const THEME: &str = "theme/theme.json";
 pub const COLORS: &str = "theme/colors.json";
+/// The same colours for the light mode.
+pub const COLORS_LIGHT: &str = "theme/colors-light.json";
 /// The two maps live together, because they are one question — what an input
 /// means — asked of two devices.
 pub const KEYMAP: &str = "shortcuts/keymap.json";
@@ -197,6 +199,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: EDITOR, text: settings::DEFAULT_EDITOR, caption: "Editor Settings", start: OBJECT },
     BuiltIn { name: THEME, text: theme::DEFAULT_THEME, caption: "Theme", start: OBJECT },
     BuiltIn { name: COLORS, text: colors::DEFAULT_COLORS, caption: "Window Colors", start: OBJECT },
+    BuiltIn { name: COLORS_LIGHT, text: colors::DEFAULT_COLORS_LIGHT, caption: "Window Colors (Light)", start: OBJECT },
     BuiltIn { name: language_tool::LANGUAGE_TOOL, text: language_tool::DEFAULT_LANGUAGE_TOOL, caption: "Prose Checker Settings", start: OBJECT },
     BuiltIn { name: lsp::LSP, text: lsp::DEFAULT_LSP, caption: "Language Server Settings", start: OBJECT },
     BuiltIn { name: git::GIT, text: git::DEFAULT_GIT, caption: "Git Settings", start: OBJECT },
@@ -777,12 +780,6 @@ pub fn format_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(format::FORMAT))
 }
 
-/// The colours of the interface. Watched like the rest, and written back when
-/// the settings window picks one — see `colors::Colors::save`.
-pub fn colors_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(COLORS))
-}
-
 /// The folder of fonts. Read once, at start and on a settings reload: adding a
 /// font to the atlas rebuilds it, so it is not something to redo per frame.
 pub fn fonts_dir() -> Option<PathBuf> {
@@ -829,10 +826,10 @@ pub enum UserFile {
     /// `theme.json`: every gap, margin and size the interface is laid out
     /// with.
     Theme,
-    /// `colors.json`: every colour the interface is drawn in. Its own kind,
+    /// `colors.json` or `colors-light.json`: every colour the interface is drawn in. Its own kind,
     /// not the geometry's — they are two files, they change for different
     /// reasons, and reading one of them is not a reason to read the other.
-    Colors,
+    Colors(colors::Shade),
     /// A scheme under `color-schemes/`: how the code and its page look.
     ColorScheme,
     /// `keymap.json` or `mousemap.json`: what an input means.
@@ -856,7 +853,7 @@ pub enum UserFile {
 
 impl UserFile {
     /// Every one of them, in the order a whole reload puts them in force.
-    pub const ALL: [UserFile; 12] = [
+    pub const ALL: [UserFile; 13] = [
         UserFile::Keymap,
         UserFile::Menus,
         UserFile::LanguageTool,
@@ -866,7 +863,8 @@ impl UserFile {
         UserFile::Format,
         UserFile::Folders,
         UserFile::Theme,
-        UserFile::Colors,
+        UserFile::Colors(colors::Shade::Dark),
+        UserFile::Colors(colors::Shade::Light),
         UserFile::Settings,
         UserFile::ColorScheme,
     ];
@@ -878,7 +876,7 @@ impl UserFile {
 pub enum Read {
     Settings(settings::Read),
     Theme(theme::Metrics, Vec<String>),
-    Colors(colors::Colors, Vec<String>),
+    Colors(colors::Shade, colors::Colors, Vec<String>),
     Keymap(crate::keymap::Keymaps),
     Menus(menus::Menus),
     LanguageTool(language_tool::LanguageTool, Vec<String>),
@@ -900,7 +898,10 @@ impl Read {
         match self {
             Read::Settings(last) => Read::Settings(settings::Settings::load(&last.settings)),
             Read::Theme(last, _) => with(theme::Metrics::load(&last), Read::Theme),
-            Read::Colors(last, _) => with(colors::Colors::load(&last), Read::Colors),
+            Read::Colors(shade, last, _) => {
+                let (read, errors) = colors::Colors::load(shade, &last);
+                Read::Colors(shade, read, errors)
+            }
             Read::Keymap(last) => Read::Keymap(crate::keymap::Keymaps::load(&last)),
             Read::Menus(last) => Read::Menus(menus::Menus::load(&last)),
             Read::LanguageTool(last, _) => with(language_tool::LanguageTool::load(&last), Read::LanguageTool),
@@ -923,8 +924,8 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     if is(theme_path()) {
         return Some(UserFile::Theme);
     }
-    if is(colors_path()) {
-        return Some(UserFile::Colors);
+    if let Some(shade) = colors::Shade::ALL.into_iter().find(|shade| is(path_for(shade.file()))) {
+        return Some(UserFile::Colors(shade));
     }
     // A scheme is only reread when it is picked, but the one in force is what
     // the editor is colouring with right now, so saving it has to reach the
@@ -1099,7 +1100,6 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
         SETTINGS => settings_path(),
         EDITOR => editor_path(),
         THEME => theme_path(),
-        COLORS => colors_path(),
         folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
         SESSION => session_path(),
@@ -1152,7 +1152,8 @@ mod tests {
             (SETTINGS, Some(UserFile::Settings)),
             (EDITOR, Some(UserFile::Settings)),
             (THEME, Some(UserFile::Theme)),
-            (COLORS, Some(UserFile::Colors)),
+            (COLORS, Some(UserFile::Colors(colors::Shade::Dark))),
+            (COLORS_LIGHT, Some(UserFile::Colors(colors::Shade::Light))),
             (KEYMAP, Some(UserFile::Keymap)),
             (MOUSEMAP, Some(UserFile::Keymap)),
             (KEYMAP_TREE, Some(UserFile::Keymap)),

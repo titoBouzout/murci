@@ -5,6 +5,9 @@
   // Which of the editor's own jobs, such as a language server indexing, are in the progress list and the log: "never" for none, "slow" for those that take a moment, "always" for the quickest too.
   "background_tasks": "slow",
 
+  // Look of the window and the code: "dark", "light", or "system" to follow the desktop. The dark one uses colors.json and color_scheme, the light one colors-light.json and color_scheme_light.
+  "appearance": "dark",
+
   // Side of the window the sidebar is on: "left" or "right".
   "sidebar_side": "right",
 

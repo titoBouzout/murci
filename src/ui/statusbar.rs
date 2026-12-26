@@ -852,7 +852,7 @@ mod tests {
         let metrics = &state.theme().metrics;
         for scale in [1.0, 1.25, 1.5, 1.9, 2.0, 2.4] {
             let ctx = egui::Context::default();
-            crate::ui::icon::install(&ctx, None, &[]);
+            crate::ui::icon::install(&ctx, &Default::default(), &[]);
             ctx.set_pixels_per_point(scale);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
             let mut bar = egui::Rect::NOTHING;
@@ -903,7 +903,7 @@ mod tests {
         use crate::state::action::Action;
         let (w, _rx) = crate::workers::Workers::new();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let mut state = crate::state::AppState::default();
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
@@ -947,7 +947,7 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let said = |state: &crate::state::AppState| -> Vec<String> {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
             let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
@@ -1009,7 +1009,7 @@ mod tests {
         let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
         state.docs[doc].git_branch = Some("master".into());
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let bar = egui::Rect::from_min_size(Pos2::new(0.0, 570.0), egui::vec2(1200.0, 30.0));
         let frame = |state: &crate::state::AppState, events: Vec<Event>| -> Vec<(String, Pos2)> {
             let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 600.0));

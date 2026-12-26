@@ -327,7 +327,7 @@ impl AppState {
             crate::state::settings_page::Was {
                 settings: self.settings.clone(),
                 metrics: self.theme.metrics.clone(),
-                colors: self.theme.colors.clone(),
+                colors: Shade::ALL.map(|shade| self.theme.colors(shade).clone()),
                 lsp: (*self.lsp_settings).clone(),
                 language_tool: (*self.language_tool).clone(),
                 git: (*self.git_settings).clone(),
@@ -410,7 +410,7 @@ impl AppState {
                     // the answer is to change nothing.
                     return;
                 };
-                let scheme = next.color_scheme != self.settings.color_scheme;
+                let scheme = next.scheme(self.theme.shade) != self.settings.scheme(self.theme.shade);
                 let was = std::mem::replace(&mut self.settings, next.clamped());
                 self.recolour_since(&was, w);
                 // Which scheme the code is coloured with is a preference like
@@ -437,11 +437,11 @@ impl AppState {
                 // only when the number says it moved.
                 self.theme_rev += 1;
             }
-            SettingsGroup::Colors => {
+            SettingsGroup::Colors(shade) => {
                 let Some(color) = value.as_str().and_then(crate::user::colors::parse) else {
                     return;
                 };
-                if !self.theme.colors.set(&name, color) {
+                if !self.theme.colors_mut(shade).set(&name, color) {
                     return;
                 }
                 self.theme_rev += 1;
@@ -545,13 +545,13 @@ impl AppState {
                 self.set_setting(SettingsGroup::ColorScheme, name, serde_json::Value::Null, w);
             }
         }
-        if wanted(SettingsGroup::Colors) {
+        for shade in Shade::ALL.into_iter().filter(|shade| wanted(SettingsGroup::Colors(*shade))) {
             let defaults =
-                serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default();
-            let now = serde_json::to_value(&self.theme.colors).unwrap_or_default();
+                serde_json::to_value(crate::user::colors::Colors::built_in(shade)).unwrap_or_default();
+            let now = serde_json::to_value(self.theme.colors(shade)).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
                 if now.get(name) != Some(value) {
-                    self.set_setting(SettingsGroup::Colors, name.clone(), value.clone(), w);
+                    self.set_setting(SettingsGroup::Colors(shade), name.clone(), value.clone(), w);
                 }
             }
         }
@@ -645,7 +645,7 @@ impl AppState {
             false => {
                 let settings = serde_json::to_value(&page.was.settings).unwrap_or_default();
                 let metrics = serde_json::to_value(&page.was.metrics).unwrap_or_default();
-                let colors = serde_json::to_value(&page.was.colors).unwrap_or_default();
+                let colors = page.was.colors.each_ref().map(|colors| serde_json::to_value(colors).unwrap_or_default());
                 let lsp = serde_json::to_value(&page.was.lsp).unwrap_or_default();
                 let prose = serde_json::to_value(&page.was.language_tool).unwrap_or_default();
                 let git = serde_json::to_value(&page.was.git).unwrap_or_default();
@@ -665,7 +665,7 @@ impl AppState {
                     let was = match group {
                         SettingsGroup::Settings => settings.get(name),
                         SettingsGroup::Theme => metrics.get(name),
-                        SettingsGroup::Colors => colors.get(name),
+                        SettingsGroup::Colors(shade) => colors[*shade as usize].get(name),
                         SettingsGroup::Lsp => lsp.get(name),
                         SettingsGroup::LanguageTool => prose.get(name),
                         SettingsGroup::Git => git.get(name),

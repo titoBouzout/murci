@@ -47,7 +47,7 @@ fn what_opening_a_file_costs() {
     let wait = Duration::from_micros(200);
     for file in files.split(',') {
         let mut bench = Bench::new();
-        crate::ui::icon::install(&bench.ctx, None, &[]);
+        crate::ui::icon::install(&bench.ctx, &Default::default(), &[]);
         for _ in 0..50 {
             bench.frame();
             std::thread::sleep(Duration::from_millis(2));

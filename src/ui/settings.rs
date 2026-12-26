@@ -58,6 +58,7 @@ use std::sync::Arc;
 use crate::state::action::Action;
 use crate::state::settings_page::Group;
 use crate::state::AppState;
+use crate::user::colors::{Colors, Shade};
 
 /// One of the four files, as the page shows it: which struct it is part of,
 /// what it is called, the table it is documented by, and where its headings
@@ -96,10 +97,17 @@ const FILES: &[File] = &[
         sections: crate::user::theme::SECTIONS,
     },
     File {
-        group: Group::Colors,
+        group: Group::Colors(Shade::Dark),
         title: "Window Colors",
         name: "colors.json",
-        docs: crate::user::colors::Colors::DOCS,
+        docs: Colors::DOCS,
+        sections: crate::user::colors::SECTIONS,
+    },
+    File {
+        group: Group::Colors(Shade::Light),
+        title: "Window Colors (Light)",
+        name: "colors-light.json",
+        docs: Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
     },
     File {
@@ -189,7 +197,7 @@ enum Kind {
 }
 
 fn kind(group: Group, name: &str, value: &Value) -> Kind {
-    if group == Group::Colors {
+    if matches!(group, Group::Colors(_)) {
         return Kind::Color;
     }
     // A scheme's globals are colours, but for the two lists of marks and a
@@ -218,6 +226,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         "indent_by_syntax" => Kind::Skip,
         // Per language, each a view's own shape: edited in the file.
         "view_by_syntax" => Kind::Skip,
+        "appearance" => Kind::Choice(&[("dark", "Dark"), ("light", "Light"), ("system", "Follow the System")]),
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
         "background_tasks" => Kind::Choice(&[("never", "Never"), ("slow", "When They Take a Moment"), ("always", "Always")]),
         "caret_style" => Kind::Choice(&[
@@ -253,7 +262,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         "tools" => Kind::Skip,
         // Pairs of a selector and characters, edited in the file.
         "complete_triggers" => Kind::Skip,
-        "font" => Kind::TextOnBlur,
+        "font" | "font_fallback" => Kind::TextOnBlur,
         // A list of words a half-typed one fails to parse as, and the row
         // shows what the scheme made of it: committed when the field is left.
         "brackets_options" | "tags_options" => Kind::TextOnBlur,
@@ -307,6 +316,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
     Some(match name {
         "font_size" => (6.0, 48.0),
         "tab_width" => (1.0, 16.0),
+        "font_weight" => (*crate::user::settings::FONT_WEIGHT.start() as f64, *crate::user::settings::FONT_WEIGHT.end() as f64),
         "zoom" => (0.4, 4.0),
         "caret_blink_ms" => (0.0, 10_000.0),
         "pointer_hide_ms" => (0.0, 3_600_000.0),
@@ -356,7 +366,7 @@ fn built_in_defaults(group: Group) -> &'static Value {
     use std::sync::OnceLock;
     static SETTINGS: OnceLock<Value> = OnceLock::new();
     static THEME: OnceLock<Value> = OnceLock::new();
-    static COLORS: OnceLock<Value> = OnceLock::new();
+    static COLORS: [OnceLock<Value>; Shade::ALL.len()] = [const { OnceLock::new() }; Shade::ALL.len()];
     static LSP: OnceLock<Value> = OnceLock::new();
     static PROSE: OnceLock<Value> = OnceLock::new();
     static GIT: OnceLock<Value> = OnceLock::new();
@@ -370,8 +380,8 @@ fn built_in_defaults(group: Group) -> &'static Value {
         Group::Theme => THEME.get_or_init(|| {
             serde_json::to_value(crate::user::theme::Metrics::default()).unwrap_or_default()
         }),
-        Group::Colors => COLORS.get_or_init(|| {
-            serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default()
+        Group::Colors(shade) => COLORS[shade as usize].get_or_init(|| {
+            serde_json::to_value(Colors::built_in(shade)).unwrap_or_default()
         }),
         Group::Lsp => LSP.get_or_init(|| {
             serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap_or_default()
@@ -576,7 +586,7 @@ fn shown(
 /// What the files say right now, which is what lets every row be built from
 /// the tables rather than written out by hand.
 struct Live<'a> {
-    files: [Arc<Value>; 8],
+    files: [Arc<Value>; 9],
     scheme: &'a Value,
 }
 
@@ -586,12 +596,13 @@ impl<'a> Live<'a> {
             files: [
                 written(ctx, state.settings()),
                 written(ctx, state.metrics()),
-                written(ctx, &state.theme().colors),
                 written(ctx, &*state.lsp_settings),
                 written(ctx, &*state.language_tool),
                 written(ctx, &*state.git_settings),
                 written(ctx, &*state.find_settings),
                 written(ctx, &*state.format_settings),
+                written_as(ctx, Shade::Dark, state.theme().colors(Shade::Dark)),
+                written_as(ctx, Shade::Light, state.theme().colors(Shade::Light)),
             ],
             scheme: state.scheme().globals_written(),
         }
@@ -601,12 +612,12 @@ impl<'a> Live<'a> {
         match group {
             Group::Settings => &self.files[0],
             Group::Theme => &self.files[1],
-            Group::Colors => &self.files[2],
-            Group::Lsp => &self.files[3],
-            Group::LanguageTool => &self.files[4],
-            Group::Git => &self.files[5],
-            Group::Find => &self.files[6],
-            Group::Format => &self.files[7],
+            Group::Lsp => &self.files[2],
+            Group::LanguageTool => &self.files[3],
+            Group::Git => &self.files[4],
+            Group::Find => &self.files[5],
+            Group::Format => &self.files[6],
+            Group::Colors(shade) => &self.files[7 + shade as usize],
             Group::ColorScheme => self.scheme,
         }
     }
@@ -618,8 +629,15 @@ fn written<T>(ctx: &egui::Context, answers: &T) -> Arc<Value>
 where
     T: Clone + PartialEq + serde::Serialize + Send + Sync + 'static,
 {
-    // egui tells the kinds apart by their type.
-    let id = Id::unique("settings-written");
+    written_as(ctx, (), answers)
+}
+
+/// The same for a kind there are several of. egui tells the rest apart by type.
+fn written_as<T>(ctx: &egui::Context, which: impl std::hash::Hash + std::fmt::Debug, answers: &T) -> Arc<Value>
+where
+    T: Clone + PartialEq + serde::Serialize + Send + Sync + 'static,
+{
+    let id = Id::unique(("settings-written", which));
     let last: Option<Arc<(T, Arc<Value>)>> = ctx.data(|d| d.get_temp(id));
     if let Some(last) = last.filter(|last| last.0 == *answers) {
         return last.1.clone();
@@ -1645,8 +1663,8 @@ mod tests {
     use super::*;
 
     /// The files' answers as the page is handed them, the scheme's last.
-    fn live(values: &[Value; 9]) -> Live<'_> {
-        Live { files: std::array::from_fn(|at| Arc::new(values[at].clone())), scheme: &values[8] }
+    fn live(values: &[Value; 10]) -> Live<'_> {
+        Live { files: std::array::from_fn(|at| Arc::new(values[at].clone())), scheme: &values[9] }
     }
 
     /// What a click away or Enter hands over is what was typed.
@@ -1695,12 +1713,13 @@ mod tests {
         let values = [
             of(Group::Settings),
             of(Group::Theme),
-            of(Group::Colors),
             of(Group::Lsp),
             of(Group::LanguageTool),
             of(Group::Git),
             of(Group::Find),
             of(Group::Format),
+            of(Group::Colors(Shade::Dark)),
+            of(Group::Colors(Shade::Light)),
             of(Group::ColorScheme),
         ];
         let said = live(&values);
@@ -1743,7 +1762,8 @@ mod tests {
         for kind in [
             UserFile::Settings,
             UserFile::Theme,
-            UserFile::Colors,
+            UserFile::Colors(Shade::Dark),
+            UserFile::Colors(Shade::Light),
             UserFile::ColorScheme,
             UserFile::Keymap,
             UserFile::Menus,
@@ -1757,7 +1777,8 @@ mod tests {
             let names: &[&str] = match kind {
                 UserFile::Settings => &["settings.json", "editor.json"],
                 UserFile::Theme => &["theme.json"],
-                UserFile::Colors => &["colors.json"],
+                UserFile::Colors(Shade::Dark) => &["colors.json"],
+                UserFile::Colors(Shade::Light) => &["colors-light.json"],
                 UserFile::Lsp => &["lsp.json"],
                 UserFile::LanguageTool => &["language-tool.json"],
                 UserFile::Git => &["git.json"],
@@ -1789,12 +1810,13 @@ mod tests {
         let values = [
             serde_json::to_value(crate::user::settings::Settings::default()).unwrap(),
             serde_json::to_value(crate::user::theme::Metrics::default()).unwrap(),
-            serde_json::to_value(crate::user::colors::Colors::default()).unwrap(),
             serde_json::to_value(crate::user::lsp::Lsp::default()).unwrap(),
             serde_json::to_value(crate::user::language_tool::LanguageTool::default()).unwrap(),
             serde_json::to_value(crate::user::git::Git::default()).unwrap(),
             serde_json::to_value(crate::user::find::Find::default()).unwrap(),
             serde_json::to_value(crate::user::format::Format::default()).unwrap(),
+            serde_json::to_value(Colors::built_in(Shade::Dark)).unwrap(),
+            serde_json::to_value(Colors::built_in(Shade::Light)).unwrap(),
             crate::user::color_scheme::ColorScheme::default().globals_written().clone(),
         ];
         let said = live(&values);
@@ -1846,7 +1868,7 @@ mod tests {
     fn a_maximized_window_offers_to_restore() {
         let state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let drawn = |maximized: bool| -> Vec<String> {
             let mut raw = egui::RawInput::default();
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
@@ -1892,8 +1914,8 @@ mod tests {
         let state = AppState::default();
         for scale in [1.0, 1.25, 2.0, 2.2, 2.75] {
             let ctx = egui::Context::default();
-            crate::ui::icon::install(&ctx, None, &[]);
-            state.theme().apply(&ctx);
+            crate::ui::icon::install(&ctx, &Default::default(), &[]);
+            state.theme().apply(&ctx, false);
             ctx.set_pixels_per_point(scale);
             crate::testing::frame(&ctx, Default::default(), |_| {});
             let fields: [(&str, Kind, Value); 5] = [
@@ -1924,7 +1946,7 @@ mod tests {
     fn the_cross_clears_the_search() {
         let state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let win = state.win().id.0;
         let frame = |events: Vec<egui::Event>| {
             let raw = egui::RawInput {
@@ -1966,7 +1988,7 @@ mod tests {
     fn the_list_follows_the_page() {
         let state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let win = state.win().id.0;
         let size = egui::vec2(900.0, 500.0);
         let frame = |time: f64, scroll: f32| {

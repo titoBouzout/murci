@@ -83,6 +83,8 @@ unicode-width = { version = "0.2.3", default-features = false }
 # from inside text layout, on the UI thread, and waits for the answer. It
 # also turns on epaint's `color_fonts`, which is what draws a colour emoji.
 egui_system_font_provider = "0.38.0"
+# The installed fonts by name, for `font`. The one the line above resolves.
+fontique = { version = "0.13.0", default-features = false, features = ["system"] }
 # Draws the application's icon from its SVG (`ui::icon`). What epaint draws
 # glyphs with, at the version it resolves, so it is one copy.
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "u8_pipeline"] }

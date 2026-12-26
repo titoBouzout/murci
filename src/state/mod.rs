@@ -59,6 +59,7 @@ use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
 use crate::user::settings::Settings;
+use crate::user::colors::Shade;
 use crate::user::color_scheme::ColorScheme;
 
 use action::{ClipOp, Landing};
@@ -760,13 +761,12 @@ pub struct AppState {
     /// setting moved — and that name is a text field on the settings page, so
     /// it moves on every keystroke. One in flight at a time, and the frame
     /// asks again when the answer stops being about what the setting says.
-    font_face: Option<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    font_faces: Option<(crate::workers::fonts::Wanted, crate::workers::fonts::Faces)>,
     font_inflight: bool,
     /// The fonts `workers::glyphs` found for characters nothing else had, in
     /// the order found: the tail of every font chain, whatever the face.
     glyph_fonts: Vec<egui::epaint::text::FontInsert>,
     pub metrics_errors: Vec<String>,
-    pub colors_errors: Vec<String>,
     pub scheme_errors: Vec<String>,
     /// Bumped whenever any window's colours are rebuilt. Nothing here reads
     /// it: it is how the frame loop knows the frames egui draws for itself
@@ -785,9 +785,10 @@ pub struct AppState {
     /// The customization a load in flight writes before it reads, until it
     /// answers: what exit has to write itself if it has not.
     scheme_flushing: Option<(String, crate::user::color_scheme::SchemeFile)>,
-    /// The window waiting for the list of schemes, and only while it still
-    /// is: anything else done with a palette there meanwhile answers instead.
-    schemes_asked: Option<WindowId>,
+    /// The window waiting for a palette whose rows are listed off this thread,
+    /// and only while it still is: anything else done with a palette there
+    /// meanwhile answers instead.
+    list_asked: Option<(palette::Kind, WindowId)>,
     /// One map per surface (`Layer`): the same grammar over the same commands,
     /// each dispatched over the main one while its surface has the keyboard.
     pub keymaps: Keymaps,
@@ -1099,8 +1100,10 @@ pub struct AppState {
     /// "Reload Settings" was asked: once every read is in, say what came of it,
     /// or what the asker wants said instead.
     reload_asked: Option<Option<String>>,
-    colors_known: crate::user::colors::Colors,
-    colors_touched: Option<std::time::Instant>,
+    colors_known: [crate::user::colors::Colors; Shade::ALL.len()],
+    colors_touched: [Option<std::time::Instant>; Shade::ALL.len()],
+    /// What the desktop last said of its own light mode.
+    system_is_light: Option<bool>,
     /// The application's icon and the plate colour it was drawn on; `None`
     /// until the first one is drawn (`sync_icon`).
     icon: Option<(egui::Color32, std::sync::Arc<egui::IconData>)>,
@@ -1313,18 +1316,17 @@ impl Default for AppState {
             settings_errors: Vec::new(),
             settings_unreadable: Vec::new(),
             answers_errors: Default::default(),
-            font_face: None,
+            font_faces: None,
             font_inflight: false,
             glyph_fonts: Vec::new(),
             metrics_errors: Vec::new(),
-            colors_errors: Vec::new(),
             scheme_errors: Vec::new(),
             theme_rev: 0,
             scheme_rev: 0,
             scheme_wanted: None,
             scheme_loading: false,
             scheme_flushing: None,
-            schemes_asked: None,
+            list_asked: None,
             keymaps: Keymaps::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
@@ -1408,8 +1410,9 @@ impl Default for AppState {
             user_files_at: None,
             user_reads: std::collections::BTreeMap::new(),
             reload_asked: None,
-            colors_known: crate::user::colors::Colors::default(),
-            colors_touched: None,
+            colors_known: Shade::ALL.map(crate::user::colors::Colors::built_in),
+            colors_touched: Default::default(),
+            system_is_light: None,
             icon: None,
             icon_drawing: false,
             conflicts: HashSet::new(),
@@ -2886,21 +2889,30 @@ impl AppState {
             // The user's folder is listed off this thread, and the palette
             // opens when the list arrives.
             Action::OpenPalette(palette::Kind::ColorScheme) => {
-                self.schemes_asked = Some(self.window);
+                self.list_asked = Some((palette::Kind::ColorScheme, self.window));
                 let tx = w.actions.clone();
                 std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Listing color schemes").passing().start(&tx);
                     let _ = tx.send(Action::SchemesListed(crate::user::color_scheme::list()));
                 });
             }
             Action::SchemesListed(entries) => {
-                let Some(window) = self.schemes_asked.take() else {
-                    return;
-                };
-                let palette = palette::Palette::color_scheme(entries, &self.settings().color_scheme);
-                if let Some(win) = self.win_by_mut(window) {
-                    win.palette = Some(palette);
-                }
+                let palette = palette::Palette::color_scheme(entries, self.settings().scheme(self.theme.shade));
+                self.list_arrived(palette);
             }
+            Action::OpenPalette(palette::Kind::Font) => {
+                self.list_asked = Some((palette::Kind::Font, self.window));
+                crate::workers::fonts::list(&w.actions);
+            }
+            Action::FontsListed(families) => {
+                let palette = palette::Palette::fonts(families, &self.settings().font);
+                self.list_arrived(palette);
+            }
+            Action::SetFont(name) => {
+                self.win_mut().palette = None;
+                self.settings_mut().font = name;
+            }
+            Action::SetAppearance(appearance) => self.settings_mut().appearance = appearance,
+            Action::SystemAppearance(is_light) => self.system_is_light = is_light,
             Action::OpenPalette(kind) => self.open_palette(kind, w),
             Action::SetColorScheme(name) => self.set_color_scheme(name),
             Action::ClosePalette => self.close_palette(),
@@ -3524,7 +3536,7 @@ impl AppState {
             }
 
             // ---- worker replies ------------------------------------------
-            Action::FontRead { name, data } => self.font_read(name, data),
+            Action::FontRead { wanted, faces } => self.font_read(wanted, faces),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
             Action::DirListed { path, listing } => {
                 let missing = listing.is_missing();

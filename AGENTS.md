@@ -214,7 +214,7 @@ No backward compatibility: no released versions, no other readers.
 ## The fourteenth hard rule: every answer is on the settings page
 
 Every file of answers — `settings.json`, `editor.json`, `theme.json`,
-`colors.json`, `lsp.json`, `language-tool.json`, `git.json`, `find.json`,
+`colors.json`, `colors-light.json`, `lsp.json`, `language-tool.json`, `git.json`, `find.json`,
 `format.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
 table and the value's type.
 
@@ -378,8 +378,10 @@ the platform config dir only if the install folder is read-only), laid out as
   color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
   with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (what find-in-files
   skips and shows), `format.json` (formatters, then the language server).
-- `theme/`: `theme.json` (every gap and size) and `colors.json` (every
-  interface colour).
+- `theme/`: `theme.json` (every gap and size), `colors.json` (every
+  interface colour) and `colors-light.json` (the same for the light look).
+  Which look is worn is `appearance`; each has a color scheme of its own, and
+  only `AppState::sync_appearance` changes the one in force (`Theme::shade`).
 - `color-schemes/`: `.tmTheme` and `.sublime-color-scheme` schemes, chosen by
   `color_scheme` in `editor.json`; many compiled in from the set `bat` curates.
   `<scheme>.sublime-color-scheme` beside a scheme of that name customizes it,

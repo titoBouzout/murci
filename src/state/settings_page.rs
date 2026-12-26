@@ -1,7 +1,7 @@
 //! What the settings window is editing, and what Cancel puts back.
 //!
 //! The window shows every file of ours that is a list of *answers* as one page
-//! — `settings.json`, `editor.json`, `theme.json`, `colors.json`, `lsp.json`,
+//! — `settings.json`, `editor.json`, `theme.json`, `colors.json`, `colors-light.json`, `lsp.json`,
 //! `language-tool.json`, `git.json`, `find.json`, `format.json` — and every change it makes is applied to the
 //! editor the moment it is made, because that is the only honest preview: a
 //! preference held in here and not in `AppState` would be a second answer to
@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::user::colors::Colors;
+use crate::user::colors::{Colors, Shade};
 use crate::user::find::Find;
 use crate::user::format::Format;
 use crate::user::git::Git;
@@ -37,8 +37,8 @@ pub enum Group {
     Settings,
     /// A gap or a size: `theme.json`.
     Theme,
-    /// A colour of the interface: `colors.json`.
-    Colors,
+    /// A colour of the interface: `colors.json` or `colors-light.json`.
+    Colors(Shade),
     /// What the language server is asked: `lsp.json`.
     Lsp,
     /// How prose is checked: `language-tool.json`.
@@ -63,7 +63,7 @@ pub enum Group {
 pub struct Was {
     pub settings: Settings,
     pub metrics: Metrics,
-    pub colors: Colors,
+    pub colors: [Colors; Shade::ALL.len()],
     pub lsp: Lsp,
     pub language_tool: LanguageTool,
     pub git: Git,

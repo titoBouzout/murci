@@ -729,7 +729,7 @@ impl AppState {
 
 impl AppState {
     pub(super) fn open_palette(&mut self, kind: crate::state::palette::Kind, w: &Workers) {
-                self.schemes_asked = None;
+                self.list_asked = None;
                 // The rows are built here, once, rather than on every frame
                 // the palette is up.
                 let palette = match kind {
@@ -739,7 +739,7 @@ impl AppState {
                         palette::Palette::commands(self.win().last_command.as_ref())
                     }
                     // Listed off the UI thread, above.
-                    palette::Kind::ColorScheme => return,
+                    palette::Kind::ColorScheme | palette::Kind::Font => return,
                     // The definitions the highlight worker actually loaded,
                     // the user's own included: the enum knows twenty names and
                     // the set knows three hundred.
@@ -813,7 +813,7 @@ impl AppState {
     }
 
     pub(super) fn close_palette(&mut self) {
-                self.schemes_asked = None;
+                self.list_asked = None;
                 // A palette that was showing you an answer rather than telling
                 // you about one puts the scheme back to what the settings
                 // name: dismissing it is saying no, and a no that left the

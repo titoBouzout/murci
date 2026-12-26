@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::state::action::Side;
+use crate::user::colors::Shade;
 
 pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings/settings.json");
 pub const DEFAULT_EDITOR: &str = include_str!("../../assets/settings/editor.json");
@@ -110,6 +111,8 @@ pub struct Settings {
     /// The window around the page is `theme/colors.json`, which no scheme
     /// reaches.
     pub color_scheme: String,
+    /// The same, in the light mode (`Settings::scheme`).
+    pub color_scheme_light: String,
     /// Syntaxes kept ready from the start, by the name the status bar gives
     /// them, whether or not a file in one is open: the colourer compiles them
     /// while it has nothing else to do and never gives them back.
@@ -144,9 +147,17 @@ pub struct Settings {
     /// Changing it rebuilds the glyph atlas, which happens on the frame the
     /// setting is reloaded and not again.
     pub font: String,
+    /// How heavy that font is drawn, as CSS counts it: the nearest face there
+    /// is, or exactly that where the font is variable.
+    pub font_weight: u16,
+    /// A font for what neither `font` nor the built-in ones have, Chinese most
+    /// often, ahead of whichever the system would pick. Named as `font` is.
+    pub font_fallback: String,
     /// The columns a vertical line is ruled down, in every view: `[80, 100]`.
     /// Drawn in the color scheme's `rulers` colour.
     pub rulers: Vec<usize>,
+    /// Dark, light, or whichever the desktop is.
+    pub appearance: Appearance,
     /// Which of the editor's own jobs the progress list and the log hold.
     pub background_tasks: Background,
     pub sidebar_side: Side,
@@ -591,6 +602,10 @@ impl Default for Settings {
             .to_vec(),
             embed_over_definition: false,
             font: String::new(),
+            font_weight: 400,
+            font_fallback: String::new(),
+            appearance: Appearance::Dark,
+            color_scheme_light: "OneHalfLight".to_string(),
             rulers: Vec::new(),
             background_tasks: Background::Slow,
             sidebar_side: Side::Right,
@@ -762,6 +777,9 @@ impl StatusItem {
     }
 }
 
+/// How light or heavy `font_weight` may be.
+pub const FONT_WEIGHT: std::ops::RangeInclusive<u16> = 100..=900;
+
 /// How many lines `sticky_header_lines` may be: none at all is
 /// `sticky_headers` turned off.
 pub const STICKY_HEADER_LINES: std::ops::RangeInclusive<usize> = 1..=50;
@@ -820,6 +838,17 @@ pub enum Background {
     #[default]
     Slow,
     Always,
+}
+
+/// Which look is worn.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+    /// The desktop's own, as it changes.
+    System,
 }
 
 /// Where a colour is written, unless `settings.json` says otherwise.
@@ -1194,7 +1223,31 @@ impl Settings {
     }
 
     /// Hand-edited numbers are not to be trusted with the layout.
+    /// The color scheme of a look.
+    pub fn scheme(&self, shade: Shade) -> &str {
+        match shade {
+            Shade::Dark => &self.color_scheme,
+            Shade::Light => &self.color_scheme_light,
+        }
+    }
+
+    pub fn set_scheme(&mut self, shade: Shade, name: String) {
+        *match shade {
+            Shade::Dark => &mut self.color_scheme,
+            Shade::Light => &mut self.color_scheme_light,
+        } = name;
+    }
+
+    /// What that answer is called in the file.
+    pub fn scheme_field(shade: Shade) -> &'static str {
+        match shade {
+            Shade::Dark => "color_scheme",
+            Shade::Light => "color_scheme_light",
+        }
+    }
+
     pub fn clamped(mut self) -> Settings {
+        self.font_weight = self.font_weight.clamp(*FONT_WEIGHT.start(), *FONT_WEIGHT.end());
         self.font_size = self.font_size.clamp(6.0, 48.0);
         self.tab_width = self.tab_width.clamp(1, 16);
         self.zoom = self.zoom.clamp(0.4, 4.0);
@@ -1288,6 +1341,7 @@ impl Tool {
 pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface, text and spacing together."),
     ("background_tasks", "Which of the editor's own jobs, such as a language server indexing, are in the progress list and the log: \"never\" for none, \"slow\" for those that take a moment, \"always\" for the quickest too."),
+    ("appearance", "Look of the window and the code: \"dark\", \"light\", or \"system\" to follow the desktop. The dark one uses colors.json and color_scheme, the light one colors-light.json and color_scheme_light."),
     ("sidebar_side", "Side of the window the sidebar is on: \"left\" or \"right\"."),
     ("sidebar_visible", "Show the sidebar. A window where it was shown or hidden by hand keeps its own answer."),
     ("tree_animation", "Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once."),
@@ -1320,7 +1374,9 @@ pub const APP_DOCS: &[(&str, &str)] = &[
 pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
     ("tab_width", "How many columns wide a tab character is drawn, and how many spaces Tab types. A file already indented with spaces says how many itself."),
-    ("font", "Font used for text: a file in fonts/, or a path to one. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts."),
+    ("font", "Font used for text: the name of an installed font, a file in fonts/, or a path to one. A file that holds several takes a number after it: \"msyh.ttc#2\" is its second. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts."),
+    ("font_weight", "Weight of that font: 400 is regular, 700 is bold. The nearest one the font has is used. The built-in font has only one."),
+    ("font_fallback", "Font for characters neither that font nor the built-in ones have, such as Chinese, named the same way. Empty lets the system choose."),
     ("rulers", "Columns to draw a vertical line at, one number per line, for example [80, 100] in the file. The color is the color scheme's. Empty draws none."),
 
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways. Can be changed per view."),
@@ -1338,6 +1394,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("folding", "Allow blocks to be folded, with arrows beside the line numbers. Turning it off unfolds everything. Can be changed per view."),
     ("gutter_diagnostics", "Show an error or warning icon in the gutter beside lines the language server reports. The underline in the text is always drawn."),
     ("color_scheme", "Colors of the code and the page behind it: a .tmTheme or .sublime-color-scheme from color-schemes/, or a built-in one. Add \" (original)\" to the name to ignore your customization of it. Colors of the rest of the window are in colors.json."),
+    ("color_scheme_light", "The same, while the light look is in use."),
     ("warm_syntaxes", "Syntaxes to load at startup, by the name in the status bar, so the first file in one is colored at once. Each one uses a megabyte or two of memory."),
     ("doc_examples", "Color the code in fenced examples inside doc comments, such as JSDoc, rustdoc and docstrings. The language is the one the fence names, or the file's own."),
     ("jsdoc_types", "Color the types in JSDoc tags, such as `@param {string|Foo} name`, as TypeScript, in JavaScript and TypeScript files."),

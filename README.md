@@ -122,7 +122,7 @@ is used, and `$MURCI_USER_DIR` names another.
 The rest is drop-in, with no rebuild: a `.sublime-syntax` in `user/syntaxes/` is
 a language, a `.tmTheme` or `.sublime-color-scheme` in `user/color-schemes/` is a
 color scheme (one of the same name customizes it, as in Sublime Text), and a font
-goes in `user/fonts/`.
+goes in `user/fonts/`, unless it is installed: then its name is enough.
 
 ## Environment
 

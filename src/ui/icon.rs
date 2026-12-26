@@ -12,7 +12,7 @@
 //! which nothing else defines — reach Material. So an icon is a `&str` constant
 //! and a plain label renders it; no separate font family, no size juggling.
 
-use crate::user::colors::Colors;
+use crate::user::colors::{Colors, Shade};
 use egui::Color32;
 use std::sync::Arc;
 use vello_cpu::color::{AlphaColor, Srgb};
@@ -58,36 +58,19 @@ const NAME: &str = "material-symbols";
 /// rebuilds the glyph atlas, which is the most expensive thing the text layer
 /// does, so `App` only calls it when the name actually changed.
 ///
-/// `face` is the name the settings gave and the bytes somebody read for it —
-/// `None` bytes for a name nothing answers to, which leaves the built-in font
-/// in force rather than failing: the editor still has to be readable enough to
-/// fix the typo. The read is the fs worker's (`FsRequest::ReadFont`), because
-/// this runs on the frame the setting changed and the first rule has no
-/// exception for a small read.
-pub fn install(
-    ctx: &egui::Context,
-    face: Option<(&str, &std::sync::Arc<Vec<u8>>)>,
-    found: &[egui::epaint::text::FontInsert],
-) {
+/// `faces` are the settings' (`workers::fonts`): the font goes ahead of the
+/// defaults in both families, the fallback behind them.
+pub fn install(ctx: &egui::Context, faces: &crate::workers::fonts::Faces, found: &[egui::epaint::text::FontInsert]) {
+    const FACE: &str = "settings-font";
+    const FALLBACK: &str = "settings-fallback";
     let mut fonts = egui::FontDefinitions::default();
-
-    // Ahead of the defaults, in both families: a font asked for by name is
-    // the one to draw with, and anything it happens to be missing still falls
-    // through to the fonts that ship with the editor.
-    if let Some((name, bytes)) = face {
-        let name = name.to_string();
-        // The bytes the state holds, shared rather than copied: a large face
-        // would otherwise sit in memory twice for as long as it is in use.
-        let data = egui::FontData::from_blob(bytes.clone(), 0);
-        fonts
-            .font_data
-            .insert(name.clone(), std::sync::Arc::new(data));
+    for (name, face) in [(FACE, &faces.font), (FALLBACK, &faces.fallback)] {
+        let Some(face) = face else { continue };
+        fonts.font_data.insert(name.to_string(), std::sync::Arc::new(face.clone()));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .insert(0, name.clone());
+            let chain = fonts.families.entry(family).or_default();
+            let at = if name == FACE { 0 } else { chain.len() };
+            chain.insert(at, name.to_string());
         }
     }
 
@@ -313,7 +296,7 @@ pub fn app_svg(plate: Color32) -> String {
             _ => format!("{fill} fill-opacity=\"{:.3}\"", f32::from(a) / 255.0),
         }
     };
-    APP_SVG.replacen(&fill(Colors::default().icon), &fill(plate), 1)
+    APP_SVG.replacen(&fill(Colors::built_in(Shade::Dark).icon), &fill(plate), 1)
 }
 
 /// The icon on the default plate, drawn once.
@@ -324,7 +307,7 @@ pub fn default_app_icon() -> Arc<egui::IconData> {
 
 /// The icon every window wears, on a plate of this colour.
 pub fn app_icon(plate: Color32) -> Arc<egui::IconData> {
-    match plate == Colors::default().icon {
+    match plate == Colors::built_in(Shade::Dark).icon {
         true => default_app_icon(),
         false => draw(&app_svg(plate), APP_PX),
     }
@@ -510,7 +493,7 @@ mod tests {
         // the shape rather than a stroke's worth of antialiasing.
         const SIZE: f32 = 48.0;
         let ctx = egui::Context::default();
-        super::install(&ctx, None, &[]);
+        super::install(&ctx, &Default::default(), &[]);
         crate::testing::frame(&ctx, Default::default(), |_| {});
         // The middle of the glyph's cell in the atlas, as coverage.
         let middle = |icon: &str, name: &str| -> u8 {
@@ -563,7 +546,7 @@ mod tests {
         assert!(shapes.iter().all(|s| s.fill.is_some() || s.stroke.is_some()), "and painted");
 
         let icon = super::default_app_icon();
-        assert_eq!(at(&icon, 4, 10), super::Colors::default().icon.to_array(), "the plate");
+        assert_eq!(at(&icon, 4, 10), super::Colors::built_in(super::Shade::Dark).icon.to_array(), "the plate");
         assert_eq!(at(&icon, 0, 0)[3], 0, "a corner is rounded away");
         assert_eq!(at(&icon, 32, 25), [0x2b, 0x25, 0x47, 255], "the brow");
         assert_eq!(at(&icon, 20, 18), [0xf2, 0x9b, 0xb7, 255], "the inside of an ear");
@@ -645,7 +628,7 @@ mod tests {
     #[test]
     fn the_plate_is_the_colour_asked_for() {
         use egui::Color32;
-        let default = super::Colors::default().icon;
+        let default = super::Colors::built_in(super::Shade::Dark).icon;
         assert_eq!(super::app_svg(default), super::APP_SVG);
         let icon = super::app_icon(Color32::from_rgb(0x10, 0x80, 0x40));
         assert_eq!(at(&icon, 4, 10), [0x10, 0x80, 0x40, 255]);
@@ -687,7 +670,7 @@ mod tests {
             FontData::from_static(crate::workers::glyphs::EMOJI),
             vec![InsertFontFamily { family: egui::FontFamily::Monospace, priority: FontPriority::Lowest }],
         );
-        super::install(&ctx, None, &[found]);
+        super::install(&ctx, &Default::default(), &[found]);
         crate::testing::frame(&ctx, Default::default(), |_| {});
         let families = ctx.fonts(|f| f.definitions().families.clone());
         let mono = &families[&egui::FontFamily::Monospace];

@@ -1,8 +1,11 @@
 pub mod anything;
+#[cfg(target_os = "linux")]
+pub mod appearance;
 pub mod check;
 pub mod delete;
 pub mod disks;
 pub mod find;
+pub mod fonts;
 pub mod format;
 pub mod fs;
 pub mod git;

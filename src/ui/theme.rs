@@ -11,31 +11,47 @@ use std::ops::Deref;
 use egui::Color32;
 
 use crate::state::document::Severity;
-use crate::user::colors::Colors;
+use crate::user::colors::{Colors, Shade};
 use crate::user::theme::Metrics;
 
 /// How a window is dressed: the colours of the interface, from
-/// `theme/colors.json`, and the geometry, from `theme/theme.json`. One folder,
+/// `theme/colors.json` or its light twin, and the geometry, from `theme/theme.json`. One folder,
 /// one struct, because you tune the numbers and pick the colours in the same
 /// sitting.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Theme {
-    pub colors: Colors,
+    colors: [Colors; Shade::ALL.len()],
+    /// The one in force. `AppState::sync_appearance` alone moves it.
+    pub shade: Shade,
     pub metrics: Metrics,
 }
 
-/// So that `theme.bg` is `theme.colors.bg` without anybody having to write it
+impl Default for Theme {
+    fn default() -> Theme {
+        Theme { colors: Shade::ALL.map(Colors::built_in), shade: Shade::default(), metrics: Metrics::default() }
+    }
+}
+
+/// So that `theme.bg` is the colour in force without anybody having to write it
 /// out. The colours are what a theme mostly *is*, and the alternative is the
 /// word `colors` in some four hundred places that are already saying it.
 impl Deref for Theme {
     type Target = Colors;
 
     fn deref(&self) -> &Colors {
-        &self.colors
+        self.colors(self.shade)
     }
 }
 
 impl Theme {
+    pub fn colors(&self, shade: Shade) -> &Colors {
+        &self.colors[shade as usize]
+    }
+
+    pub fn colors_mut(&mut self, shade: Shade) -> &mut Colors {
+        &mut self.colors[shade as usize]
+    }
+
     pub fn severity(&self, severity: Severity) -> Color32 {
         match severity {
             Severity::Error => self.error,
@@ -46,7 +62,10 @@ impl Theme {
     }
 
     /// Push our palette into egui so built-in widgets match the editor.
-    pub fn apply(&self, ctx: &egui::Context) {
+    ///
+    /// `follows` is whether the desktop decides which look is worn: a window
+    /// told which one to wear no longer says when the desktop changes its own.
+    pub fn apply(&self, ctx: &egui::Context, follows: bool) {
         let m = &self.metrics;
         let mut visuals = if self.bg.r() as u32 + self.bg.g() as u32 + self.bg.b() as u32 > 383 * 3 / 2 {
             egui::Visuals::light()
@@ -103,12 +122,14 @@ impl Theme {
 
         // A light scheme needs light widgets under it, or egui draws its own
         // dark frames around our colours.
-        ctx.set_theme(if visuals.dark_mode {
-            egui::ThemePreference::Dark
-        } else {
-            egui::ThemePreference::Light
+        ctx.set_theme(match (follows, visuals.dark_mode) {
+            (true, _) => egui::ThemePreference::System,
+            (false, true) => egui::ThemePreference::Dark,
+            (false, false) => egui::ThemePreference::Light,
         });
-        ctx.set_visuals(visuals);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.set_visuals_of(theme, visuals.clone());
+        }
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(m.item_spacing, m.item_spacing * 0.65);
             // The sidebar is egui's panel, and the strip you grab to drag it

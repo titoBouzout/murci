@@ -1014,12 +1014,18 @@ pub enum Action {
     /// version of the document and one question; `None` when there is none.
     Sought { view: TabId, version: u64, query: crate::state::needle::Query, from: usize, hit: Option<(usize, usize)> },
     DirListed { path: PathBuf, listing: DirListing },
-    /// The face `settings.font` names, read off the UI thread. `data` is
-    /// `None` when the name answers to nothing, which leaves the built-in
-    /// font in force — the editor still has to be readable enough to fix the
-    /// typo. Carries the name it is the answer *for*, so a reply about a name
-    /// the user has since typed past is dropped rather than installed.
-    FontRead { name: String, data: Option<Vec<u8>> },
+    /// The fonts the settings name, read off the UI thread (`workers::fonts`).
+    /// Carries what it is the answer *for*, so a reply about a name the user
+    /// has since typed past is dropped rather than installed.
+    FontRead { wanted: crate::workers::fonts::Wanted, faces: crate::workers::fonts::Faces },
+    /// Every family installed, listed off the UI thread for the palette.
+    FontsListed(Vec<String>),
+    /// Draw text with the font of this name from now on.
+    SetFont(String),
+    /// Wear this look from now on.
+    SetAppearance(crate::user::settings::Appearance),
+    /// The desktop is in its light mode, or not, or has nothing to say.
+    SystemAppearance(Option<bool>),
     /// A font for characters nothing installed could draw, found by
     /// `workers::glyphs`. Kept for the process, in the order found.
     GlyphFont(egui::epaint::text::FontInsert),

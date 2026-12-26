@@ -6916,7 +6916,7 @@ delete::file(&a.join("one")).unwrap();
         );
         state.apply(
             Action::SetSetting {
-                group: SettingsGroup::Colors,
+                group: SettingsGroup::Colors(Shade::Dark),
                 name: "accent".into(),
                 value: serde_json::json!("#ff0000"),
             },
@@ -6936,7 +6936,7 @@ delete::file(&a.join("one")).unwrap();
         );
         assert_eq!(
             state.theme().accent,
-            crate::user::colors::Colors::default().accent
+            crate::user::colors::Colors::built_in(Shade::Dark).accent
         );
         assert!(state.settings_window().is_none());
         assert_eq!(state.windows().len(), 1);
@@ -16771,9 +16771,9 @@ fn main(el: DOMElement)
         assert!(state.theme.metrics == dragged, "the drag is newer than the read");
 
         let theme = state.theme_rev;
-        state.reload_user_file(crate::user::UserFile::Colors, &w);
-        state.reload_user_file(crate::user::UserFile::Colors, &w);
-        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        state.reload_user_file(crate::user::UserFile::Colors(Shade::Dark), &w);
+        state.reload_user_file(crate::user::UserFile::Colors(Shade::Dark), &w);
+        state.reload_user_file(crate::user::UserFile::Colors(Shade::Dark), &w);
         assert_eq!(state.user_reads.len(), 1, "one read out per file");
         read_user_files(&mut state, &w, &rx);
         assert_eq!(state.theme_rev, theme + 1, "the changes meanwhile are one more read, put on once");
@@ -16804,7 +16804,7 @@ fn main(el: DOMElement)
         assert!(state.theme_rev > theme, "and the interface is laid out again");
 
         let theme = state.theme_rev;
-        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        state.reload_user_file(crate::user::UserFile::Colors(Shade::Dark), &w);
         read_user_files(&mut state, &w, &rx);
         assert_eq!(state.scheme_rev, scheme, "nor is the colour of the status line");
         assert!(state.theme_rev > theme, "which the interface is drawn in");
@@ -18559,11 +18559,17 @@ fn main(el: DOMElement)
     fn the_font_is_asked_for_once_and_only_about_the_name_that_stands() {
         let (mut state, w, _rx, _tab) = with_text("x\n");
 
-        // Nobody has asked for a font: answered here, because a round trip to
-        // learn that an empty name names no file learns nothing.
+        use crate::workers::fonts::{Faces, Wanted};
+        let font = |state: &AppState| state.font_faces().map(|(wanted, _)| wanted.font.clone());
+        let answer = |name: &str, faces: Faces| Action::FontRead {
+            wanted: Wanted { font: name.into(), weight: 400, fallback: String::new() },
+            faces,
+        };
+
+        // Nobody has asked for a font: answered here, with no worker troubled.
         state.sync_font(&w);
-        assert_eq!(state.font_face().map(|(name, _)| name), Some(""));
-        assert!(!state.font_inflight, "and no worker was troubled");
+        assert_eq!(font(&state).as_deref(), Some(""));
+        assert!(!state.font_inflight);
 
         state.settings_mut().font = "Fancy.ttf".into();
         state.sync_font(&w);
@@ -18575,42 +18581,37 @@ fn main(el: DOMElement)
 
         // The answer for the name that was typed past is dropped, and the job
         // is over all the same.
-        state.apply(
-            Action::FontRead { name: "Fancy.ttf".into(), data: Some(vec![1, 2, 3]) },
-            &w,
-        );
+        state.apply(answer("Fancy.ttf", Faces::default()), &w);
         assert!(!state.font_inflight, "the job is over either way");
-        assert_eq!(
-            state.font_face().map(|(name, _)| name),
-            Some(""),
-            "still the face in hand, which is what is on the screen"
-        );
+        assert_eq!(font(&state).as_deref(), Some(""), "still the one on the screen");
 
         // So the frame asks again, and that answer stands.
         state.sync_font(&w);
         assert!(state.font_inflight);
-        state.apply(
-            Action::FontRead { name: "Fancy-Bold.ttf".into(), data: Some(vec![4, 5]) },
-            &w,
-        );
-        assert_eq!(
-            state.font_face().map(|(name, data)| (name, data.map(|d| d.as_slice()))),
-            Some(("Fancy-Bold.ttf", Some(&[4u8, 5][..])))
-        );
-        // And nothing is asked again for an answer that is still about the
-        // name that stands.
+        let faces = Faces { font: Some(egui::FontData::from_owned(vec![4, 5])), fallback: None };
+        state.apply(answer("Fancy-Bold.ttf", faces.clone()), &w);
+        assert_eq!(state.font_faces().map(|(_, held)| held), Some(&faces));
         state.sync_font(&w);
-        assert!(!state.font_inflight);
+        assert!(!state.font_inflight, "nothing is asked again for an answer that stands");
+
+        // Another weight or another fallback is another question.
+        state.settings_mut().font_weight = 700;
+        state.sync_font(&w);
+        assert!(state.font_inflight);
+        state.settings_mut().font_weight = 400;
+        state.apply(answer("Fancy-Bold.ttf", faces), &w);
+        state.settings_mut().font_fallback = "Some Chinese".into();
+        state.sync_font(&w);
+        assert!(state.font_inflight);
+        state.font_inflight = false;
+        state.settings_mut().font_fallback.clear();
 
         // A name nothing answers to is an answer: the built-in font stays, and
         // it is not asked for over and over.
         state.settings_mut().font = "nothing-is-called-this".into();
         state.sync_font(&w);
-        state.apply(
-            Action::FontRead { name: "nothing-is-called-this".into(), data: None },
-            &w,
-        );
-        assert_eq!(state.font_face(), Some(("nothing-is-called-this", None)));
+        state.apply(answer("nothing-is-called-this", Faces::default()), &w);
+        assert_eq!(font(&state).as_deref(), Some("nothing-is-called-this"));
         state.sync_font(&w);
         assert!(!state.font_inflight);
     }
@@ -19629,13 +19630,110 @@ fn the_icon_follows_the_colour_once_it_settles() {
     };
     draw(&mut state);
     let before = state.app_icon();
-    state.theme.colors.icon = egui::Color32::from_rgb(0x10, 0x80, 0x40);
+    state.theme.colors_mut(Shade::Dark).icon = egui::Color32::from_rgb(0x10, 0x80, 0x40);
     state.sync_settings(&w);
     draw(&mut state);
     assert!(std::sync::Arc::ptr_eq(&before, &state.app_icon()), "still being dragged");
-    state.colors_touched = None;
+    state.colors_touched = Default::default();
     draw(&mut state);
     assert_ne!(before.rgba, state.app_icon().rgba);
+}
+
+/// Each look has window colors and a scheme of its own, and every way of
+/// changing one changes the one that is worn.
+#[test]
+fn the_light_look_has_answers_of_its_own() {
+    use crate::user::colors::Colors;
+    use crate::user::settings::Appearance;
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let dark = Settings::default().color_scheme;
+    let worn = |state: &mut AppState| {
+        state.sync_appearance();
+        (state.theme().shade, state.scheme_wanted.take().map(|(name, _)| name))
+    };
+    assert_eq!(worn(&mut state), (Shade::Dark, None));
+    let key = state.style_key();
+
+    state.apply(Action::SetAppearance(Appearance::Light), &w);
+    assert_eq!(worn(&mut state), (Shade::Light, Some(Settings::default().color_scheme_light)));
+    assert_ne!(state.style_key(), key, "egui's own parts are dressed again");
+    assert_eq!(state.theme().bg, Colors::built_in(Shade::Light).bg);
+    assert_eq!(worn(&mut state), (Shade::Light, None), "once");
+
+    // A scheme picked now is the light one's.
+    state.apply(Action::SetColorScheme("GitHub".into()), &w);
+    assert_eq!(state.settings().color_scheme_light, "GitHub");
+    assert_eq!(state.settings().color_scheme, dark);
+
+    // A colour picked for the look not worn waits for it.
+    let red = egui::Color32::from_rgb(255, 0, 0);
+    let pick = Action::SetSetting { group: SettingsGroup::Colors(Shade::Dark), name: "text".into(), value: serde_json::json!("#ff0000") };
+    state.apply(pick, &w);
+    assert_ne!(state.theme().text, red);
+    state.sync_settings(&w);
+    assert_eq!(state.unwritten().1, [Shade::Dark], "only its file is written");
+    state.apply(Action::SetAppearance(Appearance::Dark), &w);
+    assert_eq!(worn(&mut state), (Shade::Dark, Some(dark)));
+    assert_eq!(state.theme().text, red);
+}
+
+/// Following the desktop is following what it last said, and one that says
+/// nothing is dark.
+#[test]
+fn the_desktop_decides_only_when_asked_to() {
+    use crate::user::settings::Appearance;
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let mut worn = |appearance, said| {
+        state.apply(Action::SetAppearance(appearance), &w);
+        state.apply(Action::SystemAppearance(said), &w);
+        state.sync_appearance();
+        state.theme().shade
+    };
+    for (appearance, said, shade) in [
+        (Appearance::System, None, Shade::Dark),
+        (Appearance::System, Some(true), Shade::Light),
+        (Appearance::System, Some(false), Shade::Dark),
+        (Appearance::Dark, Some(true), Shade::Dark),
+        (Appearance::Light, Some(false), Shade::Light),
+        (Appearance::System, None, Shade::Dark),
+    ] {
+        assert_eq!(worn(appearance, said), shade, "{appearance:?} {said:?}");
+    }
+}
+
+/// A list answers the palette that asked for it, and no other.
+#[test]
+fn a_list_of_fonts_opens_on_the_one_in_use() {
+    use crate::state::palette::{Kind, Value};
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let families = || Action::FontsListed(vec!["Alpha".into(), "Beta".into()]);
+    state.apply(families(), &w);
+    assert!(state.win().palette.is_none(), "nobody asked");
+
+    state.apply(Action::OpenPalette(Kind::Font), &w);
+    state.apply(Action::SchemesListed(Vec::new()), &w);
+    assert!(state.win().palette.is_none(), "that is another list");
+    state.settings_mut().font = "beta".into();
+    state.apply(families(), &w);
+    let rows = |state: &AppState| state.win().palette.as_ref().unwrap().rows().iter().map(|row| match &row.value {
+        Value::Font(name) => name.clone(),
+        _ => panic!("only fonts are offered"),
+    }).collect::<Vec<_>>();
+    assert_eq!(rows(&state), ["", "Alpha", "Beta"]);
+    assert_eq!(state.win().palette.as_ref().unwrap().selected, 2);
+
+    // A file set by hand is offered too, so Enter at once changes nothing.
+    state.settings_mut().font = "Mine.ttf".into();
+    state.apply(Action::OpenPalette(Kind::Font), &w);
+    state.apply(families(), &w);
+    assert_eq!(rows(&state)[1], "Mine.ttf");
+    assert_eq!(state.win().palette.as_ref().unwrap().selected, 1);
+    state.apply(Action::SetFont("Alpha".into()), &w);
+    assert_eq!(state.settings().font, "Alpha");
+    assert!(state.win().palette.is_none());
 }
 
 /// The names on screen are looked for once, and again when files come or go.

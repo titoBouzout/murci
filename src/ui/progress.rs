@@ -230,7 +230,7 @@ mod tests {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         words(&state, &ctx, Vec::new());
         let has = |drawn: &[String], word: &str| drawn.iter().any(|text| text == word);
         let (idle, _) = click(&state, &ctx, PROGRESS_REST);
@@ -265,7 +265,7 @@ mod tests {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         words(&state, &ctx, Vec::new());
         click(&state, &ctx, PROGRESS_REST);
         let open = |state: &AppState| {
@@ -294,7 +294,7 @@ mod tests {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         let since = Instant::now().checked_sub(DELAY).unwrap();
         let long = "a very long name ".repeat(20);
         for (id, ended) in [(1, None), (2, Some(Ended::Failed("first line\nsecond ".repeat(30)))), (3, Some(Ended::Stopped))] {
@@ -330,7 +330,7 @@ mod tests {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         state.apply(Action::NewFile, &w);
         let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
         let version = state.docs[doc].version;
@@ -355,7 +355,7 @@ mod tests {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
-        crate::ui::icon::install(&ctx, None, &[]);
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
         drawn(&state, &ctx, 1.0);
         drawn(&state, &ctx, 1.0);
         state.apply(Action::NewFile, &w);

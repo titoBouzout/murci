@@ -724,6 +724,10 @@ pub enum Command {
     /// commands. Not a setting to type by hand — the point of a switcher is
     /// seeing the names you have.
     SelectColorScheme,
+    /// Pick the font of the text, of those installed.
+    SelectFont,
+    /// Dark, light, or as the desktop is.
+    SetAppearance(crate::user::settings::Appearance),
     /// Open the overrides of the scheme in force — Sublime's "Customize Color
     /// Scheme" — creating an empty one first.
     CustomizeColorScheme,
@@ -745,6 +749,8 @@ pub enum Command {
     /// listed under the line that says what it paints. The settings window
     /// picks them with a wheel; this is the same answers as text.
     OpenColors,
+    /// The same for the light look: `colors-light.json`.
+    OpenColorsLight,
     OpenKeymap,
     /// Open this platform's keymap overlay: what differs from `keymap.json` here.
     OpenOsKeymap,
@@ -1228,6 +1234,10 @@ impl Command {
             ("Open User Folder".into(), Command::OpenUserFolder),
             ("Acknowledgements".into(), Command::Acknowledgements),
             ("Select Color Scheme…".into(), Command::SelectColorScheme),
+            ("Select Font…".into(), Command::SelectFont),
+            ("Appearance: Dark".into(), Command::SetAppearance(crate::user::settings::Appearance::Dark)),
+            ("Appearance: Light".into(), Command::SetAppearance(crate::user::settings::Appearance::Light)),
+            ("Appearance: Follow the System".into(), Command::SetAppearance(crate::user::settings::Appearance::System)),
             ("Customize Color Scheme".into(), Command::CustomizeColorScheme),
             ("Syntax…".into(), Command::SyntaxPalette),
             (
@@ -1329,6 +1339,7 @@ impl Command {
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
             ("Edit Window Colors…".into(), Command::OpenColors),
+            ("Edit Window Colors (Light)…".into(), Command::OpenColorsLight),
             ("Edit Keymap…".into(), Command::OpenKeymap),
             (format!("Edit Keymap ({})…", crate::user::OS_NAME), Command::OpenOsKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
@@ -1991,6 +2002,12 @@ impl Command {
             "palette_accept" => Command::PaletteAccept,
 
             "select_color_scheme" => Command::SelectColorScheme,
+            "select_font" => Command::SelectFont,
+            "set_appearance" => Command::SetAppearance(match string("appearance")?.to_ascii_lowercase().as_str() {
+                "light" => crate::user::settings::Appearance::Light,
+                "system" => crate::user::settings::Appearance::System,
+                _ => crate::user::settings::Appearance::Dark,
+            }),
             "customize_color_scheme" | "customise_colour_scheme" => {
                 Command::CustomizeColorScheme
             }
@@ -2033,6 +2050,7 @@ impl Command {
             "open_editor_settings" => Command::OpenEditorSettings,
             "open_theme" => Command::OpenTheme,
             "open_colors" | "open_colours" => Command::OpenColors,
+            "open_colors_light" | "open_colours_light" => Command::OpenColorsLight,
             "open_keymap" => Command::OpenKeymap,
             "open_os_keymap" => Command::OpenOsKeymap,
             "open_mousemap" => Command::OpenMousemap,
@@ -3077,6 +3095,8 @@ impl Command {
                 false => Action::OpenPalette(crate::state::palette::Kind::Command),
             },
             Command::CustomizeColorScheme => Action::CustomizeColorScheme,
+            Command::SelectFont => Action::OpenPalette(crate::state::palette::Kind::Font),
+            Command::SetAppearance(appearance) => Action::SetAppearance(*appearance),
             Command::SelectColorScheme => {
                 Action::OpenPalette(crate::state::palette::Kind::ColorScheme)
             }
@@ -3130,6 +3150,7 @@ impl Command {
             Command::OpenEditorSettings => Action::OpenUserFile(crate::user::EDITOR),
             Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
             Command::OpenColors => Action::OpenUserFile(crate::user::COLORS),
+            Command::OpenColorsLight => Action::OpenUserFile(crate::user::COLORS_LIGHT),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenOsKeymap => Action::OpenUserFile(crate::user::KEYMAP_OS),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
@@ -3312,6 +3333,8 @@ mod tests {
             ("open_theme", Command::OpenTheme),
             ("open_colors", Command::OpenColors),
             ("open_colours", Command::OpenColors),
+            ("open_colors_light", Command::OpenColorsLight),
+            ("select_font", Command::SelectFont),
             ("select_color_scheme", Command::SelectColorScheme),
             ("customize_color_scheme", Command::CustomizeColorScheme),
             ("pick_scope_color", Command::PickScopeColor),
@@ -3369,6 +3392,7 @@ mod tests {
             crate::user::EDITOR,
             crate::user::THEME,
             crate::user::COLORS,
+            crate::user::COLORS_LIGHT,
             crate::user::KEYMAP,
             crate::user::KEYMAP_OS,
             crate::user::MOUSEMAP,

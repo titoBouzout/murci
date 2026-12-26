@@ -787,8 +787,9 @@ impl AppState {
     /// follows it there, as a step the settings window's Cancel takes back.
     pub(super) fn scheme_changed(&mut self, (scheme, errors): (ColorScheme, Vec<String>)) {
         if scheme.name != self.scheme.name {
-            self.settings_mut().color_scheme = scheme.name.clone();
-            self.touch_setting(SettingsGroup::Settings, "color_scheme".to_string());
+            let shade = self.theme.shade;
+            self.settings_mut().set_scheme(shade, scheme.name.clone());
+            self.touch_setting(SettingsGroup::Settings, Settings::scheme_field(shade).to_string());
         }
         self.scheme = scheme;
         self.scheme_errors = errors;
@@ -802,7 +803,8 @@ impl AppState {
         let name = self.scheme.custom_name().to_string();
         // Editing the customization of a scheme as shipped is asking to see it.
         if name != self.scheme.name {
-            self.settings_mut().color_scheme = name.clone();
+            let shade = self.theme.shade;
+            self.settings_mut().set_scheme(shade, name.clone());
             self.show_scheme(&name);
         }
         let overrides = self.scheme.custom.clone();

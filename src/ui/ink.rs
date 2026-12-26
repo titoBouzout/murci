@@ -104,7 +104,7 @@ mod tests {
     /// The ink of every text drawn by `add`, in pixels, as egui snaps it.
     fn inks(scale: f32, mut add: impl FnMut(&mut egui::Ui)) -> Vec<Rect> {
         let ctx = egui::Context::default();
-        icon::install(&ctx, None, &[]);
+        icon::install(&ctx, &Default::default(), &[]);
         ctx.set_pixels_per_point(scale);
         crate::testing::frame(&ctx, Default::default(), |_| {});
         let out = crate::testing::frame(&ctx, Default::default(), &mut add);

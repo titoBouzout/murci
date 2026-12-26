@@ -321,8 +321,8 @@ mod tests {
         let view = state.active_tab_id().unwrap();
         let selected = |state: &AppState, what: &str, settings: bool, background: Color32| {
             let ctx = egui::Context::default();
-            crate::ui::icon::install(&ctx, None, &[]);
-            state.theme().apply(&ctx);
+            crate::ui::icon::install(&ctx, &Default::default(), &[]);
+            state.theme().apply(&ctx, false);
             // The palette fades in, and no time passes here.
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
             let frame = |events: Vec<egui::Event>| {

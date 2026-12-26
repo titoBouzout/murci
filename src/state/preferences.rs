@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::user::session::ViewPrefs;
+use crate::user::settings::Appearance;
 
 impl AppState {
     /// Every one of the user's files, read here and now: startup, before the
@@ -89,7 +90,7 @@ impl AppState {
                 Read::Settings(crate::user::settings::Read { settings: self.settings.clone(), errors: none(), unreadable: Vec::new() })
             }
             UserFile::Theme => Read::Theme(self.theme.metrics.clone(), none()),
-            UserFile::Colors => Read::Colors(self.theme.colors.clone(), none()),
+            UserFile::Colors(shade) => Read::Colors(shade, self.theme.colors(shade).clone(), none()),
             UserFile::Keymap => Read::Keymap(self.keymaps.clone()),
             UserFile::Menus => Read::Menus(self.menus.clone()),
             UserFile::LanguageTool => Read::LanguageTool((*self.language_tool).clone(), none()),
@@ -108,7 +109,7 @@ impl AppState {
         match kind {
             UserFile::Settings => Held::Settings(self.settings.clone()),
             UserFile::Theme => Held::Metrics(self.theme.metrics.clone()),
-            UserFile::Colors => Held::Colors(self.theme.colors.clone()),
+            UserFile::Colors(shade) => Held::Colors(self.theme.colors(shade).clone()),
             UserFile::LanguageTool => Held::LanguageTool(self.language_tool.clone()),
             UserFile::Lsp => Held::Lsp(self.lsp_settings.clone()),
             UserFile::Git => Held::Git(self.git_settings.clone()),
@@ -201,7 +202,7 @@ impl AppState {
                 self.recolour_since(&was, w);
             }
             Read::Theme(metrics, errors) => self.put_metrics(metrics, errors),
-            Read::Colors(colors, errors) => self.put_colors(colors, errors),
+            Read::Colors(shade, colors, errors) => self.put_colors(shade, colors, errors),
             Read::Keymap(keymaps) => self.keymaps = keymaps,
             Read::Menus(menus) => self.menus = menus,
             Read::LanguageTool(config, _) => self.set_language_tool(config, w),
@@ -230,7 +231,6 @@ impl AppState {
             .or_else(|| self.menus.errors.first())
             .or_else(|| self.settings_errors.first())
             .or_else(|| self.metrics_errors.first())
-            .or_else(|| self.colors_errors.first())
             .or_else(|| self.scheme_errors.first())
             .or_else(|| self.answers_errors.values().flatten().next())
             .cloned()
@@ -263,15 +263,15 @@ impl AppState {
     /// reading one of them used to re-parse the other's `.tmTheme` and run its
     /// seventy selectors over every window of highlights in every open
     /// document — for a change to the colour of the status line.
-    pub(super) fn put_colors(&mut self, colors: crate::user::colors::Colors, errors: Vec<String>) {
+    pub(super) fn put_colors(&mut self, shade: Shade, colors: crate::user::colors::Colors, errors: Vec<String>) {
         // The file has just spoken, so the baseline is what it said and the
         // clock stops: a read must not come back round as a write, or a
         // hand-edited `colors.json` would be rewritten in our own order a
         // moment after the user saved it (the sixth rule).
-        self.colors_known = colors.clone();
-        self.colors_touched = None;
-        self.theme.colors = colors;
-        self.colors_errors = errors;
+        self.colors_known[shade as usize] = colors.clone();
+        self.colors_touched[shade as usize] = None;
+        *self.theme.colors_mut(shade) = colors;
+        self.answers_errors.insert(crate::user::UserFile::Colors(shade), errors);
         self.theme_rev += 1;
     }
 
@@ -281,7 +281,7 @@ impl AppState {
     /// is re-coloured — so the cost is paid when the answer to "what colour is
     /// this scope" actually changed, and at no other read of any other file.
     pub(super) fn reload_scheme(&mut self) {
-        let name = self.settings.color_scheme.clone();
+        let name = self.settings.scheme(self.theme.shade).to_string();
         self.show_scheme(&name);
     }
 
@@ -364,8 +364,9 @@ impl AppState {
     /// read (or edited) at. Two numbers rather than one because they move for
     /// different reasons: picking a scheme changes the first, and picking a
     /// colour in the settings window changes the second.
-    pub fn style_key(&self) -> (u64, u64) {
-        (self.scheme.key, self.theme_rev)
+    /// And whether the desktop decides, which egui is told with them.
+    pub fn style_key(&self) -> (u64, u64, bool) {
+        (self.scheme.key, self.theme_rev, self.follows_system())
     }
 
     /// Put back the scheme the settings name.
@@ -524,29 +525,11 @@ impl AppState {
         map.resolve(self.scheme.key, |stacks| self.scheme.palette(&mut self.stack_colors, stacks));
     }
 
-    /// The file has been read (or read again): this is what the editor is.
-    ///
-    /// One set of preferences for the program, so there is nothing to merge
-    /// and nothing to rebase — the file says what it says. What survives a
-    /// read is what a *view* has said for itself (`EditorView::prefs`), which
-    /// is not in this file at all: a tab you wrapped by hand stays wrapped
-    /// when the default changes underneath it, and a tab that never disagreed
-    /// follows the new answer without being told.
-    /// Read the two preference files and take what they say.
-    ///
-    /// The one place `Settings::load` is called, because a read has two
-    /// results and both have to be kept: what the files said, and which of
-    /// them could not be read at all. The second is what stops
-    /// `sync_settings` writing the defaults over a file the user is halfway
-    /// through hand-editing — see [`crate::user::settings::Read`].
-    /// The face to draw with, or `None` while nobody has read one yet.
-    ///
-    /// The name is what it is the answer *for*, which is how the frame loop
-    /// knows whether the atlas it built is still the one the settings ask for.
-    pub fn font_face(&self) -> Option<(&str, Option<&std::sync::Arc<Vec<u8>>>)> {
-        self.font_face
-            .as_ref()
-            .map(|(name, data)| (name.as_str(), data.as_ref()))
+    /// The faces in force and what was asked for them, or `None` until the
+    /// first answer: how the frame loop knows whether the atlas it built is
+    /// still the one the settings ask for.
+    pub fn font_faces(&self) -> Option<&(crate::workers::fonts::Wanted, crate::workers::fonts::Faces)> {
+        self.font_faces.as_ref()
     }
 
     /// The fonts found for characters nothing else could draw, in the order
@@ -561,26 +544,55 @@ impl AppState {
     /// queue one read per letter.
     pub fn sync_font(&mut self, w: &Workers) {
         // Compared before anything is built: this runs every frame, and every
-        // frame the answer is "the face in hand is the one asked for". Only
-        // the two paths past this point allocate.
-        let want = self.settings().font.trim();
-        if self.font_face.as_ref().is_some_and(|(name, _)| name == want) {
+        // frame the answer is "the faces in hand are the ones asked for".
+        if self.font_faces.as_ref().is_some_and(|(wanted, _)| wanted.is_of(&self.settings)) {
             return;
         }
-        // Nothing named is answered here rather than by a worker: it is the
-        // ordinary case — nobody has asked for a font — and a round trip to
-        // learn that an empty string names no file is a round trip to learn
-        // nothing.
-        if want.is_empty() {
-            self.font_face = Some((String::new(), None));
+        let wanted = crate::workers::fonts::Wanted::of(&self.settings);
+        // The ordinary case, nobody having asked for a font, needs no worker.
+        if wanted.is_none() {
+            self.font_faces = Some((wanted, Default::default()));
             return;
         }
         if self.font_inflight {
             return;
         }
-        let want = want.to_string();
         self.font_inflight = true;
-        w.fs.read_font(want);
+        crate::workers::fonts::read(&w.actions, wanted);
+    }
+
+    /// Whether the desktop decides which look is worn.
+    pub fn follows_system(&self) -> bool {
+        self.settings.appearance == Appearance::System
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn system_is_light(&self) -> Option<bool> {
+        self.system_is_light
+    }
+
+    /// Wear the look the settings ask for. Once a frame, before anything is
+    /// drawn, so every way it can change is covered. A desktop that says
+    /// nothing is a dark one.
+    pub fn sync_appearance(&mut self) {
+        let shade = match (self.settings.appearance, self.system_is_light) {
+            (Appearance::Light, _) | (Appearance::System, Some(true)) => Shade::Light,
+            _ => Shade::Dark,
+        };
+        if shade != self.theme.shade {
+            self.theme.shade = shade;
+            self.theme_rev += 1;
+            self.reload_scheme();
+        }
+    }
+
+    /// Open the palette a list was asked for, if its window still waits for it.
+    pub(super) fn list_arrived(&mut self, palette: palette::Palette) {
+        if let Some((_, window)) = self.list_asked.take_if(|(kind, _)| *kind == palette.kind)
+            && let Some(win) = self.win_by_mut(window)
+        {
+            win.palette = Some(palette);
+        }
     }
 
     /// The preference files the last read could not parse, which must be left
@@ -600,6 +612,14 @@ impl AppState {
         }
     }
 
+    /// The file has been read (or read again): this is what the editor is.
+    ///
+    /// One set of preferences for the program, so there is nothing to merge
+    /// and nothing to rebase — the file says what it says. What survives a
+    /// read is what a *view* has said for itself (`EditorView::prefs`), which
+    /// is not in this file at all: a tab you wrapped by hand stays wrapped
+    /// when the default changes underneath it, and a tab that never disagreed
+    /// follows the new answer without being told.
     pub(super) fn apply_settings(&mut self, settings: Settings) {
         // Nothing has been read yet, so this read is where the scheme is first
         // asked for.
@@ -624,7 +644,7 @@ impl AppState {
         // thing to say about them — *which* scheme — so the scheme is re-read
         // when that answer moved and the other two are left alone. A read of
         // `settings.json` is not news about `theme.json`.
-        if first || was.color_scheme != self.settings.color_scheme {
+        if first || was.scheme(self.theme.shade) != self.settings.scheme(self.theme.shade) {
             self.reload_scheme();
         }
         // Nothing to push at the views: they read the answer through `pref`,
@@ -669,9 +689,12 @@ impl AppState {
         // And the colours, which the settings window drags a wheel through:
         // the same shape again, so a hue being dragged is one write when the
         // hand stops rather than one per frame.
-        if self.theme.colors != self.colors_known {
-            self.colors_known = self.theme.colors.clone();
-            self.colors_touched = Some(std::time::Instant::now());
+        for shade in Shade::ALL {
+            let known = &mut self.colors_known[shade as usize];
+            if self.theme.colors(shade) != known {
+                *known = self.theme.colors(shade).clone();
+                self.colors_touched[shade as usize] = Some(std::time::Instant::now());
+            }
         }
         // A zoom is a stream of steps and a drag on the sidebar is a stream of
         // widths; one write per frame each would be both files rewritten sixty
@@ -691,13 +714,14 @@ impl AppState {
             self.metrics_touched = None;
             self.save_metrics(w);
         }
-        let colors_left = self
-            .colors_touched
-            .and_then(|at| SETTINGS_SETTLE.checked_sub(at.elapsed()));
-        if self.colors_touched.is_some() && colors_left.is_none() {
-            self.colors_touched = None;
-            self.save_colors(w);
-        }
+        let colors_left = Shade::ALL.map(|shade| {
+            let left = SETTINGS_SETTLE.checked_sub(self.colors_touched[shade as usize]?.elapsed());
+            if left.is_none() {
+                self.colors_touched[shade as usize] = None;
+                self.save_colors(shade, w);
+            }
+            left
+        });
         // And the four the settings window edits that nothing else writes on a
         // stream. One clock for the set, because a drag is in one of them at a
         // time; each is written once, and only if it is in the set.
@@ -710,8 +734,9 @@ impl AppState {
                 self.save_user_file(file, w);
             }
         }
-        [settings_left, metrics_left, colors_left, user_left]
+        [settings_left, metrics_left, user_left]
             .into_iter()
+            .chain(colors_left)
             .flatten()
             .min()
     }
@@ -775,8 +800,11 @@ impl AppState {
     /// out in — a colour picked and the editor closed a moment later is a
     /// colour that would otherwise never reach the file. The preferences are
     /// not here because `App::on_exit` writes those whatever happened.
-    pub fn unwritten(&self) -> (bool, bool) {
-        (self.metrics_touched.is_some(), self.colors_touched.is_some())
+    pub fn unwritten(&self) -> (bool, Vec<Shade>) {
+        (
+            self.metrics_touched.is_some(),
+            Shade::ALL.into_iter().filter(|shade| self.colors_touched[*shade as usize].is_some()).collect(),
+        )
     }
 
     /// The same question for the four the settings window edits: which of them
@@ -840,13 +868,13 @@ impl AppState {
     /// the way.
     /// The interface's colours, off the UI thread and marked as ours, exactly
     /// as the geometry beside it is.
-    pub(super) fn save_colors(&mut self, w: &Workers) {
-        let colors = self.theme.colors.clone();
+    pub(super) fn save_colors(&mut self, shade: Shade, w: &Workers) {
+        let colors = self.theme.colors(shade).clone();
         let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match colors.save() {
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match colors.save(shade) {
             Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
             Err(err) => {
-                task.fail(format!("colors.json: {err}"));
+                task.fail(format!("{}: {err}", shade.file()));
             }
         } });
     }
@@ -861,8 +889,8 @@ impl AppState {
     /// colour is still being dragged. The first frame asks too: an install
     /// puts the default file back.
     pub fn sync_icon(&mut self, w: &Workers) {
-        let plate = self.theme.colors.icon;
-        if self.icon_drawing || self.colors_touched.is_some() || self.icon.as_ref().is_some_and(|(drawn, _)| *drawn == plate) {
+        let plate = self.theme.icon;
+        if self.icon_drawing || self.colors_touched[self.theme.shade as usize].is_some() || self.icon.as_ref().is_some_and(|(drawn, _)| *drawn == plate) {
             return;
         }
         self.icon_drawing = true;
@@ -1009,12 +1037,13 @@ impl AppState {
     }
 
     pub(super) fn set_color_scheme(&mut self, name: String) {
-                self.schemes_asked = None;
+                self.list_asked = None;
                 // Through the settings, not around them: the scheme in force
                 // *is* `editor.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
-                self.settings_mut().color_scheme = name.clone();
+                let shade = self.theme.shade;
+                self.settings_mut().set_scheme(shade, name.clone());
                 // Said once it is read, by `SchemeLoaded`.
                 self.scheme_wanted = Some((name, true));
     }
@@ -1232,16 +1261,14 @@ impl AppState {
                 self.set_status(format!("{setting} is {now} in {syntax}"));
     }
 
-    pub(super) fn font_read(&mut self, name: String, data: Option<Vec<u8>>) {
-                // The flag first, before the guard that can drop this: it is
-                // the whole of the coalescing, and a way out of here that
-                // leaves it standing is a font that can never be asked for
-                // again. `Action::Matched` had exactly that bug.
-                self.font_inflight = false;
-                // A reply about a name the user has typed past is not an
-                // answer to what the settings now say; the frame asks again.
-                if self.settings().font.trim() == name {
-                    self.font_face = Some((name, data.map(std::sync::Arc::new)));
-                }
+    pub(super) fn font_read(&mut self, wanted: crate::workers::fonts::Wanted, faces: crate::workers::fonts::Faces) {
+        // The flag first: a way out of here that leaves it standing is a font
+        // that can never be asked for again.
+        self.font_inflight = false;
+        // A reply about a name the user has typed past is not an answer to what
+        // the settings now say; the frame asks again.
+        if wanted.is_of(&self.settings) {
+            self.font_faces = Some((wanted, faces));
+        }
     }
 }

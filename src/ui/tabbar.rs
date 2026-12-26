@@ -941,7 +941,7 @@ mod tests {
                 state.apply(Action::FileLoaded { path: root.join(name), text: "text".into(), disk: None }, &w);
             }
             let ctx = egui::Context::default();
-            crate::ui::icon::install(&ctx, None, &[]);
+            crate::ui::icon::install(&ctx, &Default::default(), &[]);
             let clock = std::cell::Cell::new(0.0);
             let frame = |state: &mut crate::state::AppState, events: Vec<Event>| {
                 clock.set(clock.get() + 0.1);

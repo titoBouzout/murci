@@ -1,4 +1,4 @@
-//! `theme/colors.json`: what the *editor* is drawn in — every colour of it.
+//! `theme/colors.json` and `theme/colors-light.json`: what the *editor* is drawn in — every colour of it.
 //! The sidebar, the tab strip, the status line, the menus, the gutter, the
 //! caret, the band under the line you are on, the hairlines between one
 //! section and the next, and the page the document sits on.
@@ -9,7 +9,10 @@
 //! code, and it has no opinion whatsoever about the window around it. Picking
 //! a different one does not move a single colour in this file.
 //!
-//! The defaults are here, in the table below, and the built-in file names
+//! One file for the dark mode and one for the light: the same names, over
+//! defaults of their own (`Shade`).
+//!
+//! The defaults are here, in the table below, and the built-in files name
 //! every one of them. A colour missing from a hand-edited file falls
 //! back to the table, so a file with three lines in it is a file with three
 //! opinions in it.
@@ -25,6 +28,27 @@ use egui::Color32;
 use serde::Serialize;
 
 pub const DEFAULT_COLORS: &str = include_str!("../../assets/theme/colors.json");
+pub const DEFAULT_COLORS_LIGHT: &str = include_str!("../../assets/theme/colors-light.json");
+
+/// Which of the two looks: each has window colors and a color scheme of its own.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub enum Shade {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Shade {
+    pub const ALL: [Shade; 2] = [Shade::Dark, Shade::Light];
+
+    /// The file its window colors are in.
+    pub fn file(self) -> &'static str {
+        match self {
+            Shade::Dark => super::COLORS,
+            Shade::Light => super::COLORS_LIGHT,
+        }
+    }
+}
 
 /// One colour of the interface: the name it goes by in the file, the field it
 /// lands in, and the line that says what it paints.
@@ -37,7 +61,7 @@ macro_rules! colors {
     // to let it through. The alpha is part of the default the same way it is
     // part of a `#rrggbbaa` in the file, so there is one place a colour is
     // said.
-    ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal $($a:literal)?;)*) => {
+    ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal $($a:literal)?, $lr:literal $lg:literal $lb:literal $($la:literal)?;)*) => {
         /// The colours of the interface. One set for the editor, held on the
         /// `Theme` and cheap to clone — a list of `Color32`s.
         #[derive(Clone, Debug, PartialEq)]
@@ -59,15 +83,13 @@ macro_rules! colors {
                 }
             }
 
-        }
-
-        impl Default for Colors {
-            /// The editor's own palette. Written down here rather than worked
+            /// The editor's own palettes. Written down here rather than worked
             /// out from anything: the window is not a function of what the
             /// code is coloured with.
-            fn default() -> Colors {
-                Colors {
-                    $($field: colors!(@color $r $g $b $($a)?),)*
+            pub fn built_in(shade: Shade) -> Colors {
+                match shade {
+                    Shade::Dark => Colors { $($field: colors!(@color $r $g $b $($a)?),)* },
+                    Shade::Light => Colors { $($field: colors!(@color $lr $lg $lb $($la)?),)* },
                 }
             }
         }
@@ -90,25 +112,25 @@ macro_rules! colors {
 }
 
 colors! {
-    bg = "bg", "Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.", 0x1e 0x20 0x24;
-    chrome = "chrome", "Background of menus, dialogs, the status line and the fields of the settings page.", 0x25 0x28 0x2d;
-    chrome_active = "chrome_active", "Background of buttons, and of items under the pointer.", 0x2e 0x32 0x38;
-    sidebar = "sidebar", "Background of the sidebar.", 0x1a 0x1c 0x20;
-    tabbar = "tabbar", "Background of the tab bar.", 0x18 0x1a 0x1e;
-    tooltip = "tooltip", "Background of tooltips.", 0x36 0x3b 0x42;
-    border = "border", "Lines between parts of the window.", 0x14 0x16 0x19;
-    text = "text", "Interface text. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4;
-    text_dim = "text_dim", "Secondary interface text, and the outline of fields on the settings page.", 0x7d 0x84 0x90;
-    accent = "accent", "What is active: the current tab, the focused field, the visible part of the minimap.", 0x56 0x9c 0xd6;
-    selection = "selection", "Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d;
-    error = "error", "Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.", 0xe0 0x6c 0x75;
-    warning = "warning", "Warnings.", 0xe5 0xc0 0x7b;
-    info = "info", "Informational messages from a language server.", 0x61 0xaf 0xef;
-    hint = "hint", "Hints from a language server.", 0x7d 0x84 0x90;
-    invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a;
-    grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e;
-    occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e;
-    icon = "icon", "Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.", 0x54 0x60 0xe6;
+    bg = "bg", "Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.", 0x1e 0x20 0x24, 0xff 0xff 0xff;
+    chrome = "chrome", "Background of menus, dialogs, the status line and the fields of the settings page.", 0x25 0x28 0x2d, 0xf3 0xf4 0xf6;
+    chrome_active = "chrome_active", "Background of buttons, and of items under the pointer.", 0x2e 0x32 0x38, 0xe2 0xe5 0xea;
+    sidebar = "sidebar", "Background of the sidebar.", 0x1a 0x1c 0x20, 0xec 0xee 0xf1;
+    tabbar = "tabbar", "Background of the tab bar.", 0x18 0x1a 0x1e, 0xe4 0xe7 0xeb;
+    tooltip = "tooltip", "Background of tooltips.", 0x36 0x3b 0x42, 0xff 0xff 0xff;
+    border = "border", "Lines between parts of the window.", 0x14 0x16 0x19, 0xcf 0xd3 0xda;
+    text = "text", "Interface text. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4, 0x2b 0x2f 0x36;
+    text_dim = "text_dim", "Secondary interface text, and the outline of fields on the settings page.", 0x7d 0x84 0x90, 0x5f 0x67 0x73;
+    accent = "accent", "What is active: the current tab, the focused field, the visible part of the minimap.", 0x56 0x9c 0xd6, 0x1f 0x6f 0xc2;
+    selection = "selection", "Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d, 0xbc 0xd6 0xf2;
+    error = "error", "Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.", 0xe0 0x6c 0x75, 0xc4 0x31 0x3d;
+    warning = "warning", "Warnings.", 0xe5 0xc0 0x7b, 0x9a 0x67 0x00;
+    info = "info", "Informational messages from a language server.", 0x61 0xaf 0xef, 0x16 0x68 0xb8;
+    hint = "hint", "Hints from a language server.", 0x7d 0x84 0x90, 0x5f 0x67 0x73;
+    invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a, 0x9a 0x5a 0x1e;
+    grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e, 0x2a 0x7f 0x74;
+    occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e, 0x5b 0x8c 0x00;
+    icon = "icon", "Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.", 0x54 0x60 0xe6, 0x54 0x60 0xe6;
 }
 
 impl Colors {
@@ -133,16 +155,16 @@ impl Colors {
     }
 
 
-    /// The defaults, then `colors.json` over them. One that will not parse
+    /// The defaults, then the user's file over them. One that will not parse
     /// leaves `last` standing.
-    pub fn load(last: &Colors) -> (Colors, Vec<String>) {
-        let mut colors = Colors::default();
-        let text = match super::colors_path().map(std::fs::read_to_string) {
+    pub fn load(shade: Shade, last: &Colors) -> (Colors, Vec<String>) {
+        let mut colors = Colors::built_in(shade);
+        let text = match super::path_for(shade.file()).map(std::fs::read_to_string) {
             Some(Ok(text)) => text,
-            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.clone(), vec![format!("colors.json: {err}")]),
+            Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => return (last.clone(), vec![format!("{}: {err}", shade.file())]),
             _ => return (colors, Vec::new()),
         };
-        match rules(&text) {
+        match rules(shade, &text) {
             Ok((named, errors)) => {
                 colors.with(&named);
                 (colors, errors)
@@ -155,12 +177,12 @@ impl Colors {
     /// it: the watcher is about to report this write, and recognising it by
     /// its contents is what keeps the editor from reading its own answer back
     /// over the colour the user just picked.
-    pub fn save(&self) -> Result<(std::path::PathBuf, String), String> {
-        let path = super::colors_path().ok_or("no config directory")?;
-        let defaults = Colors::default();
-        let text = super::save_answers(super::COLORS, Some(path.clone()), self, &defaults, Colors::DOCS, |text| {
-            let mut held = Colors::default();
-            if let Ok((named, _)) = rules(text) {
+    pub fn save(&self, shade: Shade) -> Result<(std::path::PathBuf, String), String> {
+        let path = super::path_for(shade.file()).ok_or("no config directory")?;
+        let defaults = Colors::built_in(shade);
+        let text = super::save_answers(shade.file(), Some(path.clone()), self, &defaults, Colors::DOCS, |text| {
+            let mut held = Colors::built_in(shade);
+            if let Ok((named, _)) = rules(shade, text) {
                 held.with(&named);
             }
             held
@@ -172,19 +194,19 @@ impl Colors {
 /// The colours a text names, and what is wrong with the rest of it. `Err` when
 /// it cannot be read as a whole.
 #[allow(clippy::type_complexity)]
-fn rules(text: &str) -> Result<(Vec<(String, Color32)>, Vec<String>), String> {
+fn rules(shade: Shade, text: &str) -> Result<(Vec<(String, Color32)>, Vec<String>), String> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    let map: std::collections::BTreeMap<String, String> = super::jsonc::from_str(text).map_err(|err| format!("colors.json: {err}"))?;
+    let map: std::collections::BTreeMap<String, String> = super::jsonc::from_str(text).map_err(|err| format!("{}: {err}", shade.file()))?;
     for (key, value) in map {
         // The name first: a typo in it is the more useful complaint, and a
         // line with two things wrong is worth one answer, not the second one.
         if !Colors::DOCS.iter().any(|(name, _)| *name == key) {
-            errors.push(format!("colors.json: nothing is called `{key}`"));
+            errors.push(format!("{}: nothing is called `{key}`", shade.file()));
             continue;
         }
         let Some(color) = parse(&value) else {
-            errors.push(format!("colors.json: `{key}` is not a colour: {value}"));
+            errors.push(format!("{}: `{key}` is not a colour: {value}", shade.file()));
             continue;
         };
         out.push((key, color));
@@ -263,7 +285,7 @@ mod tests {
     /// Every colour is described, nothing twice, nothing that does not exist.
     #[test]
     fn every_color_is_documented() {
-        super::super::assert_documented(&Colors::default(), Colors::DOCS);
+        super::super::assert_documented(&Colors::built_in(Shade::Dark), Colors::DOCS);
     }
 
     /// The template *is* the defaults, written by the same function that
@@ -271,29 +293,62 @@ mod tests {
     /// the editor draws with.
     #[test]
     fn the_template_is_the_defaults() {
-        super::super::expect_asset(
-            "assets/theme/colors.json",
-            DEFAULT_COLORS,
-            &crate::user::documented(&Colors::default(), Colors::DOCS).unwrap(),
-        );
-        let (named, errors) = rules(DEFAULT_COLORS).unwrap();
-        assert!(errors.is_empty(), "{errors:?}");
-        let mut colors = Colors::default();
-        colors.with(&named);
-        assert_eq!(colors, Colors::default(), "the template is not the table");
+        for (shade, text) in [(Shade::Dark, DEFAULT_COLORS), (Shade::Light, DEFAULT_COLORS_LIGHT)] {
+            super::super::expect_asset(
+                &format!("assets/{}", shade.file()),
+                text,
+                &crate::user::documented(&Colors::built_in(shade), Colors::DOCS).unwrap(),
+            );
+            let (named, errors) = rules(shade, text).unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            // Over the other one's, so a colour the file leaves out shows.
+            let mut colors = Colors::built_in(Shade::ALL[1 - shade as usize]);
+            colors.with(&named);
+            assert_eq!(colors, Colors::built_in(shade), "the template is not the table");
+        }
+    }
+
+    /// In both looks, text can be read on everything it is written on.
+    #[test]
+    fn text_stands_out_from_what_is_behind_it() {
+        fn luminance(color: Color32) -> f32 {
+            let [r, g, b] = [color.r(), color.g(), color.b()].map(egui::ecolor::linear_f32_from_gamma_u8);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for shade in Shade::ALL {
+            let colors = Colors::built_in(shade);
+            for (name, behind) in [
+                ("bg", colors.bg),
+                ("chrome", colors.chrome),
+                ("chrome_active", colors.chrome_active),
+                ("sidebar", colors.sidebar),
+                ("tabbar", colors.tabbar),
+                ("tooltip", colors.tooltip),
+                ("selection", colors.selection),
+            ] {
+                assert!(contrast(colors.text, behind) >= 4.5, "{shade:?} text on {name}");
+            }
+            for (name, written) in [("text_dim", colors.text_dim), ("error", colors.error), ("warning", colors.warning), ("info", colors.info)] {
+                assert!(contrast(written, colors.chrome) >= 3.0, "{shade:?} {name}");
+            }
+        }
     }
 
     /// A file with three lines in it is a file with three opinions in it:
     /// what it does not name is the table, not black.
     #[test]
     fn a_file_says_only_what_it_names() {
-        let (named, errors) = rules("{ \"sidebar\": \"#101010\" }").unwrap();
+        let (named, errors) = rules(Shade::Dark, "{ \"sidebar\": \"#101010\" }").unwrap();
         assert!(errors.is_empty(), "{errors:?}");
-        let mut colors = Colors::default();
+        let mut colors = Colors::built_in(Shade::Dark);
         colors.with(&named);
         assert_eq!(colors.sidebar, Color32::from_rgb(0x10, 0x10, 0x10));
-        assert_eq!(colors.bg, Colors::default().bg);
-        assert_eq!(colors.text, Colors::default().text);
+        assert_eq!(colors.bg, Colors::built_in(Shade::Dark).bg);
+        assert_eq!(colors.text, Colors::built_in(Shade::Dark).text);
     }
 
     /// A hand-edited file says what it says, and a typo in it is reported
@@ -301,10 +356,11 @@ mod tests {
     #[test]
     fn a_file_names_colours_and_a_typo_is_reported() {
         let (named, errors) = rules(
+            Shade::Dark,
             "{ \"bg\": \"#102030\", \"sidbar\": \"#000\", \"border\": \"nope\" }",
         )
         .expect("the file is whole");
-        let mut colors = Colors::default();
+        let mut colors = Colors::built_in(Shade::Dark);
         colors.with(&named);
         assert_eq!(colors.bg, Color32::from_rgb(0x10, 0x20, 0x30));
         assert_eq!(errors.len(), 2, "{errors:?}");

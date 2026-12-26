@@ -2050,6 +2050,7 @@ dependencies = [
  "encoding_rs",
  "ferroni",
  "flate2",
+ "fontique",
  "getrandom",
  "globset",
  "icu_normalizer",

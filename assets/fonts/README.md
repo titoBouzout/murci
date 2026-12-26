@@ -1,7 +1,10 @@
 # Fonts
 
-Drop a font file in this folder — `.ttf` or `.otf` — and name it in
-`settings/editor.json`, or in the settings window:
+A font installed on this machine is chosen by its name: **Select Font…** in the
+palette lists them, and `font` in `settings/editor.json` holds the answer.
+
+To use one that is not installed, drop its file in this folder — `.ttf`, `.otf`
+or `.ttc` — and name that instead:
 
 ```jsonc
 {
@@ -10,14 +13,14 @@ Drop a font file in this folder — `.ttf` or `.otf` — and name it in
 }
 ```
 
-A path works too, if the font you want is already installed somewhere on this
-machine:
+A path works too. A file that holds several fonts takes a number after it, so
+`"msyh.ttc#2"` is its second.
 
-```jsonc
-{
-  "font": "/usr/share/fonts/TTF/FiraCode-Regular.ttf",
-}
-```
+`font_weight` is how heavy it is drawn, from 100 to 900: the nearest the font
+has, or exactly that where the font is variable.
+
+`font_fallback` is a font for the characters neither that one nor the built-in
+ones have, such as Chinese, named the same way.
 
 Empty — the default — is the font that ships with the editor, which is the
 answer that needs nothing installed.
