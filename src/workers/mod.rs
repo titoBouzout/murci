@@ -46,6 +46,8 @@ pub struct Workers {
     /// The other windows: who holds which file open, so no file is ever held
     /// by two of them.
     pub ipc: ipc::IpcHandle,
+    /// Has the system ask for an administrator, so a test puts another here.
+    pub administrator: fs::WriteAsAdministrator,
     /// Which virtual desktop each window is on.
     pub desktops: desktops::DesktopsHandle,
     /// Kept so the UI can push synthetic actions (e.g. from a file dialog).
@@ -93,6 +95,7 @@ impl Workers {
         });
         let desktops = desktops::spawn(tx.clone());
         let workers = Workers {
+            administrator: fs::write_as_administrator,
             fs: fs::spawn(tx.clone()),
             find: find::spawn(tx.clone()),
             highlight: highlight::spawn(tx.clone()),

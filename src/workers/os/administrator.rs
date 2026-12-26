@@ -70,13 +70,17 @@ end run";
     /// once it has been allowed, for what it answers to be held while it is
     /// written; a Mac says nothing until it is over, so there it is never.
     pub fn write<T>(text: &Path, path: &Path, begun: impl FnOnce() -> T) -> io::Result<()> {
+        write_by(&crate::launch::program()?, text, path, begun)
+    }
+
+    pub(super) fn write_by<T>(murci: &Path, text: &Path, path: &Path, begun: impl FnOnce() -> T) -> io::Result<()> {
         let mut asked = crate::workers::program::quiet(ASKS);
         #[cfg(target_os = "macos")]
         asked.args(["-e", SCRIPT]);
         // Never on the terminal the editor was started from.
         #[cfg(not(target_os = "macos"))]
         asked.arg("--disable-internal-agent");
-        asked.arg(crate::launch::program()?).arg(WRITE).arg(text).arg(path);
+        asked.arg(murci).arg(WRITE).arg(text).arg(path);
         run(asked, begun)
     }
 
@@ -142,6 +146,37 @@ mod tests {
 
         assert_ne!(write_for(&folder.join("nothing"), &path), 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n", "left as it was");
+    }
+
+    /// A file of ours that we may not write, in a folder we may not write in.
+    #[test]
+    #[ignore = "asks for an administrator's password; run with `make administrator`"]
+    fn a_real_administrator_writes_what_we_may_not() {
+        use std::os::unix::fs::MetadataExt as _;
+        let murci = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/murci");
+        assert!(murci.exists(), "`make administrator` builds it first");
+        let root = crate::testing::temp_path("denied");
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (text, path) = (root.join("text"), folder.join("file"));
+        std::fs::write(&text, "new\n").unwrap();
+        std::fs::write(&path, "old\n").unwrap();
+        let owner = path.metadata().unwrap().uid();
+        let allow = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        allow(&path, 0o444);
+        allow(&folder, 0o555);
+        let refused = std::fs::write(&path, "ours\n").map_err(|why| why.kind());
+        let mut is_begun = false;
+        let written = write_by(&murci, &text, &path, || is_begun = true);
+        let now = std::fs::read_to_string(&path).unwrap();
+        let held = path.metadata().unwrap();
+        // For the folder of the tests to be deleted.
+        allow(&folder, 0o755);
+        assert_eq!(refused, Err(io::ErrorKind::PermissionDenied));
+        written.unwrap();
+        assert_eq!(now, "new\n");
+        assert_eq!((held.uid(), held.mode() & 0o777), (owner, 0o444), "still ours, and as it was");
+        assert_eq!(is_begun, !cfg!(target_os = "macos"));
     }
 
     /// Run through a stand-in for the program that asks.

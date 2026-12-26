@@ -1608,7 +1608,7 @@ impl AppState {
         let (text, encoding) = (doc.text.clone(), doc.encoding);
         self.saving.insert(self.next_save, Saving { path: path.clone(), state, text, encoding, is_left: false, strays: Vec::new() });
         match as_administrator {
-            true => crate::workers::fs::write_as_administrator(&w.actions, self.next_save, path, doc.text.clone(), doc.encoding),
+            true => (w.administrator)(&w.actions, self.next_save, path, doc.text.clone(), doc.encoding),
             false => w.fs.write_file(self.next_save, path, doc.text.clone(), doc.encoding),
         }
         // And the run of typing ends here, whatever the clock says. A save

@@ -303,7 +303,8 @@ holder.
 2. **Commit after each change**: one commit, per the thirteenth rule.
 3. **`make check` is the gate**: clippy over every target (no new warnings),
    `make test`, and the syntax tests when relevant. **No test may touch the
-   clipboard** outside `make clipboard`; such tests are `#[ignore]`d.
+   clipboard** outside `make clipboard`, **nor ask the user for anything** (a password)
+   outside `make administrator`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
    files on the clipboard, Super, a Mac's Control-click, saying a copy failed, which window of the system a viewport is, where a key was struck), `vendor/winit` (Wayland `wl_data_device` both
    ways, `xdg-session-management-v1`, the activation token) and

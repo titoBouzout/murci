@@ -1662,6 +1662,9 @@ fn may_administrator_write(path: &Path, why: &std::io::Error) -> bool {
         && crate::workers::os::administrator::can_be_asked()
 }
 
+/// What [`write_as_administrator`] is: a save, by its number, and what goes where.
+pub type WriteAsAdministrator = fn(&Sender<Action>, u64, PathBuf, Rope, Option<crate::state::encoding::Enc>);
+
 /// A save by a process of ours that an administrator lets run. On a thread of
 /// its own: the system asks for that first, and no other save may wait for it.
 pub fn write_as_administrator(actions: &Sender<Action>, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {

@@ -1848,7 +1848,12 @@ fn no_order_of_moves_and_saves_puts_a_file_in_two_places() {
 #[test]
 fn a_save_that_is_denied_offers_to_ask_an_administrator() {
     for said in [None, Some("Save as Administrator"), Some("Cancel")] {
-        let (mut state, w, _rx, paths) = opened(&[("denied.txt", b"was here\n")]);
+        let (mut state, mut w, rx, paths) = opened(&[("denied.txt", b"was here\n")]);
+        // Nobody is asked for a password here: `make administrator` does that.
+        w.administrator = |actions, save, path, text, _| {
+            std::fs::write(&path, text.to_string()).unwrap();
+            actions.send(Action::FileSaved { save, path, disk: None, made: None }).unwrap();
+        };
         let tab = view_of(&state, &paths[0]);
         type_in(&mut state, &w, tab, "typed ");
         state.apply(Action::SaveAndCloseView(tab), &w);
@@ -1869,9 +1874,8 @@ fn a_save_that_is_denied_offers_to_ask_an_administrator() {
         assert_eq!(state.saving.len(), usize::from(is_asked));
         assert!(state.docs[state.views[&tab].doc].edited());
         if is_asked {
-            let save = *state.saving.keys().next().unwrap();
-            state.apply(Action::FileSaved { save, path: paths[0].clone(), disk: None, made: None }, &w);
-            assert!(!state.views.contains_key(&tab), "closed once it is written");
+            until(&mut state, &w, &rx, "the save", |state| !state.views.contains_key(&tab));
+            assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "typed was here\n");
         }
     }
 }
