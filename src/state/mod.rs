@@ -382,6 +382,9 @@ struct Moves {
 
 /// How many servers' questions may wait for the dialog at once.
 const SERVER_QUESTIONS: usize = 8;
+/// How many of a line's problems its mark spells out: a folded block may hide
+/// any number of them.
+const PROBLEMS_SHOWN: usize = 20;
 
 /// Why a question cannot be put to any server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3383,6 +3386,7 @@ impl AppState {
                 metrics.popup_width = w.or(metrics.popup_width);
                 metrics.popup_height = h.or(metrics.popup_height);
             }
+            Action::ShowLineProblems { view, line } => self.show_line_problems(view, line, w),
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
                     self.close_popups_from(index, w);
@@ -4092,7 +4096,7 @@ impl AppState {
             let dialog = rfd::FileDialog::new()
                 .set_title(if folder { "New Folder" } else { "New File" })
                 .set_directory(&dir)
-                .set_file_name(if folder { "new-folder" } else { "untitled.txt" });
+                .set_file_name(if folder { "new-folder" } else { "name" });
             if let Some(path) = dialog.save_file() {
                 let _ = tx.send(Action::CreatePath { path: crate::disk::real_folder(&path), dir: folder });
             }
@@ -5164,13 +5168,16 @@ impl AppState {
         let (complaint, severities) = self
             .docs
             .get(ask.doc)
-            .map(|d| diagnostics_markdown(d, ask.anchor))
+            .map(|d| diagnostics_markdown(&d.diagnostics_at(ask.anchor)))
             .unwrap_or_default();
         if markdown.trim().is_empty() && complaint.is_empty() {
             self.nothing_to_say(&ask);
             return;
         }
         let overloads = self.unread_overloads(&ask, &markdown);
+        // A complaint alone is no answer about the word: there is nothing to
+        // ask next of what the server knows nothing about.
+        let asked = ask.asked.clone().filter(|_| !markdown.trim().is_empty());
         let markdown = format!("{complaint}{markdown}");
         // A hover reply is markdown, and the popup shows what markdown means:
         // the fenced code coloured by its own grammar, the emphasis drawn
@@ -5204,8 +5211,58 @@ impl AppState {
         if same {
             return;
         }
+        // A hover nobody asked for stays out of the way: no keyboard, and gone
+        // when the pointer moves on.
+        let opening = Opening {
+            origin: ask.view,
+            anchor: ask.anchor,
+            kind: PopupKind::Hover,
+            transient: ask.auto,
+            overloads,
+            asked,
+        };
         let bands = bands_for(&rendered.text, complaint.lines().count(), &severities);
-        let mut composed = Document::rendered(ask.kind.label().to_string(), rendered, language);
+        self.open_composed(rendered, bands, language, opening, w);
+    }
+
+    /// What is wrong with a line and with what is folded under it, worst first:
+    /// what its mark in the gutter stands for. Some of it is under no character
+    /// a pointer could rest on.
+    pub(super) fn show_line_problems(&mut self, view: TabId, line: usize, w: &Workers) {
+        let Some(editor) = self.views.get(&view) else { return };
+        let Some(doc) = self.docs.get(editor.doc) else { return };
+        let last = editor.folds.fold_at(line).unwrap_or(line);
+        let mut items: Vec<&document::Diagnostic> = doc.diagnostics_in(line..last + 1).iter().collect();
+        if items.is_empty() {
+            return;
+        }
+        items.sort_by_key(|item| item.severity);
+        let more = items.len().saturating_sub(PROBLEMS_SHOWN);
+        items.truncate(PROBLEMS_SHOWN);
+        let (complaint, severities) = diagnostics_markdown(&items);
+        let rest = if more > 0 { format!("and {more} more") } else { String::new() };
+        let language = doc.language;
+        let rendered = crate::syntax::markdown::render_beside(
+            &format!("{complaint}{rest}"),
+            language,
+            Some(self.lsp_settings.popup_code_width),
+            None,
+        );
+        let bands = bands_for(&rendered.text, complaint.lines().count(), &severities);
+        let opening = Opening {
+            origin: view,
+            anchor: doc.line_range(line).0,
+            kind: PopupKind::Problems,
+            transient: true,
+            overloads: None,
+            asked: None,
+        };
+        self.open_composed(rendered, bands, language, opening, w);
+    }
+
+    /// Open a popup on text composed here.
+    fn open_composed(&mut self, rendered: crate::syntax::markdown::Rendered, bands: Vec<Band>, language: Language, opening: Opening, w: &Workers) {
+        let mut composed = Document::rendered(Ask::Hover.label().to_string(), rendered, language);
         composed.bands = bands;
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
@@ -5218,16 +5275,6 @@ impl AppState {
         // *code* (see `ui::popup`), and the prose wraps into whatever that
         // comes to.
         view.prefs = composed_prefs(true);
-        // A hover nobody asked for stays out of the way: no keyboard, and gone
-        // when the pointer moves on.
-        let opening = Opening {
-            origin: ask.view,
-            anchor: ask.anchor,
-            kind: PopupKind::Hover,
-            transient: ask.auto,
-            overloads,
-            asked: ask.asked,
-        };
         self.open_popup(view, opening, w);
     }
 
@@ -8517,14 +8564,14 @@ fn line_indent(doc: &Document, line: usize) -> String {
 ///
 /// Returns the edits performed — already applied to `doc` — and where the
 /// carets ended up, or `None` when the operation had nothing to do anywhere.
-/// What the server complained about at `at`, as the markdown that goes above a
-/// hover answer — empty when it had nothing to say, which is the usual case.
+/// What the server complained about, as the markdown that goes above a hover
+/// answer — empty when it had nothing to say, which is the usual case.
 ///
 /// Severity is written rather than coloured: a composed document is markdown
 /// and code, and the only weight it has to give a word is the emphasis the
 /// painter draws heavier. Ends with a rule, so the complaint and the answer
 /// read as two things.
-/// The complaints at a character, as the markdown that goes above a hover — and
+/// The complaints of a hover, as the markdown that goes above a hover — and
 /// the severity of each, in the order they were written, so the popup can wash
 /// each one in its own colour once the markdown has been rendered.
 ///
@@ -8533,8 +8580,7 @@ fn line_indent(doc: &Document, line: usize) -> String {
 /// line *inside* a message is collapsed on the way out, because a server that
 /// writes a paragraph break in the middle of one sentence would otherwise turn
 /// one complaint into two.
-fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
-    let items = doc.diagnostics_at(at);
+fn diagnostics_markdown(items: &[&document::Diagnostic]) -> (String, Vec<Severity>) {
     if items.is_empty() {
         return (String::new(), Vec::new());
     }

@@ -756,6 +756,9 @@ pub enum LspReply {
     Failed(String),
 }
 
+/// What a hover offers to ask next about its word, in the order drawn.
+pub const ASKED_NEXT: [Ask; 4] = [Ask::Definition, Ask::TypeDefinition, Ask::Implementation, Ask::References];
+
 /// What a server can be asked without anybody having asked for it by name, so
 /// that a question it does not answer is never put. Read off what it says it
 /// can do, and said again when that changes.
@@ -779,6 +782,8 @@ pub struct Abilities {
     pub widen: bool,
     pub blocks: bool,
     pub colors: bool,
+    /// Which of [`ASKED_NEXT`] it answers.
+    pub next: Vec<Ask>,
     /// Whether it can be asked about files nobody has open.
     pub check: bool,
 }
@@ -1530,6 +1535,14 @@ mod tests {
         let Some(Action::LspReply { reply: LspReply::Actions(lenses), .. }) = answer else { panic!("no list") };
         assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["run"]);
         handle.shutdown();
+    }
+
+    /// What a hover offers to ask next is what the server says it answers.
+    #[test]
+    fn only_what_a_server_declares_is_asked_next() {
+        let next = |caps: Value| parse::abilities_of(&caps).next;
+        assert_eq!(next(json!({ "hoverProvider": true })), []);
+        assert_eq!(next(json!({ "definitionProvider": true, "typeDefinitionProvider": false, "referencesProvider": {} })), [Ask::Definition, Ask::References]);
     }
 
     /// An offer that is only a command of some other editor's is left out; one

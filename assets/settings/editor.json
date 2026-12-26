@@ -26,6 +26,9 @@
   // Show the scrollbar beside the minimap too. A view without a minimap always has one.
   "minimap_scrollbar": false,
 
+  // Draw a line above and below the visible part of the minimap, in the accent color.
+  "minimap_border": true,
+
   // Highlight the lines that have a caret or part of a selection. Can be changed per view.
   "current_line": true,
 

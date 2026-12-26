@@ -114,7 +114,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // rather than being guessed at here.
     let bare = popup.content.chrome().is_bare();
     // What a hover offers to ask next, along the bottom.
-    let asks = asks_for(popup);
+    let asks = asks_for(state, popup);
     // A button is its word plus its own padding; the strip is that plus the
     // popup's, top and bottom, so the row sits in the same air the text does.
     let ask_button_h = state.ui_font_size() + 4.0 + ASK_PADDING.y * 2.0;
@@ -349,8 +349,9 @@ fn turn_arrows(state: &AppState, ui: &egui::Ui, popup: &Popup, row: Rect) -> Vec
 /// since gone.
 ///
 /// Empty for every other kind of popup: a list of places, an install offer and
-/// a scope name are not things a language server has a definition of.
-fn asks_for(popup: &Popup) -> Vec<(&'static str, Ask)> {
+/// a scope name are not things a language server has a definition of. And only
+/// what the server asked says it answers: not every one knows of types.
+fn asks_for(state: &AppState, popup: &Popup) -> Vec<(&'static str, Ask)> {
     if !popup.is_answer() {
         return Vec::new();
     }
@@ -360,15 +361,9 @@ fn asks_for(popup: &Popup) -> Vec<(&'static str, Ask)> {
     // of four buttons that can only say no.
     // They are asked where the popup's own question was, so one that is no
     // server's answer has nowhere to ask them.
-    match popup.asked.as_ref().is_some_and(|asked| crate::workers::lsp::serves(asked.language)) {
-        true => vec![
-            ("definition", Ask::Definition),
-            ("type", Ask::TypeDefinition),
-            ("implementation", Ask::Implementation),
-            ("references", Ask::References),
-        ],
-        false => Vec::new(),
-    }
+    let able = popup.asked.as_ref().and_then(|asked| state.able.get(&(asked.language, asked.root.clone())));
+    let label = |kind: Ask| if kind == Ask::TypeDefinition { "type" } else { kind.label() };
+    able.map(|able| able.next.iter().map(|&kind| (label(kind), kind)).collect()).unwrap_or_default()
 }
 
 /// How wide the button for one of them is: its word, plus its own padding.

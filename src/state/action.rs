@@ -734,6 +734,8 @@ pub enum Action {
     /// Take down what a view opened, and everything opened from that: a click
     /// back in the text is a click outside the answer it was given.
     ClosePopupsOf { view: TabId },
+    /// Say what is wrong with a line: the pointer rests on its mark in the gutter.
+    ShowLineProblems { view: TabId, line: usize },
     /// Keep a popup the pointer opened: clicking in one means it is being
     /// read, not passed over.
     PinPopup { view: TabId },

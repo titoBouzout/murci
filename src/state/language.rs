@@ -3084,7 +3084,7 @@ impl AppState {
         };
         let anchor = at.min(document.len_chars());
         let version = document.version;
-        if diagnostics_markdown(document, anchor).0.is_empty() {
+        if document.diagnostics_at(anchor).is_empty() {
             return false;
         }
         let ask = PendingAsk { auto, ..PendingAsk::new(Ask::Hover, view, anchor, doc, version) };
