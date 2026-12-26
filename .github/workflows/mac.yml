@@ -9,9 +9,6 @@ on:
       probe:
         description: Also install from source, and say what this Mac's desktop allows
         type: boolean
-      servers:
-        description: Also download the language servers and talk to them
-        type: boolean
 
 permissions:
   contents: read
@@ -58,9 +55,10 @@ jobs:
         run: make clipboard
       - if: '!cancelled()'
         run: make mac
-      # Hundreds of megabytes, so only when asked.
-      - if: ${{ !cancelled() && inputs.servers }}
+      - if: '!cancelled()'
         run: make servers
+      - if: '!cancelled()'
+        run: make languagetool
 
   probe:
     if: inputs.probe
