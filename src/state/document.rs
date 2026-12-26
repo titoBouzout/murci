@@ -959,7 +959,9 @@ impl Outline {
 #[derive(Default)]
 pub struct Chosen {
     pub syntax: bool,
-    pub indent: bool,
+    pub indent: SyntaxIndent,
+    pub ending: bool,
+    pub encoding: bool,
 }
 
 pub struct Document {
@@ -1143,19 +1145,11 @@ pub struct Document {
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
-    /// Whether this file indents with tabs, as *this file* answers it:
-    /// detected when it is read, or chosen from the status bar. A property of
-    /// the file, like its terminators, so a file written with tabs goes on
-    /// being written with tabs whatever the editor prefers.
-    ///
-    /// `None` is a file that has said nothing — nothing in it is indented yet —
-    /// and then the language answers, out of `indent_by_syntax`. Resolved by
-    /// [`crate::state::AppState::indent_tabs`], which is the only place the two
-    /// are put together; never read this expecting an answer.
-    pub indent_tabs: Option<bool>,
-    /// How many spaces it goes in by, as *this file* answers it, in the same way
-    /// and with the same `None`. Resolved by [`crate::state::AppState::tab_width`].
-    pub indent_width: Option<usize>,
+    /// What this file is indented with, as its own lines say it. Part of the
+    /// answer: [`crate::state::AppState::indent_said`] has the rest.
+    pub indent: SyntaxIndent,
+    /// What the project's `.editorconfig` says of it.
+    pub config: crate::user::editor_config::EditorConfig,
     /// Which of the answers above the user gave by hand, rather than the file.
     /// Those come back with the session; the rest are found out again.
     pub chosen: Chosen,
@@ -1208,7 +1202,7 @@ impl Document {
 
     pub fn new(path: Option<PathBuf>, text: Rope) -> Self {
         let line_ending = LineEnding::detect(&text).unwrap_or_default();
-        let SyntaxIndent { tabs: indent_tabs, width: indent_width } = detect_indent(&text);
+        let indent = detect_indent(&text);
         let language = path
             .as_deref()
             .map(Language::from_path)
@@ -1258,8 +1252,8 @@ impl Document {
             changes: Default::default(),
             shifts: Default::default(),
             line_ending,
-            indent_tabs,
-            indent_width,
+            indent,
+            config: Default::default(),
             read_only: false,
             git_branch: None,
             git: None,
@@ -1357,11 +1351,19 @@ impl Document {
             self.syntax_choice = Some(syntax.into());
             self.chosen.syntax = true;
         }
-        if !indent.is_empty() {
-            self.indent_tabs = indent.tabs;
-            self.indent_width = indent.width;
-            self.chosen.indent = true;
-        }
+        self.chosen.indent = indent;
+    }
+
+    /// What it is written in. In UTF-8 the byte order mark is in the text.
+    pub fn written_in(&self) -> super::encoding::Enc {
+        self.encoding.unwrap_or(match self.is_marked() {
+            true => super::encoding::Enc::UTF_8_MARKED,
+            false => super::encoding::Enc::UTF_8,
+        })
+    }
+
+    pub fn is_marked(&self) -> bool {
+        self.text.get_char(0) == Some(BYTE_ORDER_MARK)
     }
 
     /// Whether closing this would lose anything: work typed here, or a file

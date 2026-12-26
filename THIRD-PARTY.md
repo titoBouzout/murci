@@ -78,11 +78,11 @@ Licence text: [Unicode-3.0](https://spdx.org/licenses/Unicode-3.0.html)
 
 `icu_collections 2.4.0`, `icu_locale_core 2.4.0`, `icu_normalizer 2.4.0`, `icu_normalizer_data 2.4.0`, `icu_properties 2.4.0`, `icu_properties_data 2.4.0`, `icu_provider 2.4.0`, `litemap 0.8.3`, `potential_utf 0.1.6`, `tinystr 0.8.5`, `writeable 0.6.4`, `yoke 0.8.4`, `yoke-derive 0.8.4`, `zerofrom 0.1.8`, `zerofrom-derive 0.1.8`, `zerotrie 0.2.5`, `zerovec 0.11.9`, `zerovec-derive 0.11.7`
 
-### `Apache-2.0` — 13
+### `Apache-2.0` — 14
 
 Licence text: [Apache-2.0](https://spdx.org/licenses/Apache-2.0.html)
 
-`accesskit_winit 0.34.3`, `gethostname 1.1.0`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_glx_sys 0.6.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `serde-wincode 0.1.2`, `similar 3.3.0`, `unicode-general-category 1.1.0`, `wincode 0.6.3`, `winit 0.30.13`
+`accesskit_winit 0.34.3`, `ec4rs 1.2.0`, `gethostname 1.1.0`, `gl_generator 0.14.0`, `glutin 0.32.3`, `glutin_egl_sys 0.7.1`, `glutin_glx_sys 0.6.1`, `glutin_wgl_sys 0.6.1`, `khronos_api 3.1.0`, `serde-wincode 0.1.2`, `similar 3.3.0`, `unicode-general-category 1.1.0`, `wincode 0.6.3`, `winit 0.30.13`
 
 ### `Zlib OR Apache-2.0 OR MIT` — 10
 

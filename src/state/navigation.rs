@@ -376,13 +376,21 @@ impl AppState {
             });
             return;
         }
-        let stored = encoding::stored(enc);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.encoding = stored;
+            doc.chosen.encoding = true;
         }
         match reopen {
-            true => w.fs.revert_file(path, self.reads_binaries(), stored, None),
-            false => self.save_view(view, w, false, false),
+            true => {
+                let stored = encoding::stored(enc);
+                if let Some(doc) = self.docs.get_mut(doc_id) {
+                    doc.encoding = stored;
+                }
+                w.fs.revert_file(path, self.reads_binaries(), stored, None)
+            }
+            false => {
+                self.write_in(doc_id, enc, w);
+                self.save_view(view, w, false, false)
+            }
         }
         self.set_status(format!("{} as {}", if reopen { "reopened" } else { "saved" }, enc.name()));
     }
@@ -788,7 +796,7 @@ impl AppState {
                     }
                     palette::Kind::Tools { paths } => palette::Palette::tools(&self.settings().tools, paths),
                     palette::Kind::Encoding { view, reopen } => {
-                        let current = self.doc_of(view).and_then(|d| d.encoding).unwrap_or(encoding_rs::UTF_8);
+                        let current = self.doc_of(view).map_or(encoding::Enc::UTF_8, |d| d.written_in());
                         palette::Palette::encodings(view, reopen, current)
                     }
                     // Through `OpenAnything`, which knows what is typed.

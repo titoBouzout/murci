@@ -383,7 +383,7 @@ fn a_syntax_and_an_indent_chosen_by_hand_come_back() {
     state.apply(Action::RestoreSession(Box::new(session)), &w);
     until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&paths[0]).is_some());
     let doc = &state.docs[state.doc_by_path(&paths[0]).unwrap()];
-    assert_eq!((doc.syntax_choice.as_deref(), doc.indent_tabs), (Some("Python"), Some(true)));
+    assert_eq!((doc.syntax_choice.as_deref(), doc.chosen.indent.tabs), (Some("Python"), Some(true)));
 }
 
 #[test]
@@ -620,7 +620,7 @@ fn a_file_turned_into_utf8_is_read_as_utf8() {
     // Bytes that are both, read the way somebody said: that stands.
     std::fs::write(&paths[0], "é").unwrap();
     let doc = state.doc_by_path(&paths[0]).unwrap();
-    state.docs[doc].encoding = Some(encoding_rs::WINDOWS_1252);
+    state.docs[doc].encoding = Some(encoding_rs::WINDOWS_1252.into());
     state.docs[doc].text = Rope::from_str("Ã©");
     state.docs[doc].disk = None;
     std::fs::write(&paths[0], "éé").unwrap();
@@ -1828,4 +1828,167 @@ fn a_save_that_is_denied_offers_to_ask_an_administrator() {
             assert!(!state.views.contains_key(&tab), "closed once it is written");
         }
     }
+}
+
+/// A project to open files of, with this in its `.editorconfig`.
+fn project(config: &str, files: &[(&str, &[u8])]) -> (AppState, Workers, Replies, PathBuf) {
+    let root = temp_path("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".editorconfig"), format!("root = true\n[*]\n{config}\n")).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    let (w, rx) = Workers::new();
+    (AppState::default(), w, rx, crate::disk::real(&root).unwrap())
+}
+
+fn open_in(state: &mut AppState, w: &Workers, rx: &Replies, path: &Path) -> TabId {
+    state.apply(Action::OpenPath(path.to_path_buf()), w);
+    until(state, w, rx, "the file", |state| state.doc_by_path(path).is_some());
+    settle(state, w, rx);
+    view_of(state, path)
+}
+
+fn saved(state: &mut AppState, w: &Workers, rx: &Replies, path: &Path) -> Vec<u8> {
+    save(state, w);
+    until(state, w, rx, "the save", |state| state.saving.is_empty());
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn a_project_says_how_its_files_are_indented_and_saved() {
+    let config = "indent_style = tab\ntab_width = 3\nend_of_line = crlf\ntrim_trailing_whitespace = false\ninsert_final_newline = false";
+    let (mut state, w, rx, root) = project(config, &[("a.txt", b"if\n  a  \n  b")]);
+    let path = root.join("a.txt");
+    let tab = open_in(&mut state, &w, &rx, &path);
+    let doc = state.doc_of(tab).unwrap();
+    assert!(state.indent_tabs(doc), "over the spaces it has");
+    assert_eq!(state.tab_width(doc), 3);
+    type_in(&mut state, &w, tab, "x");
+    assert_eq!(saved(&mut state, &w, &rx, &path), b"xif\r\n  a  \r\n  b");
+    // By hand comes first, and is kept.
+    state.apply(Action::SetIndentTabs { view: tab, tabs: false }, &w);
+    state.apply(Action::SetTabWidth { view: Some(tab), width: 5 }, &w);
+    state.apply(Action::SetLineEnding { view: tab, ending: document::LineEnding::Lf }, &w);
+    let doc = state.doc_of(tab).unwrap();
+    assert_eq!((state.indent_tabs(doc), state.tab_width(doc)), (false, 5));
+    assert_ne!(state.settings().tab_width, 5, "this file's, not everybody's");
+    assert_eq!(saved(&mut state, &w, &rx, &path), b"xif\n  a  \n  b");
+    // Not followed, it says nothing.
+    state.settings_mut().editorconfig = false;
+    type_in(&mut state, &w, tab, "y");
+    assert_eq!(saved(&mut state, &w, &rx, &path), b"xyif\n  a  \n  b\n", "ends as the settings say");
+    crate::workers::delete::dir_all(&root).unwrap();
+}
+
+/// What was changed in it is so for what is open, and what was taken away is not.
+#[test]
+fn a_change_of_the_project_reaches_the_files_that_are_open() {
+    let (mut state, w, rx, root) = project("indent_style = tab", &[("a.txt", b"")]);
+    let (path, config) = (root.join("a.txt"), root.join(".editorconfig"));
+    let tab = open_in(&mut state, &w, &rx, &path);
+    assert!(state.indent_tabs(state.doc_of(tab).unwrap()));
+    std::fs::write(&config, "root = true\n[*.txt]\nindent_style = space\nindent_size = 7\n").unwrap();
+    until(&mut state, &w, &rx, "the new answer", |state| state.tab_width(state.doc_of(tab).unwrap()) == 7);
+    assert!(!state.indent_tabs(state.doc_of(tab).unwrap()));
+    // Renamed out of what it is about.
+    let away = root.join("a.md");
+    std::fs::rename(&path, &away).unwrap();
+    state.apply(Action::PathMoved { from: path, to: away }, &w);
+    until(&mut state, &w, &rx, "the new name's", |state| state.tab_width(state.doc_of(tab).unwrap()) != 7);
+    crate::workers::delete::dir_all(&root).unwrap();
+}
+
+/// A new file is written as the project says; one that is there keeps what it
+/// is in, unless its bytes could be anything.
+#[test]
+fn a_project_says_what_its_new_files_are_written_in() {
+    let latin = "café";
+    for (charset, was, reads, becomes) in [
+        ("utf-8-bom", &b""[..], "", &b"\xef\xbb\xbfx\n"[..]),
+        ("utf-8-bom", b"\xc3\xa9\n", "é\n", b"x\xc3\xa9\n"),
+        ("utf-16le", b"", "", b"\xff\xfex\0\n\0"),
+        ("latin1", b"", "", b"x\n"),
+        ("latin1", b"caf\xe9\n", "café\n", b"xcaf\xe9\n"),
+        ("latin1", "café\n".as_bytes(), "café\n", "xcafé\n".as_bytes()),
+        ("cp437", b"\xc9\xcd\x82\n", "\u{2554}\u{2550}é\n", b"x\xc9\xcd\x82\n"),
+        ("nonsense", b"", "", b"x\n"),
+    ] {
+        let (mut state, w, rx, root) = project(&format!("charset = {charset}"), &[("a.txt", was)]);
+        let path = root.join("a.txt");
+        let tab = open_in(&mut state, &w, &rx, &path);
+        assert_eq!(state.doc_of(tab).unwrap().text.to_string(), reads, "{charset}");
+        assert!(!state.doc_of(tab).unwrap().is_dirty(), "{charset}: opening is no edit");
+        type_in(&mut state, &w, tab, "x");
+        assert_eq!(saved(&mut state, &w, &rx, &path), becomes, "{charset} over {was:?}");
+        assert!(!state.doc_of(tab).unwrap().is_dirty());
+        crate::workers::delete::dir_all(&root).unwrap();
+    }
+    // ASCII is Latin-1 as well, and goes on as it.
+    let (mut state, w, rx, root) = project("charset = latin1", &[("a.txt", b"cafe\n")]);
+    let path = root.join("a.txt");
+    let tab = open_in(&mut state, &w, &rx, &path);
+    type_in(&mut state, &w, tab, latin);
+    assert_eq!(saved(&mut state, &w, &rx, &path), b"caf\xe9cafe\n");
+    crate::workers::delete::dir_all(&root).unwrap();
+}
+
+/// A buffer saved for the first time follows the project it is saved into.
+#[test]
+fn a_new_buffer_is_saved_as_its_project_says() {
+    let (mut state, w, rx, root) = project("end_of_line = crlf\ncharset = utf-8-bom\ninsert_final_newline = false", &[]);
+    let path = root.join("new.txt");
+    state.apply(Action::NewFile, &w);
+    let tab = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, tab, "a\nb");
+    let doc = state.views[&tab].doc;
+    let config = crate::user::editor_config::EditorConfig::of(&path);
+    state.apply(Action::ConfigRead { path: path.clone(), config }, &w);
+    state.apply(Action::SavedAs { doc, path: path.clone(), close: None }, &w);
+    until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfa\r\nb");
+    assert!(state.configs_wanted.is_empty());
+    crate::workers::delete::dir_all(&root).unwrap();
+}
+
+/// The mark is put in and taken out by the encoding it is saved with, never
+/// twice, and an undo has it back.
+#[test]
+fn a_byte_order_mark_comes_and_goes_with_the_encoding() {
+    let (mut state, w, rx, paths) = opened(&[("marked", "é\n".as_bytes())]);
+    let tab = view_of(&state, &paths[0]);
+    let save_in = |state: &mut AppState, name: &str| {
+        let encoding = encoding::named(name).unwrap();
+        state.apply(Action::SetEncoding { view: tab, encoding, reopen: false, confirmed: false }, &w);
+        until(state, &w, &rx, "the save", |state| state.saving.is_empty());
+        assert_eq!(state.doc_of(tab).unwrap().written_in(), encoding, "{name}");
+        std::fs::read(&paths[0]).unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(save_in(&mut state, "UTF-8 with BOM"), b"\xef\xbb\xbf\xc3\xa9\n");
+    }
+    assert_eq!(save_in(&mut state, "UTF-16LE"), b"\xff\xfe\xe9\0\n\0");
+    assert_eq!(save_in(&mut state, "UTF-16BE without BOM"), b"\0\xe9\0\n");
+    assert_eq!(save_in(&mut state, "UTF-8 with BOM"), b"\xef\xbb\xbf\xc3\xa9\n");
+    assert_eq!(save_in(&mut state, "CP850"), b"\x82\n");
+    assert_eq!(save_in(&mut state, "UTF-8"), b"\xc3\xa9\n");
+    state.apply(Action::Undo { tab }, &w);
+    assert!(state.doc_of(tab).unwrap().is_marked());
+}
+
+/// A file in UTF-16 with no mark is read, saved without one, and comes back
+/// in a session the same.
+#[test]
+fn utf16_with_no_mark_stays_without_it() {
+    let (mut state, w, rx, paths) = opened(&[("wide", b"h\0i\0\n\0")]);
+    let tab = view_of(&state, &paths[0]);
+    assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "hi\n");
+    let name = state.doc_of(tab).unwrap().written_in().name();
+    assert_eq!(encoding::named(name), state.doc_of(tab).unwrap().encoding);
+    type_in(&mut state, &w, tab, "o");
+    assert_eq!(saved(&mut state, &w, &rx, &paths[0]), b"o\0h\0i\0\n\0");
+    // Read again as the marked one, the file says it is not.
+    let encoding = encoding::named("UTF-16LE").unwrap();
+    state.apply(Action::SetEncoding { view: tab, encoding, reopen: true, confirmed: true }, &w);
+    until(&mut state, &w, &rx, "the file's say", |state| state.doc_of(tab).unwrap().written_in().name() == name);
 }

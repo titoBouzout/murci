@@ -489,7 +489,7 @@ mod tests {
         std::fs::write(root.join("latin.txt"), b"caf\xe9\n").unwrap();
         git(&["add", "."]);
         assert_eq!(staged(&root.join("crlf.txt"), None).unwrap(), "one\r\ntwo\r\n");
-        assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252)).unwrap(), "caf\u{e9}\n");
+        assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252.into())).unwrap(), "caf\u{e9}\n");
         assert!(staged(&root.join("absent.txt"), None).is_err());
     }
 

@@ -184,10 +184,7 @@ impl AppState {
                         path: doc.path.clone(),
                         encoding: doc.encoding.map(|e| e.name().to_string()),
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
-                        indent: match doc.chosen.indent {
-                            true => crate::user::settings::SyntaxIndent { tabs: doc.indent_tabs, width: doc.indent_width },
-                            false => Default::default(),
-                        },
+                        indent: doc.chosen.indent,
                         sender: doc.path.as_deref().and_then(|path| self.sender_of(path)),
                         text,
                         // Where it was looking and how it was reading —

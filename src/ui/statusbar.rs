@@ -476,7 +476,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
         false => format!("Spaces: {width} · {}", ending.label()),
     };
     // UTF-8 goes unsaid: it is every file unless one was read as something else.
-    if let Some(encoding) = doc.encoding {
+    let encoding = doc.written_in();
+    if encoding != crate::state::encoding::Enc::UTF_8 {
         caption.push_str(" · ");
         caption.push_str(encoding.name());
     }
@@ -484,7 +485,10 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     super::tooltip::on(
         state,
         &response,
-        "what this file indents with, how it ends its lines, and what it is written in",
+        match state.settings().editorconfig && !doc.config.is_silent() {
+            true => "what this file indents with, how it ends its lines, and what it is written in. Its project's .editorconfig has a say",
+            false => "what this file indents with, how it ends its lines, and what it is written in",
+        },
     );
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)

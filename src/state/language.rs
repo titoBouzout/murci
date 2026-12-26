@@ -1591,6 +1591,7 @@ impl AppState {
             return;
         };
         if let Some(tab) = tab.or_else(|| self.views.iter().find(|(_, view)| view.doc == doc_id).map(|(id, _)| *id)) {
+            self.follow_config(tab, doc_id, w);
             self.tidy_for_save(tab, doc_id, w);
         }
         let Some(doc) = self.docs.get(doc_id) else { return };

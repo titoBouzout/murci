@@ -21,6 +21,7 @@
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
 pub mod colors;
+pub mod editor_config;
 pub mod find;
 pub mod folders;
 pub mod highlights;

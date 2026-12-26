@@ -81,9 +81,73 @@ fn bare(c: char) -> char {
     }
 }
 
+/// What a text is put in order by: a letter with an accent goes with the letter
+/// it is, and not after z. Same texts and no others are equal, by the second.
+pub fn order(text: &str) -> (Cow<'_, str>, &str) {
+    let ordered = match text.is_ascii() {
+        true => Cow::Borrowed(text),
+        false => Cow::Owned(text.chars().filter(|c| !ACCENTS.contains(c)).fold(String::with_capacity(text.len()), |mut out, c| {
+            match letters(c) {
+                Some(letters) => out.push_str(letters),
+                None => out.push(ordered(c)),
+            }
+            out
+        })),
+    };
+    (ordered, text)
+}
+
+/// The letter one is put in order as. A short и is a letter of its own, in its
+/// place already; `ё` is not in the place it has.
+fn ordered(c: char) -> char {
+    match c {
+        'й' | 'Й' => c,
+        _ => bare(c),
+    }
+}
+
+/// Letters no accent makes, by what a dictionary has them with.
+fn letters(c: char) -> Option<&'static str> {
+    Some(match c {
+        'æ' => "ae",
+        'Æ' => "AE",
+        'œ' => "oe",
+        'Œ' => "OE",
+        'ß' => "ss",
+        'ẞ' => "SS",
+        'ø' => "o",
+        'Ø' => "O",
+        'đ' | 'ð' => "d",
+        'Đ' | 'Ð' => "D",
+        'ł' => "l",
+        'Ł' => "L",
+        'ħ' => "h",
+        'Ħ' => "H",
+        'ı' => "i",
+        'þ' => "th",
+        'Þ' => "TH",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accented_letters_are_put_with_their_letter() {
+        let sorted = |words: &str| {
+            let mut words: Vec<&str> = words.split(' ').collect();
+            words.sort_by_cached_key(|word| order(word));
+            words.join(" ")
+        };
+        assert_eq!(sorted("zebra élan eel Éa Eb elan fig e\u{301}lan"), "Éa Eb eel elan e\u{301}lan élan fig zebra");
+        assert_eq!(sorted("Łódź Lublin Mława øre orm æble af zoo Straße Strasse"), "Łódź Lublin Mława Strasse Straße æble af øre orm zoo");
+        assert_eq!(sorted("я ёж еж й и к е"), "е еж ёж и й к я");
+        assert_eq!(sorted("Z a B"), "B Z a", "capitals as they were");
+        // Only the same text is the same.
+        assert!(order("e\u{301}") != order("é") && order("Straße") != order("Strasse"));
+    }
 
     #[test]
     fn a_letter_is_what_is_under_its_accents() {

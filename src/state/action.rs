@@ -1102,6 +1102,8 @@ pub enum Action {
     /// There was nothing to choose a file or a folder with, and why.
     #[cfg(target_os = "linux")]
     NoFileDialog(String),
+    /// What the `.editorconfig` files above a file say of it.
+    ConfigRead { path: PathBuf, config: crate::user::editor_config::EditorConfig },
     /// What a file nobody named an encoding for turned out to be written in.
     /// Sent ahead of its text, and only when it is news: not UTF-8, or `None`
     /// for one that was something else and is UTF-8 now.

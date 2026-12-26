@@ -56,7 +56,7 @@ fn what_opening_a_file_costs() {
         let path = crate::disk::real(std::path::Path::new(file)).unwrap();
 
         let start = Instant::now();
-        bench.workers.fs.read_file(path.clone(), true, None);
+        bench.workers.fs.read_file(path.clone(), true, None, true);
         let reply = loop {
             let action = bench.replies.recv_timeout(Duration::from_secs(120)).expect("a file");
             if matches!(action, Action::FileLoaded { .. }) {

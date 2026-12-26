@@ -780,18 +780,19 @@ impl Palette {
 
     /// The encodings there are, opened on the one in force.
     pub fn encodings(view: crate::state::tab::TabId, reopen: bool, current: crate::state::encoding::Enc) -> Palette {
-        let rows = crate::state::encoding::OFFERED
-            .iter()
+        let offered = || crate::state::encoding::offered(reopen);
+        let rows = offered()
             .map(|enc| {
                 let name = enc.name().to_string();
                 let command = match reopen {
                     true => Command::ReopenWithEncoding(Some(name.clone())),
                     false => Command::SaveWithEncoding(Some(name.clone())),
                 };
-                Row::plain(name, Value::Command(command))
+                let caption = enc.about().map_or(name.clone(), |about| format!("{name} ({about})"));
+                Row::plain(caption, Value::Command(command))
             })
             .collect();
-        let selected = crate::state::encoding::OFFERED.iter().position(|enc| *enc == current).unwrap_or(0);
+        let selected = offered().position(|enc| enc == current).unwrap_or(0);
         Palette::new(Kind::Encoding { view, reopen }, rows, String::new(), selected, None)
     }
 

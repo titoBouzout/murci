@@ -562,8 +562,7 @@ impl AppState {
         // the languages they have been turned off in, resolved against the
         // syntax the colourer reported for this document. A document with no
         // colours yet has no name to look up and gets the switches alone.
-        let syntax = self.docs.get(doc_id).and_then(|doc| doc.syntax.clone());
-        let auto = self.settings().auto_edits(syntax.as_deref());
+        let Some(auto) = self.docs.get(doc_id).map(|doc| self.auto_edits(doc)) else { return };
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
         let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
         let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules };
@@ -631,7 +630,11 @@ impl AppState {
         // the caret.
         if let EditOp::ConvertIndent { tabs } = op
             && let Some(doc) = self.docs.get_mut(doc_id) {
-                doc.indent_tabs = Some(tabs);
+                doc.indent.tabs = Some(tabs);
+                // Over whatever else was said of it.
+                if doc.chosen.indent.or(doc.config.indent).tabs.is_some() {
+                    doc.chosen.indent.tabs = Some(tabs);
+                }
             }
         self.follow_edits(Some(tab), doc_id, &edits);
         self.record(

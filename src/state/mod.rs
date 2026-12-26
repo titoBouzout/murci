@@ -20,13 +20,14 @@ pub mod conflict;
 pub mod derived;
 pub mod diff;
 pub mod dialog;
+mod editor_config;
 pub mod encoding;
 pub mod expand;
 pub mod document;
 pub mod filetree;
 pub mod found;
 pub mod fold;
-mod haystack;
+pub(crate) mod haystack;
 pub mod history;
 pub mod jumps;
 pub mod linked;
@@ -1009,6 +1010,8 @@ pub struct AppState {
     restoring: HashMap<PathBuf, String>,
     /// The encoding a session's file is to be read in, by path, until it is.
     encodings_wanted: HashMap<PathBuf, encoding::Enc>,
+    /// What a project says of a file on its way in, by path, until it is.
+    configs_wanted: HashMap<PathBuf, crate::user::editor_config::EditorConfig>,
     /// And the syntax and indentation chosen for it by hand.
     choices_wanted: HashMap<PathBuf, (Option<String>, crate::user::settings::SyntaxIndent)>,
     /// The scroll and carets a tab is coming back to, by the window and the path
@@ -1377,6 +1380,7 @@ impl Default for AppState {
             journal: Journal::default(),
             restoring: HashMap::new(),
             encodings_wanted: HashMap::new(),
+            configs_wanted: HashMap::new(),
             choices_wanted: HashMap::new(),
             reopening: HashMap::new(),
             pending_drop: None,
@@ -1486,7 +1490,8 @@ impl AppState {
     /// Spaces where neither has an opinion, which is what the editor has always
     /// done.
     pub fn indent_tabs(&self, doc: &Document) -> bool {
-        doc.indent_tabs
+        self.indent_said(doc)
+            .tabs
             .or_else(|| self.settings().indent_of(doc.syntax.as_deref()).tabs)
             .unwrap_or(false)
     }
@@ -1495,7 +1500,7 @@ impl AppState {
     /// is: what the file itself said or the user chose, else the language's
     /// answer where it has one, and the editor's otherwise.
     pub fn tab_width(&self, doc: &Document) -> usize {
-        doc.indent_width.unwrap_or_else(|| self.settings().tab_width_for(doc.syntax.as_deref()))
+        self.indent_said(doc).width.unwrap_or_else(|| self.settings().tab_width_for(doc.syntax.as_deref()))
     }
 
     /// Drop a language's entry once it says nothing: an empty one in the file
@@ -2539,7 +2544,8 @@ impl AppState {
         let mut files: Vec<PathBuf> = self
             .docs
             .values()
-            .filter_map(|d| d.path.clone())
+            .flat_map(|d| d.path.iter().chain(&d.config.files))
+            .cloned()
             .collect();
         files.sort();
         files.dedup();
@@ -2563,6 +2569,7 @@ impl AppState {
         self.linking.remove(path);
         self.restoring.remove(path);
         self.encodings_wanted.remove(path);
+        self.configs_wanted.remove(path);
         self.choices_wanted.remove(path);
         self.senders.remove(path);
         self.reopening.retain(|(_, at), _| at != path);
@@ -3636,6 +3643,7 @@ impl AppState {
                 default: 0,
                 cancel: 0,
             }),
+            Action::ConfigRead { path, config } => self.config_read(path, config),
             Action::EncodingFound { path, encoding } => self.encoding_found(path, encoding),
             Action::FsChanged(paths) => self.fs_changed(paths, w),
             Action::SearchResults { generation, files, left_out, done } => {
@@ -3672,22 +3680,25 @@ impl AppState {
                 // one file, and a file indents one way.
                 if let Some(doc) = self.views.get(&view).map(|v| v.doc)
                     && let Some(doc) = self.docs.get_mut(doc) {
-                        doc.indent_tabs = Some(tabs);
-                        doc.chosen.indent = true;
+                        doc.chosen.indent.tabs = Some(tabs);
                     }
             }
             Action::SetTabWidth { view, width } => {
                 let width = width.clamp(1, 16);
                 // A file that says its own width is the one this is about.
-                match view.and_then(|view| self.views.get(&view)).and_then(|view| self.docs.get_mut(view.doc)) {
-                    Some(doc) if doc.indent_width.is_some() => {
-                        doc.indent_width = Some(width);
-                        doc.chosen.indent = true;
-                    }
-                    _ => self.settings_mut().tab_width = width,
+                let doc = view.and_then(|view| self.views.get(&view)).map(|view| view.doc);
+                let doc = doc.filter(|doc| self.docs.get(*doc).is_some_and(|doc| self.indent_said(doc).width.is_some()));
+                match doc.and_then(|doc| self.docs.get_mut(doc)) {
+                    Some(doc) => doc.chosen.indent.width = Some(width),
+                    None => self.settings_mut().tab_width = width,
                 }
             }
-            Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
+            Action::SetLineEnding { view, ending } => {
+                if let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|doc| self.docs.get_mut(doc)) {
+                    doc.chosen.ending = true;
+                }
+                self.set_line_ending(view, ending, w)
+            }
             Action::ShowScope { view, at } => {
                 self.ask_scope(view, at, crate::state::action::ScopeAsk::Show, w)
             }
@@ -5326,6 +5337,10 @@ impl AppState {
         // name. And the folder it is going into is one to watch now.
         self.conflicts.remove(&path);
         self.doc_watches_due = true;
+        // Read before this was sent, so this save follows it already.
+        if let Some(config) = self.configs_wanted.remove(&path) {
+            self.set_config(doc, config);
+        }
         // A tab that is only still open because it had nowhere to be saved
         // goes when the write lands — the same queue an ordinary save-and-close
         // waits in, so a write that fails leaves it where it is.
@@ -5544,6 +5559,7 @@ impl AppState {
             }
             self.ask_git(new, w);
         }
+        w.fs.read_configs(moved.iter().map(|(_, _, new)| new.clone()).collect());
 
         // A buffer that merged with another lets go of the results' lines it
         // was showing; under its new path it takes them up again.
@@ -9856,7 +9872,7 @@ fn build_edits(
             let nl = doc.line_ending.as_str();
             let core = core.replace("\r\n", "\n").replace('\r', "\n");
             let mut lines: Vec<&str> = core.split('\n').collect();
-            lines.sort_unstable();
+            lines.sort_by_cached_key(|line| haystack::order(line));
             // Sorted, so the repeats are neighbours and one pass finds them.
             lines.dedup();
             let mut inserted = lines.join(nl);

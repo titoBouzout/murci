@@ -85,7 +85,11 @@ pub enum FsRequest {
     /// is wanted anyway — the answer is a preference, and it is passed with the
     /// request rather than checked here so that a 4GB disk image nobody asked
     /// to see is never turned into a `String` at all.
-    ReadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc> },
+    /// `config` is whether its project's `.editorconfig` has a say in what
+    /// bytes that could be anything are read as.
+    ReadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool },
+    /// What the `.editorconfig` files above it say of a file.
+    ReadConfig(PathBuf),
     /// Re-read a file that is already open, for a revert or an outside change.
     ///
     /// `known` is what the buffer last agreed with the disk on — the mark of
@@ -307,8 +311,13 @@ impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
         let _ = self.tree.send(FsRequest::ListDir(path));
     }
-    pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>) {
-        let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding });
+    pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool) {
+        let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding, config });
+    }
+    pub fn read_configs(&self, paths: Vec<PathBuf>) {
+        for path in paths {
+            let _ = self.io.send(FsRequest::ReadConfig(path));
+        }
     }
     /// Read the font named by `settings.font`. See `FsRequest::ReadFont`.
     pub fn read_font(&self, name: String) {
@@ -691,6 +700,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 | FsRequest::ReloadFile { path, .. }
                 | FsRequest::CheckFile { path, .. }
                 | FsRequest::MarkFile { path, .. }
+                | FsRequest::ReadConfig(path)
                 | FsRequest::DiffDisk { path, .. }
                 | FsRequest::CommentAbove { path, .. }
                 | FsRequest::Locate { path, .. } => vec![disk_of(path)],
@@ -1346,9 +1356,19 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 FsRequest::ReadFont(name) => {
                     let _ = actions.send(Action::FontRead { data: read_font(&name), name });
                 }
-                FsRequest::ReadFile { path, binary, encoding } => match read_file(&path, binary, encoding) {
-                    Ok(Some(FileText { rope: text, found })) => {
+                FsRequest::ReadConfig(path) => {
+                    let config = crate::user::editor_config::EditorConfig::of(&path);
+                    let _ = actions.send(Action::ConfigRead { path, config });
+                }
+                FsRequest::ReadFile { path, binary, encoding, config: is_followed } => match read_file(&path, binary, encoding) {
+                    Ok(Some(mut file)) => {
+                        let config = crate::user::editor_config::EditorConfig::of(&path);
+                        if let Some(charset) = config.charset.filter(|_| is_followed && encoding.is_none()) {
+                            file = read_as_said(&path, file, charset);
+                        }
+                        let FileText { rope: text, found } = file;
                         let disk = mark_rope(&text);
+                        let _ = actions.send(Action::ConfigRead { path: path.clone(), config });
                         tell_encoding(&actions, &path, found);
                         let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
                     }
@@ -2189,7 +2209,10 @@ fn list_dir(dir: &Path) -> DirListing {
 
     // Directories first, then case-insensitive by name.
     // Cached, so a name is folded once and not once a comparison.
-    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    entries.sort_by_cached_key(|entry| {
+        let name = entry.name.to_lowercase();
+        (!entry.is_dir, crate::state::haystack::order(&name).0.into_owned(), name)
+    });
 
     DirListing {
         entries,
@@ -2309,6 +2332,25 @@ struct FileText {
     found: Option<crate::state::encoding::Enc>,
 }
 
+/// A file whose bytes do not say what it is written in, read as its project
+/// says it is: one that was guessed at, or one in ASCII, which is any of them.
+fn read_as_said(path: &Path, file: FileText, charset: crate::state::encoding::Enc) -> FileText {
+    use crate::state::encoding;
+    let is_ascii = || file.rope.len_chars() > 0 && file.rope.chunks().all(str::is_ascii);
+    let is_open = match file.found {
+        Some(found) => !found.is_utf16(),
+        None => is_ascii(),
+    };
+    let Some(charset) = encoding::stored(charset).filter(|charset| is_open && !charset.is_utf16() && file.found != Some(*charset)) else {
+        return file;
+    };
+    let read = std::fs::read(path).ok().and_then(|bytes| {
+        let text = encoding::decode(&bytes, charset);
+        (encoding::encode(&text, charset).ok()? == bytes).then(|| FileText { rope: Rope::from_str(&text), found: Some(charset) })
+    });
+    read.unwrap_or(file)
+}
+
 /// Say what a file turned out to be written in, ahead of its text.
 fn tell_encoding(actions: &Sender<Action>, path: &Path, found: Option<crate::state::encoding::Enc>) {
     if let Some(encoding) = found {
@@ -2382,7 +2424,9 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     if let Some(encoding) = encoding {
         let bytes = std::fs::read(path)?;
         let rope = Rope::from_str(&crate::state::encoding::decode(&bytes, encoding));
-        return Ok(Some(FileText { rope, found: None }));
+        // Whether it is marked is the file's to say.
+        let found = Some(encoding.as_in(&bytes)).filter(|found| *found != encoding);
+        return Ok(Some(FileText { rope, found }));
     }
 
     let file = std::fs::File::open(path)?;
@@ -2390,7 +2434,7 @@ fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding:
     // and handed to the rope afterwards rather than read twice.
     let mut head = Vec::with_capacity(BINARY_SNIFF);
     (&file).take(BINARY_SNIFF as u64).read_to_end(&mut head)?;
-    if crate::state::encoding::is_marked_utf16(&head) {
+    if crate::state::encoding::utf16_of(&head).is_some() {
         return detected(path);
     }
     let nul = head.contains(&0);
@@ -3188,7 +3232,7 @@ fn read_text(path: &Path) -> Result<String, Looked> {
     };
     // A NUL in the first block is a binary, whose "lines" nobody reads.
     let head = &bytes[..bytes.len().min(BINARY_SNIFF)];
-    if memchr::memchr(0, head).is_some() && !crate::state::encoding::is_marked_utf16(head) {
+    if memchr::memchr(0, head).is_some() && crate::state::encoding::utf16_of(head).is_none() {
         return Err(Looked::default());
     }
     Ok(crate::state::encoding::detect(bytes).0)
@@ -3672,7 +3716,7 @@ mod tests {
     #[test]
     fn a_disk_that_stops_holds_up_only_itself() {
         let on = Mounted::new("pipe");
-        on.fs.read_file(on.pipe.clone(), false, None);
+        on.fs.read_file(on.pipe.clone(), false, None, false);
         on.fs.write_file(1, on.dead.join("behind"), Rope::from_str("1"), None);
         on.fs.write_file(2, on.live.join("beside"), Rope::from_str("2"), None);
         let seen = on.until(|action| saved(action, 2));
@@ -3696,7 +3740,7 @@ mod tests {
         let on = Mounted::new("pipe");
         let (from, to) = (on.dead.join("file"), on.live.join("file"));
         std::fs::write(&from, "old").unwrap();
-        on.fs.read_file(on.pipe.clone(), false, None);
+        on.fs.read_file(on.pipe.clone(), false, None, false);
         on.fs.write_file(1, from.clone(), Rope::from_str("moved"), None);
         on.fs.rename(from.clone(), to.clone());
         on.fs.write_file(2, to.with_extension("not"), Rope::from_str("beside"), None);
@@ -4216,7 +4260,7 @@ mod tests {
             known: None,
         }));
         // Opening a file is not a re-read of it: its answer *is* the tab.
-        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None }));
+        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None, config: false }));
         assert!(!follows(FsRequest::WriteFile { save: 1, path: path.clone(), text: Rope::from_str("x"), encoding: None }));
         assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
         assert!(!follows(FsRequest::Remove {
@@ -4294,18 +4338,18 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let latin = root.join("latin.txt");
         std::fs::write(&latin, b"caf\xe9\n").unwrap();
-        let read = read_file(&latin, false, Some(encoding_rs::WINDOWS_1252)).unwrap().unwrap();
+        let read = read_file(&latin, false, Some(encoding_rs::WINDOWS_1252.into())).unwrap().unwrap();
         assert_eq!(read.rope.to_string(), "café\n");
         let wide = root.join("wide.txt");
-        std::fs::write(&wide, crate::state::encoding::encode("é\n", encoding_rs::UTF_16LE).unwrap()).unwrap();
-        assert_eq!(read_file(&wide, false, Some(encoding_rs::UTF_16LE)).unwrap().unwrap().rope.to_string(), "é\n");
+        std::fs::write(&wide, crate::state::encoding::encode("é\n", encoding_rs::UTF_16LE.into()).unwrap()).unwrap();
+        assert_eq!(read_file(&wide, false, Some(encoding_rs::UTF_16LE.into())).unwrap().unwrap().rope.to_string(), "é\n");
 
         let (workers, rx) = crate::workers::Workers::new();
-        workers.fs.write_file(1, latin.clone(), Rope::from_str("crème\n"), Some(encoding_rs::WINDOWS_1252));
+        workers.fs.write_file(1, latin.clone(), Rope::from_str("crème\n"), Some(encoding_rs::WINDOWS_1252.into()));
         let saved = about_a_file(&rx, Duration::from_secs(5)).unwrap();
         assert!(matches!(saved, Action::FileSaved { .. }), "the save did not land");
         assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n");
-        workers.fs.write_file(2, latin.clone(), Rope::from_str("→\n"), Some(encoding_rs::WINDOWS_1252));
+        workers.fs.write_file(2, latin.clone(), Rope::from_str("→\n"), Some(encoding_rs::WINDOWS_1252.into()));
         let failed = about_a_file(&rx, Duration::from_secs(5)).unwrap();
         assert!(matches!(failed, Action::SaveFailed { .. }), "a character it lacks was written");
         assert_eq!(std::fs::read(&latin).unwrap(), b"cr\xe8me\n", "the file is untouched");

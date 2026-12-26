@@ -169,6 +169,8 @@ encoding_rs = "0.8.44"
 chardetng = "1.0.0"
 # The time of day the log is stamped with: `std` knows no time zone.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+# What a project's `.editorconfig` says, and which files each part of it is about.
+ec4rs = "1.2.0"
 
 
 # The window layer eframe already runs on, named here for one thing only: the

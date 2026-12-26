@@ -112,6 +112,7 @@ impl AppState {
         }
         moved(&mut self.restoring, asked, path);
         moved(&mut self.encodings_wanted, asked, path);
+        moved(&mut self.configs_wanted, asked, path);
         moved(&mut self.choices_wanted, asked, path);
         moved(&mut self.senders, asked, path);
         let places: Vec<_> = self.reopening.extract_if(|(_, at), _| at == asked).collect();
@@ -827,7 +828,7 @@ impl AppState {
         if doc.read_only {
             return;
         }
-        let auto = self.settings().auto_edits(doc.syntax.as_deref());
+        let auto = self.auto_edits(doc);
         // Bottom-up like the trims below it, so the one at the very end goes
         // first and the trim of the last line still finds its blanks.
         let mut edits: Vec<Edit> = final_newline_edit(doc).filter(|_| auto.final_newline).into_iter().collect();
@@ -903,7 +904,10 @@ impl AppState {
             // history, leaving the original tab still pointing at the old name
             // and two ropes for one file: exactly the state the editor exists
             // to make impossible.
-            let _ = tx.send(Action::SavedAs { doc, path: canonical_target(path), close });
+            let path = canonical_target(path);
+            let config = crate::user::editor_config::EditorConfig::of(&path);
+            let _ = tx.send(Action::ConfigRead { path: path.clone(), config });
+            let _ = tx.send(Action::SavedAs { doc, path, close });
         });
     }
 }
@@ -1030,6 +1034,7 @@ impl AppState {
                 let mut document = Document::ending_in(Some(path.clone()), Rope::new(), self.settings().new_line_ending);
                 // Nothing on disk yet: the buffer is the only copy.
                 document.gone = true;
+                w.fs.read_configs(vec![path.clone()]);
                 w.ipc.claim(path);
                 let doc = self.docs.insert(document);
                 self.open_doc_tab(doc);
@@ -1118,7 +1123,7 @@ impl AppState {
                         }
                         None => {
                             let encoding = self.encodings_wanted.get(&path).copied();
-                            w.fs.read_file(path, self.reads_binaries(), encoding)
+                            w.fs.read_file(path, self.reads_binaries(), encoding, self.settings().editorconfig)
                         }
                     }
                     return;
@@ -1214,6 +1219,11 @@ impl AppState {
                         self.docs.insert(document)
                     }
                 };
+                match self.configs_wanted.remove(&path) {
+                    Some(config) => self.set_config(doc, config),
+                    // Put back from a session, with no read to go with it.
+                    None => w.fs.read_configs(vec![path.clone()]),
+                }
                 // What this buffer and the file now agree on, worked out by
                 // whoever had the bytes. A re-read carries it back out, and one
                 // that answers with the same mark is a notification about
@@ -1789,6 +1799,7 @@ impl AppState {
                                 w.lsp.did_save(path.clone(), language, root, doc.text.clone());
                             }
                         }
+                self.config_touched(&path, w);
                 // Written out: whatever the disagreement was, it is settled,
                 // and the next change to this file is a new question.
                 self.conflicts.remove(&path);
@@ -1824,7 +1835,7 @@ impl AppState {
                     }
                 }
                 self.set_status(match encoding {
-                    Some(encoding) => format!("not UTF-8: read as {}", encoding.name()),
+                    Some(encoding) => format!("read as {}", encoding.name()),
                     None => "the file is UTF-8 now".to_string(),
                 });
     }
@@ -1863,6 +1874,9 @@ impl AppState {
                     }
                 }
                 self.projects_touched(&paths, w);
+                for path in &paths {
+                    self.config_touched(path, w);
+                }
                 // What names a repository's branch changed — somebody switched,
                 // here or in a terminal. Ask what it says now, for the files
                 // open under it. Only that file: a `.git` directory is written to

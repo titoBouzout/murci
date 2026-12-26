@@ -154,7 +154,7 @@
             // Resolved the way `AppState::edit` resolves it, minus the settings
             // these tests have none of: what the file itself says, spaces where
             // it says nothing.
-            indent_tabs: doc.indent_tabs.unwrap_or(false),
+            indent_tabs: doc.indent.tabs.unwrap_or(false),
             separators: crate::user::settings::DEFAULT_WORD_SEPARATORS,
             tags: NO_TAGS,
             auto,
@@ -798,7 +798,7 @@
         );
         let mut doc = Document::new(None, Rope::from_str("package main\n"));
         doc.syntax = Some(std::sync::Arc::from("Go"));
-        assert_eq!(doc.indent_tabs, None, "nothing in it is indented");
+        assert_eq!(doc.indent.tabs, None, "nothing in it is indented");
         assert!(state.indent_tabs(&doc), "so Go answers");
         assert_eq!(state.tab_width(&doc), 8);
 
@@ -806,7 +806,7 @@
         // is the end of the question.
         let mut spaced = Document::new(None, Rope::from_str("func f() {\n    return\n}\n"));
         spaced.syntax = Some(std::sync::Arc::from("Go"));
-        assert_eq!(spaced.indent_tabs, Some(false), "read off the file");
+        assert_eq!(spaced.indent.tabs, Some(false), "read off the file");
         assert!(!state.indent_tabs(&spaced), "and the language does not argue");
         assert_eq!(state.tab_width(&spaced), 4, "nor about how wide it is");
 
@@ -828,7 +828,7 @@
         let mut doc = Document::new(None, Rope::from_str("if (x) {\n\t\tfoo();\n\t\t"));
         // Tabs in the file, four spaces as the step: nothing about `\t\t` ends
         // in one, and the answer is one tab out rather than column one.
-        doc.indent_tabs = Some(false);
+        doc.indent.tabs = Some(false);
         doc.syntax_rules = Some(std::sync::Arc::new(c_rules()));
         let at = doc.text.len_chars();
         let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: true };
@@ -1454,7 +1454,7 @@
         let state = AppState::default();
         let read = |text: &str| {
             let doc = Document::new(None, Rope::from_str(text));
-            (doc.indent_tabs, state.tab_width(&doc))
+            (doc.indent.tabs, state.tab_width(&doc))
         };
         let own = state.settings().tab_width;
         assert_eq!(read("shop:\n  fruit:\n    - pear\n  bread: 1\n"), (Some(false), 2));
