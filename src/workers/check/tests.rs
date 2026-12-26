@@ -560,7 +560,8 @@ fn a_folder_that_may_not_be_read_is_not_gone() {
     on.assert_touched(&changes, &[("p/new", Touch::Created)]);
 }
 
-/// A folder shown through a link is what the link leads to now.
+/// A folder shown through a link is what the link leads to now. The file open
+/// through it is where it always was, which a Mac can say and Linux cannot.
 #[cfg(unix)]
 #[test]
 fn a_link_led_elsewhere_shows_what_is_there() {
@@ -571,8 +572,14 @@ fn a_link_led_elsewhere_shows_what_is_there() {
     delete::file(&on.at("p/link")).unwrap();
     symlink(on.at("two"), on.at("p/link")).unwrap();
     let changes = on.round();
-    on.assert_moved(&changes, &[]);
-    on.assert_touched(&changes, &[("p/link", Touch::Changed), ("p/link/a", Touch::Deleted), ("p/link/b", Touch::Created)]);
+    let mut touched = vec![("p/link", Touch::Changed), ("p/link/a", Touch::Deleted), ("p/link/b", Touch::Created)];
+    if cfg!(target_os = "macos") {
+        on.assert_moved(&changes, &[("p/link/a", "one/a")]);
+        touched.push(("one/a", Touch::Created));
+    } else {
+        on.assert_moved(&changes, &[]);
+    }
+    on.assert_touched(&changes, &touched);
 }
 
 /// Where Linux cannot follow a file: to a folder nobody looks at.

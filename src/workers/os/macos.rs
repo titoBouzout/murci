@@ -266,7 +266,8 @@ mod tests {
         assert_eq!((files_on(&board), text_on(&board).as_deref()), (None, Some("only text")));
     }
 
-    /// Another program on each end, by the same types Finder uses.
+    /// Finder on one end and another program on the other. What `osascript` puts
+    /// there itself is at times gone once it ends, for everybody.
     #[test]
     #[ignore = "takes the clipboard; run by `make clipboard`"]
     fn another_program_and_we_agree_through_the_real_clipboard() {
@@ -280,7 +281,7 @@ mod tests {
             String::from_utf8(out.stdout).unwrap().trim_end().to_string()
         };
         for path in some_files() {
-            script(&["on run argv", "set the clipboard to POSIX file (item 1 of argv)", "end run"], &path);
+            script(&["on run argv", "set copied to POSIX file (item 1 of argv)", "tell application \"Finder\" to set the clipboard to copied", "end run"], &path);
             assert_eq!(files(), Some((false, vec![path.clone()])));
             put_files(false, std::slice::from_ref(&path), "").unwrap();
             let read = script(&["on run argv", "POSIX path of (the clipboard as «class furl»)", "end run"], &path);
