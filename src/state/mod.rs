@@ -3272,6 +3272,14 @@ impl AppState {
                     view.collapse();
                 }
             }
+            Action::ShowMenu => self.win_mut().is_menu_due = true,
+            Action::MenuShown => self.win_mut().is_menu_due = false,
+            Action::PasteSelection { tab, pos, text } => {
+                self.apply(Action::PlaceCursor { tab, pos, extend: false }, w);
+                // As it is, whatever was copied here with the same words.
+                let copied = Copied { parts: vec![text], lines: false };
+                self.apply(Action::Edit { tab, op: EditOp::PasteCopied { copied, indented: false } }, w);
+            }
             Action::SelectAll { tab } => self.select_all(tab),
             Action::ExtendCursor { tab, pos } => self.extend_cursor(tab, pos),
             Action::ExtendCursorLines { tab, pos } => self.extend_cursor_lines(tab, pos),

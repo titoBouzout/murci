@@ -2638,7 +2638,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         // that shells out to a sibling finds the one installed beside it. Then
         // what `lsp.json` says it is, else the editor's own.
         let theirs = said.and_then(|said| said.env.get("PATH")).map(std::ffi::OsString::from);
-        let path = theirs.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let path = theirs.unwrap_or_else(crate::workers::program::search_path);
         let environment = basis.python.as_deref();
         if let Ok(joined) = std::env::join_paths(python::path_with(environment, crate::user::server_bin_dirs(), &path)) {
             command.env("PATH", joined);

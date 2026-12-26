@@ -8,6 +8,10 @@
   { "keys": "primary+doubleclick", "command": "select_word", "args": { "add": true } },
   { "keys": "primary+tripleclick", "command": "select_line", "args": { "add": true } },
 
+  // What was last selected, in any program, where it is clicked. On X11 and
+  // Wayland, the desktops that keep one.
+  { "keys": "middleclick", "command": "paste_selection" },
+
   { "keys": "back", "command": "navigate_back" },
   { "keys": "forward", "command": "navigate_forward" },
   { "keys": "primary+back", "command": "navigate_back", "args": { "across_files": true } },

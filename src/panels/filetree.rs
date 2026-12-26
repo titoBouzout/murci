@@ -1187,11 +1187,16 @@ fn row_input(
     // row is drawn with, so what the menu will act on is what is lit. The
     // selection is not touched either way: a menu on one row is not a reason to
     // throw away the rows the user had gathered, and they can see it did not.
+    let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
+    let is_asked = state.win().is_menu_due
+        && state.tree_has_keyboard()
+        && state.tree().cursor().is_some_and(|at| at.path == row.entry.path && Some(&at.root) == root.as_ref());
     crate::ui::context_menu::attach(
         state,
         response,
         MenuId::Tree,
         Target::Paths(carried_paths(state, row, selected)),
+        is_asked.then(|| rect.left_bottom() + Vec2::new(indent, 0.0)),
         actions,
     );
 
@@ -1200,7 +1205,6 @@ fn row_input(
     // decided here and nowhere else. Everything that *is* a chord comes out of
     // `mousemap-tree.json` below, which is why walking the tree with the
     // pointer can be rebound without touching this file.
-    let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
     let on_icon = response
         .interact_pointer_pos()
         .is_some_and(|pos| pos.x < rect.left() + indent + name_offset(metrics));

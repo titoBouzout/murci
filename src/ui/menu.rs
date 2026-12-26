@@ -106,13 +106,14 @@ pub fn submenu<R>(
     ui: &mut egui::Ui,
     caption: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
-) {
+) -> egui::Response {
     let label = label(ui, caption);
     ui.menu_button(label, |ui| {
         scrolled(state, ui, |ui| {
             add(ui);
         });
-    });
+    })
+    .response
 }
 
 /// The caption of a row, in the colour text is and on one line whatever the

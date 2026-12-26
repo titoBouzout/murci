@@ -1,7 +1,8 @@
-//! What Windows has in place of a watcher: the folders on screen and the files
-//! that are open, looked at over and over.
+//! What there is in place of a watcher on Windows, on a disk other machines
+//! write on, and once the system has no more watches: the folders on screen and
+//! the files that are open, looked at over and over.
 //!
-//! A watcher there keeps each folder it watches open, and Windows renames no
+//! A watcher on Windows keeps each folder it watches open, and Windows renames no
 //! folder with something open beneath it: showing `a/b` in the sidebar would
 //! keep everybody, the file manager included, from renaming `a`. Watching the
 //! whole drive is the only watch without that, and it is a recursive one.

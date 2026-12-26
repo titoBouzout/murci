@@ -8,10 +8,36 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub mod windows;
+#[cfg(unix)]
+mod login;
+
+/// Where programs are looked for, and what one that is started is told: the
+/// environment's `PATH`, behind the login shell's when the desktop started the
+/// editor and no shell had a say. May wait for that shell, once: not on the UI
+/// thread.
+pub fn search_path() -> std::ffi::OsString {
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(unix)]
+    if let Some(shells) = login::path() {
+        return login::joined(shells, &own);
+    }
+    own
+}
 
 /// A program run for what it says and never for a window of its own, which is
 /// all of them but those the user asked to see (`workers::os`).
 pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut command = bare(program);
+    #[cfg(unix)]
+    if login::path().is_some() {
+        command.env("PATH", search_path());
+    }
+    command
+}
+
+/// [`quiet`], with the environment as it came.
+fn bare(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -126,8 +152,7 @@ fn only_opens_the_store(_: &Path) -> bool {
 /// Where `PATH` has a program of this name. Windows itself looks for `.exe`
 /// alone, and npm and the like install a `.cmd`.
 pub fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).find_map(|dir| executable_in(&dir, program, ENDINGS))
+    std::env::split_paths(&search_path()).find_map(|dir| executable_in(&dir, program, ENDINGS))
 }
 
 /// The program a path names, its ending left out or not.
@@ -273,7 +298,7 @@ fn signal_all(pid: u32, signal: rustix::process::Signal) {
 /// Every process below `pid`, as `ps` lists them.
 #[cfg(unix)]
 fn started_by(pid: u32) -> Vec<u32> {
-    let Ok(listed) = quiet("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).output() else {
+    let Ok(listed) = bare("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).output() else {
         return Vec::new();
     };
     let listed = String::from_utf8_lossy(&listed.stdout);

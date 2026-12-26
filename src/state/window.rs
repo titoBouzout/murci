@@ -128,6 +128,8 @@ pub struct Window {
     /// The chords of a key sequence struck so far here, waiting for the next
     /// one (`keymap`); empty when none is under way.
     pub pending_keys: Vec<crate::keymap::Chord>,
+    /// A key asked for the context menu, which the next frame opens.
+    pub is_menu_due: bool,
     /// Whether this window has been asked to fill the screen. Ours to
     /// remember, because the window manager will not be asked twice for the
     /// same answer and F11 has to know which way it is toggling.
@@ -303,6 +305,7 @@ impl Window {
             sidebar: Default::default(),
             status: String::new(),
             pending_keys: Vec::new(),
+            is_menu_due: false,
             fullscreen: false,
             pending_active: None,
             pending_order: Vec::new(),

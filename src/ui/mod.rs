@@ -216,7 +216,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     // Keymap first: a bound chord is consumed here, so it can never also reach
     // the widget under the pointer.
-    let mut actions = if blocked {
+    let mut actions = if blocked || context_menu::takes_keys(ui.ctx()) {
         Vec::new()
     } else {
         // The map of whatever surface has the keyboard first: what it claims
@@ -412,6 +412,9 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     carried_hint(state, ui);
     actions.extend(edges(state, ui));
     words::menu(state, ui, &mut actions);
+    if state.win().is_menu_due {
+        actions.push(Action::MenuShown);
+    }
 
     actions
 }

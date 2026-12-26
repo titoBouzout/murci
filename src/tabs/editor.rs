@@ -1382,7 +1382,20 @@ fn draw(
         true => crate::user::menus::MenuId::Widget,
         false => crate::user::menus::MenuId::Editor,
     };
-    crate::ui::context_menu::attach(state, &response, menu, target, &mut actions);
+    // A key opens it under the primary caret, there being one menu.
+    let is_asked = cx.is_active_tab && state.win().is_menu_due && state.win().pane == crate::state::window::Pane::Editor;
+    let caret = is_asked.then(|| view.cursor());
+    let target = caret.map_or(target, |pos| crate::keymap::command::Target::Char { view: tab, pos });
+    let under = caret.map(|pos| {
+        let at = layout.caret(&m, pos.min(doc.len_chars())).map(|(index, x)| {
+            Pos2::new(x, top + (index as f32 + 1.0 - frac) * row_h)
+        });
+        at.filter(|at| rect.contains(*at)).unwrap_or(rect.min + Vec2::new(gutter_w, row_h))
+    });
+    if let Some(pos) = caret {
+        ui.data_mut(|d| d.insert_temp(menu_at, pos));
+    }
+    crate::ui::context_menu::attach(state, &response, menu, target, under, &mut actions);
 
     // And not while the *sidebar* has the keyboard: the tree's map claims the
     // chords it wants, but a letter is not a chord — held on to here it would
@@ -1416,6 +1429,9 @@ fn draw(
             );
         });
         actions.extend(typed(cx, ui, id, tab, view, doc));
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            offer_selection(ui, tab, view, doc);
+        }
     } else {
         // A view that is no longer the one being typed into gives the keyboard
         // back the moment it stops being it — a popup that opens over this one,
@@ -2711,8 +2727,29 @@ impl Page<'_> {
             // What a click does is a binding, not a rule written here: the
             // chord resolves through the mousemap exactly like a keystroke,
             // carrying the character it landed on as its target.
+            // The press brings what a middle click pastes, and the click says where.
+            let brought = response.id.with("brought");
+            let selected_text = ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::MiddleClickPaste { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+            });
+            if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle)) {
+                ui.data_mut(|d| {
+                    d.remove::<String>(brought);
+                    if let Some(text) = selected_text {
+                        d.insert_temp(brought, text);
+                    }
+                });
+            }
             let mut resolve = |button: crate::keymap::Button, count: u8| {
                 if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
+                    if *command == crate::keymap::command::Command::PasteSelection {
+                        let text = ui.data_mut(|d| d.remove_temp::<String>(brought));
+                        actions.extend(text.map(|text| Action::PasteSelection { tab, pos: target, text }));
+                        return;
+                    }
                     let clicked = crate::keymap::command::Target::Char {
                         view: tab,
                         pos: target,
@@ -6416,6 +6453,31 @@ pub(crate) fn copied_selection(view: &EditorView, doc: &Document) -> Copied {
         })
         .collect();
     Copied { parts, lines: false }
+}
+
+/// Hand what is selected to the desktop for a middle click to paste, once the
+/// buttons and the keys that were selecting it are let go, and only when it is
+/// not what was handed over last: another program may have selected since.
+fn offer_selection(ui: &egui::Ui, tab: TabId, view: &EditorView, doc: &Document) {
+    /// What a selection may take to copy without a command asking for it.
+    const OFFERED: usize = 1 << 20;
+    let (selecting, offered) = (egui::Id::unique(("selecting", tab)), egui::Id::unique(("offered", tab)));
+    let is_busy = ui.input(|i| i.pointer.any_down() || i.modifiers.any());
+    let was_busy = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(selecting), is_busy));
+    if is_busy || !was_busy {
+        return;
+    }
+    let chars: usize = view.carets().iter().map(|caret| caret.range().1 - caret.range().0).sum();
+    if chars == 0 || chars > OFFERED {
+        ui.data_mut(|d| d.remove::<u64>(offered));
+        return;
+    }
+    let text = copied_selection(view, doc).text();
+    let mark = crate::workers::fs::mark(&text);
+    if ui.data_mut(|d| d.get_temp::<u64>(offered) != Some(mark)) {
+        ui.data_mut(|d| d.insert_temp(offered, mark));
+        ui.output_mut(|out| out.commands.push(egui::OutputCommand::TextSelectionSettled(text)));
+    }
 }
 
 /// And when nothing is selected: the line each caret is on, terminator

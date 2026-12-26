@@ -33,9 +33,67 @@ pub fn attach(
     response: &egui::Response,
     id: MenuId,
     target: Target,
+    // Where a key opens it on this frame, when one did.
+    asked: Option<egui::Pos2>,
     actions: &mut Vec<Action>,
 ) {
-    show(state, egui::Popup::context_menu(response).id(moved_id(response)), id, &target, actions);
+    let popup_id = moved_id(response);
+    let ctx = &response.ctx;
+    let mut popup = egui::Popup::context_menu(response).id(popup_id);
+    // The pointer has no say in where such a menu stands, until it opens one.
+    let stands = popup_id.with("stands");
+    if let Some(at) = asked {
+        ctx.data_mut(|d| d.insert_temp(stands, at));
+        set_step(ctx);
+        popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+    } else if response.secondary_clicked() {
+        ctx.data_mut(|d| d.remove::<egui::Pos2>(stands));
+    }
+    if let Some(at) = ctx.data(|d| d.get_temp::<egui::Pos2>(stands)) {
+        popup = popup.at_position(at);
+    }
+    show(state, popup, id, &target, actions);
+}
+
+/// What a key can find of the menu that is up, if one is.
+#[derive(Clone, Copy, Default)]
+struct Up {
+    /// The last pass it was drawn in.
+    pass: u64,
+    /// The last pass one of its rows had the keyboard.
+    held: u64,
+    /// The keyboard goes to its first row.
+    is_stepping_in: bool,
+}
+
+fn up(ctx: &egui::Context, change: impl FnOnce(&mut Up)) {
+    let key = egui::Id::unique(("menu up", ctx.viewport_id()));
+    ctx.data_mut(|d| change(d.get_temp_mut_or_default(key)));
+}
+
+fn set_step(ctx: &egui::Context) {
+    up(ctx, |up| up.is_stepping_in = true);
+}
+
+/// Whether the keys struck now are for the menu that is up: the arrows walk it,
+/// from wherever the keyboard was, and once in it Enter and Space choose.
+pub fn takes_keys(ctx: &egui::Context) -> bool {
+    use egui::Key;
+    let now = ctx.cumulative_pass_nr();
+    let mut menu = Up::default();
+    up(ctx, |up| menu = *up);
+    if menu.pass == 0 || menu.pass + 1 < now {
+        return false;
+    }
+    let is_in = menu.held > 0 && menu.held + 1 >= now;
+    let struck = |keys: &[Key]| {
+        ctx.input(|i| i.modifiers.is_none() && keys.iter().any(|key| i.key_pressed(*key)))
+    };
+    if !is_in && struck(&[Key::ArrowDown, Key::ArrowUp]) {
+        set_step(ctx);
+    }
+    struck(&[Key::ArrowDown, Key::ArrowUp, Key::ArrowLeft, Key::ArrowRight, Key::Escape])
+        || (is_in && struck(&[Key::Enter, Key::Space]))
 }
 
 /// What is in one of the menus, in a popup the caller opened.
@@ -64,11 +122,31 @@ pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Targe
         })
         .align_alternatives(&[])
         .show(|ui| {
+            let ctx = ui.ctx().clone();
+            let now = ctx.cumulative_pass_nr();
+            up(&ctx, |up| up.pass = now);
             super::menu::scrolled(state, ui, |ui| {
                 let list = resolve(state, state.menus.get(id), target);
                 entries(state, ui, list, actions);
             });
         });
+}
+
+/// What a row says of the keyboard, and takes from it.
+fn row_keys(row: &egui::Response) {
+    let ctx = &row.ctx;
+    let now = ctx.cumulative_pass_nr();
+    let has_it = row.has_focus();
+    let mut takes = false;
+    up(ctx, |up| {
+        takes = std::mem::take(&mut up.is_stepping_in);
+        if takes || has_it {
+            up.held = now;
+        }
+    });
+    if takes {
+        row.request_focus();
+    }
 }
 
 /// The id this widget's menu is shown under — a *different* one each time the
@@ -193,9 +271,10 @@ fn entries(
                 ui.separator();
             }
             Shown::Submenu { caption, children } => {
-                super::menu::submenu(state, ui, caption, |ui| {
+                let row = super::menu::submenu(state, ui, caption, |ui| {
                     entries(state, ui, children, actions)
                 });
+                row_keys(&row);
             }
             Shown::Item {
                 caption,
@@ -206,7 +285,9 @@ fn entries(
                 // A switch says which way it is set where its name is, not by
                 // making you remember.
                 let mark = super::menu::Mark::check(checked);
-                if super::menu::item(state, ui, mark, &caption, chord).clicked() {
+                let row = super::menu::item(state, ui, mark, &caption, chord);
+                row_keys(&row);
+                if row.clicked() {
                     ui.close();
                     actions.push(*action);
                 }
@@ -258,6 +339,179 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let shown = resolve(&state, &entries, &Target::None);
         assert_eq!(shape(&shown), vec!["item", "-", "item"]);
+    }
+
+    /// Frames of a whole window over some text, with what each gives the
+    /// desktop.
+    struct Screen {
+        state: AppState,
+        w: crate::workers::Workers,
+        ctx: egui::Context,
+    }
+
+    impl Screen {
+        fn over(text: &str) -> Self {
+            let (w, _rx) = crate::workers::Workers::new();
+            let mut state = AppState::default();
+            state.apply(Action::NewFile, &w);
+            let mut shown = Screen { state, w, ctx: egui::Context::default() };
+            let doc = shown.state.views[&shown.tab()].doc;
+            shown.state.docs[doc].text = ropey::Rope::from_str(text);
+            shown.frames(3);
+            shown
+        }
+
+        fn tab(&self) -> crate::state::tab::TabId {
+            self.state.active_tab_id().unwrap()
+        }
+
+        fn frame(&mut self, modifiers: egui::Modifiers, mut events: Vec<egui::Event>) -> egui::PlatformOutput {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            self.state.sync_tree_rows();
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&self.ctx, raw, |ui| actions = crate::ui::render(&self.state, ui));
+            for action in actions {
+                self.state.apply(action, &self.w);
+            }
+            out.platform_output
+        }
+
+        fn frames(&mut self, count: usize) {
+            for _ in 0..count {
+                self.frame(egui::Modifiers::NONE, Vec::new());
+            }
+        }
+
+        fn strike(&mut self, key: egui::Key) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(egui::Modifiers::NONE, vec![event(true)]);
+            self.frame(egui::Modifiers::NONE, vec![event(false)]);
+            self.frames(3);
+        }
+
+        fn text(&self) -> String {
+            self.state.doc_of(self.tab()).unwrap().text.to_string()
+        }
+
+        fn is_menu_up(&self) -> bool {
+            egui::Popup::is_any_open(&self.ctx)
+        }
+    }
+
+    /// The key opens the menu at the caret, the arrows walk it and Enter
+    /// chooses, and none of them reaches the text. Escape puts it away.
+    #[test]
+    fn a_key_opens_the_menu_and_the_keyboard_works_it() {
+        let mut shown = Screen::over("one\ntwo\nthree\n");
+        let menu = r#"[
+            { "caption": "New", "command": "new_file" },
+            { "caption": "All", "command": "select_all" }
+        ]"#;
+        shown.state.menus.editor = parse(menu, "test", &mut Vec::new()).unwrap();
+        let tab = shown.tab();
+        shown.state.apply(Action::PlaceCursor { tab, pos: 5, extend: false }, &shown.w);
+        shown.strike(egui::Key::Menu);
+        assert!(shown.is_menu_up() && !shown.state.win().is_menu_due);
+        shown.strike(egui::Key::Escape);
+        assert!(!shown.is_menu_up());
+        shown.strike(egui::Key::ArrowRight);
+        assert_eq!(shown.state.views[&tab].cursor(), 6, "the keyboard is back in the text");
+
+        shown.strike(egui::Key::Menu);
+        shown.strike(egui::Key::ArrowDown);
+        assert_eq!(shown.state.views[&tab].cursor(), 6, "the arrow was the menu's");
+        shown.strike(egui::Key::Enter);
+        assert!(!shown.is_menu_up());
+        assert_eq!(shown.text(), "one\ntwo\nthree\n");
+        assert_eq!(shown.state.views[&tab].primary().range(), (0, 14));
+        assert_eq!(shown.state.win().tabs.len(), 1);
+    }
+
+    /// In the tree it is the menu of the row the keyboard is on, and what is
+    /// chosen is done to that row.
+    #[test]
+    fn a_key_opens_the_menu_of_a_row_in_the_tree() {
+        let root = crate::testing::temp_path("menu-key");
+        std::fs::create_dir_all(root.join("orchard")).unwrap();
+        let root = crate::disk::real(&root).unwrap();
+        let (w, rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::OpenFolder(root.clone()), &w);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while state.tree_cache.listing(&root).is_none() {
+            assert!(std::time::Instant::now() < end, "the folder was never listed");
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                state.apply(action, &w);
+            }
+        }
+        let mut shown = Screen { state, w, ctx: egui::Context::default() };
+        let menu = r#"[{ "caption": "Delete", "command": "delete" }]"#;
+        shown.state.menus.tree = parse(menu, "test", &mut Vec::new()).unwrap();
+        shown.state.apply(Action::FocusPane(crate::state::window::Pane::Sidebar), &shown.w);
+        shown.frames(3);
+        shown.strike(egui::Key::ArrowDown);
+        shown.strike(egui::Key::ArrowDown);
+        let row = shown.state.tree().cursor().unwrap().path.clone();
+        assert_eq!(row, root.join("orchard"));
+        shown.strike(egui::Key::Menu);
+        assert!(shown.is_menu_up());
+        shown.strike(egui::Key::Enter);
+        assert!(!shown.is_menu_up());
+        assert!(shown.state.win().dialog.is_some(), "nothing was asked about the row");
+        assert!(row.is_dir());
+    }
+
+    /// A middle click pastes what the desktop brought where it lands, and what
+    /// is selected here is handed over once, when the selecting is done.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn a_middle_click_pastes_and_a_selection_is_offered() {
+        let mut shown = Screen::over("one two\n");
+        let tab = shown.tab();
+        let caret = shown.frame(egui::Modifiers::NONE, Vec::new()).ime.unwrap().cursor_rect;
+        let pos = caret.left_center() + egui::vec2(1.0, 0.0);
+        shown.state.apply(Action::PlaceCursor { tab, pos: 7, extend: false }, &shown.w);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let brought = egui::Event::MiddleClickPaste { pos, text: "zero\n".into() };
+        shown.frame(egui::Modifiers::NONE, vec![egui::Event::PointerMoved(pos), button(true), brought]);
+        shown.frame(egui::Modifiers::NONE, vec![button(false)]);
+        assert_eq!(shown.text(), "zero\none two\n");
+        // A press that brought nothing pastes nothing, not the last one again.
+        shown.frame(egui::Modifiers::NONE, vec![button(true)]);
+        shown.frame(egui::Modifiers::NONE, vec![button(false)]);
+        assert_eq!(shown.text(), "zero\none two\n");
+
+        let offered = |out: egui::PlatformOutput| -> Vec<String> {
+            let told = out.commands.into_iter().filter_map(|command| match command {
+                egui::OutputCommand::TextSelectionSettled(text) => Some(text),
+                _ => None,
+            });
+            told.collect()
+        };
+        shown.state.apply(Action::PlaceCursor { tab, pos: 0, extend: false }, &shown.w);
+        shown.state.apply(Action::PlaceCursor { tab, pos: 4, extend: true }, &shown.w);
+        assert!(offered(shown.frame(egui::Modifiers::SHIFT, Vec::new())).is_empty(), "still selecting");
+        assert_eq!(offered(shown.frame(egui::Modifiers::NONE, Vec::new())), ["zero"]);
+        assert!(offered(shown.frame(egui::Modifiers::CTRL, Vec::new())).is_empty());
+        assert!(offered(shown.frame(egui::Modifiers::NONE, Vec::new())).is_empty(), "another program may have selected since");
     }
 
     /// A submenu whose every entry went is a name that opens onto nothing.
@@ -420,7 +674,7 @@ mod tests {
             };
             let out = crate::testing::frame(&ctx, raw, |ui| {
                 let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
-                attach(&state, &page, MenuId::Tree, Target::None, &mut Vec::new());
+                attach(&state, &page, MenuId::Tree, Target::None, None, &mut Vec::new());
             });
             out.shapes.iter().filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) => Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size()))),
@@ -466,7 +720,7 @@ mod tests {
                 raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
                 let out = crate::testing::frame(&ctx, raw, |ui| {
                     let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
-                    attach(&state, &page, MenuId::Tree, Target::None, &mut Vec::new());
+                    attach(&state, &page, MenuId::Tree, Target::None, None, &mut Vec::new());
                 });
                 // What can be seen whole, by its words.
                 out.shapes.iter().filter_map(|shape| match &shape.shape {

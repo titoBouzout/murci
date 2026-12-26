@@ -1,4 +1,6 @@
-// Read after keymap.json on Windows, whose habits keymap.json already
-// follows: nothing differs here.
+// Read after keymap.json on Windows: only what differs there.
 [
+  // As well as Ctrl+Alt, which desktops and remote ones take for themselves.
+  { "keys": "alt+shift+up", "command": "add_caret_above" },
+  { "keys": "alt+shift+down", "command": "add_caret_below" }
 ]

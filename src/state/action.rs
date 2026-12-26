@@ -616,6 +616,12 @@ pub enum Action {
     AddCaretVertical { tab: TabId, down: bool },
     /// Back to a single caret.
     CollapseCarets { tab: TabId },
+    /// Open the context menu of what the keyboard is in, on the next frame.
+    ShowMenu,
+    /// That frame was drawn.
+    MenuShown,
+    /// Text selected somewhere, pasted where the pointer clicked.
+    PasteSelection { tab: TabId, pos: usize, text: String },
     /// One caret at the end of every line the selection touches, and the
     /// selection gone: the way a column of carets is made out of a block of
     /// text that was selected with the mouse.

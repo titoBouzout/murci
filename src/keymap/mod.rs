@@ -1491,9 +1491,9 @@ mod tests {
             keymap.click(PRIMARY, Button::Left, 3),
             Some(&Command::SelectLine { add: true })
         );
-        // Nothing is bound to the middle button by default, and an unbound
-        // chord is silence rather than a fallback to some other binding.
-        assert_eq!(keymap.click(Modifiers::NONE, Button::Middle, 1), None);
+        // An unbound chord is silence rather than a fallback to some other
+        // binding.
+        assert_eq!(keymap.click(PRIMARY, Button::Middle, 1), None);
     }
 
     fn key(key: Key, physical: Key, modifiers: Modifiers) -> egui::Event {

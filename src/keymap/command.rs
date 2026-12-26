@@ -500,6 +500,12 @@ pub enum Command {
     AddCaretVertical { down: bool },
     /// Back to a single caret.
     CollapseCarets,
+    /// The context menu of what the keyboard is in: the text at the caret, or
+    /// the row the tree is on.
+    ShowMenu,
+    /// Paste what was last selected, in any program, where it was clicked. Only
+    /// a click has it: X11 and Wayland hand it over with the press.
+    PasteSelection,
     /// A caret at the end of every line the selection covers.
     SplitIntoLines,
     /// Go back to the place you were working before this one, or forward
@@ -1044,6 +1050,7 @@ impl Command {
                 Command::AddCaretVertical { down: true },
             ),
             ("Collapse Carets".into(), Command::CollapseCarets),
+            ("Show Context Menu".into(), Command::ShowMenu),
             ("Split Selection into Lines".into(), Command::SplitIntoLines),
             (
                 "Go Back".into(),
@@ -1820,6 +1827,8 @@ impl Command {
             "add_caret_above" | "add_cursor_above" => Command::AddCaretVertical { down: false },
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
             "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
+            "show_menu" | "context_menu" => Command::ShowMenu,
+            "paste_selection" => Command::PasteSelection,
             "split_into_lines" | "split_selection_into_lines" => Command::SplitIntoLines,
             "navigate_back" | "go_back" | "jump_back" => Command::Navigate {
                 back: true,
@@ -2697,6 +2706,13 @@ impl Command {
                 tab: view?,
                 down: *down,
             },
+            Command::ShowMenu => {
+                if !state.tree_has_keyboard() {
+                    view?;
+                }
+                Action::ShowMenu
+            }
+            Command::PasteSelection => return None,
             Command::CollapseCarets => {
                 let tab = view?;
                 // Nothing to collapse means nothing to do — and a chord with

@@ -123,6 +123,9 @@
   { "keys": "primary+shift+l", "command": "split_into_lines" },
   { "keys": "escape", "command": "collapse_carets" },
 
+  { "keys": "menu", "command": "show_menu" },
+  { "keys": "shift+f10", "command": "show_menu" },
+
   { "keys": "alt+left", "command": "navigate_back" },
   { "keys": "alt+right", "command": "navigate_forward" },
   { "keys": "primary+alt+left", "command": "navigate_back", "args": { "across_files": true } },
