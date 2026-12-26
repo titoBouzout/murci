@@ -3293,6 +3293,27 @@
         }
     }
 
+    /// A root deleted just as the folders watched change is seen to be gone.
+    #[test]
+    fn a_root_that_goes_as_another_folder_shuts_is_missing() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-goes", &["root/a/b"]);
+            let outer = shown.root.clone();
+            shown.root = outer.join("root");
+            shown.state.apply(Action::RemoveTreeRoot(outer), &shown.w);
+            shown.state.apply(shown_root(shown.root.clone()), &shown.w);
+            for _ in 0..12 {
+                std::fs::create_dir_all(shown.root.join("a/b")).unwrap();
+                shown.until_rows(&["a"]);
+                shown.toggle("a");
+                shown.until_rows(&["a", "a/b"]);
+                shown.toggle("a");
+                crate::workers::delete::dir_all(&shown.root).unwrap();
+                shown.until("missing", |shown| shown.state.tree_cache.listing(&shown.root).is_some_and(|listing| listing.is_missing()));
+            }
+        }
+    }
+
     /// To watch one more, a Mac begins all of its watching again.
     #[test]
     fn what_happens_as_another_folder_opens_is_seen() {

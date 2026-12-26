@@ -522,6 +522,18 @@ fn a_thousand_files_moved_together_are_each_followed() {
     assert_eq!(on.round().moved, wanted);
 }
 
+/// It came once it had been looked for, was read, and went before the next round.
+#[test]
+fn a_folder_read_since_it_was_looked_at_is_seen_to_go() {
+    let mut on = On::new("check-caught-up", &[], &[]);
+    on.want(&["p"], &[]);
+    create_dir_all(on.at("p")).unwrap();
+    on.checker.catch_up(&on.root.join("p"));
+    delete::dir_all(&on.at("p")).unwrap();
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p", Touch::Deleted)]);
+}
+
 /// A name need not be text, but on a Mac's own disks.
 #[cfg(not(target_os = "macos"))]
 #[test]

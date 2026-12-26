@@ -233,6 +233,21 @@ impl Checker {
         (round.changes != Changes::default()).then_some(round.changes)
     }
 
+    /// `dir` is about to be read for somebody. What it is compared with from then
+    /// on must not be older, or what came and went since is never seen to go.
+    pub fn catch_up(&mut self, dir: &Path) {
+        let is_going = self.is_going();
+        let mut round = self.round.take().unwrap_or_else(|| Round::over(Vec::new()));
+        self.look(Look::Folder(dir.to_path_buf()), &mut round);
+        if !is_going {
+            if round.changes == Changes::default() {
+                return;
+            }
+            round.left = self.start().left;
+        }
+        self.round = Some(round);
+    }
+
     fn start(&mut self) -> Round {
         let told = self.told.as_mut().map(std::mem::take).filter(|told| !told.anything);
         // A name is in the folder it is in, and everything below it went where it did.
@@ -240,14 +255,7 @@ impl Checker {
             told.as_ref().is_none_or(|told| path.ancestors().any(|above| told.names.contains(above)) || or_in_it && told.names.iter().any(|name| name.parent() == Some(path)))
         };
         let files = self.files.keys().filter(|path| is_wanted(path, false)).cloned().map(Look::File);
-        Round {
-            left: files.chain(self.folders.keys().filter(|path| is_wanted(path, true)).cloned().map(Look::Folder)).collect(),
-            changes: Changes::default(),
-            gone: BTreeMap::new(),
-            came: HashMap::new(),
-            again: false,
-            took: Duration::ZERO,
-        }
+        Round::over(files.chain(self.folders.keys().filter(|path| is_wanted(path, true)).cloned().map(Look::Folder)).collect())
     }
 
     fn every_folder(&self) -> impl Iterator<Item = Look> + '_ {
@@ -355,6 +363,10 @@ impl Checker {
 }
 
 impl Round {
+    fn over(left: Vec<Look>) -> Round {
+        Round { left, changes: Changes::default(), gone: BTreeMap::new(), came: HashMap::new(), again: false, took: Duration::ZERO }
+    }
+
     /// The same path, before and now.
     fn compare(&mut self, path: &Path, was: Option<Stamp>, now: Option<Stamp>) {
         if was == now {

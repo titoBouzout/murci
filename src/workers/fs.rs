@@ -1308,12 +1308,17 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
         let is_told = checker.as_ref().is_some_and(Checker::is_told);
+        let mut look = rearm;
         if checker.is_none() || is_told {
-            let is_wanted = debouncer.is_some() || !watches.diff().1.is_empty();
+            let (dropped, added) = watches.diff();
+            let is_wanted = debouncer.is_some() || !added.is_empty();
             if debouncer.is_none() && is_wanted {
                 debouncer = watcher(actions.clone(), interest.clone(), replaced.clone(), is_told.then(|| tell.clone()));
             }
             let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
+            // For any of these a Mac begins all of its watching again, and does
+            // not say of a watched folder that it went in between.
+            look |= !(dropped.is_empty() && added.is_empty() && came_back.is_empty());
             let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || came_back.contains(dir)));
             // Every watch the system allows is taken, by whichever programs.
             if is_wanted && !is_watched {
@@ -1326,8 +1331,11 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             }
             let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
             let _turn = take(&turn);
+            for path in &listings {
+                checker.catch_up(path);
+            }
             checker.want(&wanted.whole, &wanted.files);
-            if rearm {
+            if look {
                 checker.hurry();
             }
         }

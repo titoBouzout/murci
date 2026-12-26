@@ -64,8 +64,9 @@ impl Drop for Workers {
     }
 }
 
-impl Workers {
-    pub fn new() -> (Workers, Receiver<Action>) {
+/// What the workers send on, what the frame loop reads, and the window that is
+/// woken for what crosses.
+fn crossing() -> (Sender<Action>, Receiver<Action>, Arc<OnceLock<egui::Context>>) {
         // A reply is drained at the top of a frame — so a reply that arrives
         // when no frame is coming is a reply nobody reads. egui only paints
         // when something asks it to, and the thing that usually asks is the
@@ -101,6 +102,12 @@ impl Workers {
                 }
             }
         });
+        (tx, inbox, wake)
+}
+
+impl Workers {
+    pub fn new() -> (Workers, Receiver<Action>) {
+        let (tx, inbox, wake) = crossing();
         let desktops = desktops::spawn(tx.clone());
         let workers = Workers {
             administrator: fs::write_as_administrator,
@@ -137,15 +144,16 @@ mod tests {
     #[test]
     fn a_reply_wakes_the_window() {
         let ctx = egui::Context::default();
-        let (workers, inbox) = Workers::new();
-        workers.wakes(&ctx);
+        // Without the workers, some of which have something to say at once.
+        let (replies, inbox, wake) = crossing();
+        assert!(wake.set(ctx.clone()).is_ok());
         // Settle: egui asks for repaints of its own over the first few frames.
         for _ in 0..8 {
             let _ = crate::testing::frame(&ctx, Default::default(), |_| {});
         }
         assert!(!ctx.has_requested_repaint(), "nothing is waiting to paint");
 
-        workers.actions.send(Action::DropGaveUp { at_top: false }).unwrap();
+        replies.send(Action::DropGaveUp { at_top: false }).unwrap();
         inbox
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the reply crossed to the frame loop");
