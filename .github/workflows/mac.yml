@@ -43,7 +43,7 @@ jobs:
           cache-on-failure: true
       - run: make test
       - if: '!cancelled()'
-        run: make syntax-tests SYNTAX_ALSO_SKIP="--skip a_live_server_finds"
+        run: make syntax-tests
       - if: '!cancelled()'
         run: make clipboard
       - if: '!cancelled()'
@@ -52,7 +52,7 @@ jobs:
         run: make servers
 
   probe:
-    if: inputs.probe || github.ref == 'refs/heads/macos'
+    if: inputs.probe
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
