@@ -4844,6 +4844,9 @@ pub fn at_line_position(
     let line = (position.max(0.0).floor() as usize).min(last);
     let rows = line_rows(doc, tab_width, width.max(1), folds.to_doc(line), None).max(1) as f64;
     let at = ((position - line as f64).clamp(0.0, 1.0) * rows).min(rows - 1.0);
+    // A row went through a fraction of its line, and may come back a hair short
+    // of itself: taken for the row above, a view would be sent there for ever.
+    let at = if (at - at.round()).abs() < 1e-4 { at.round() } else { at };
     (line as f64 + at.fract(), at as usize)
 }
 
@@ -6742,6 +6745,77 @@ mod tests {
             }
         }
         assert!(held > 0, "nothing was ever pinned");
+    }
+
+    /// Wrapping puts the caret somewhere else on the screen. The view goes there
+    /// once and rests, and the wheel then takes it away and is not fought.
+    #[test]
+    fn a_view_that_starts_wrapping_settles_and_leaves_the_wheel_alone() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &workers);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.views[&tab].doc;
+        let text: String = (0..200).map(|line| format!("{line} {}\n", "ripe pears and plums ".repeat(line * 7 % 23))).collect();
+        state.docs[doc].text = ropey::Rope::from_str(&text);
+        let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), focused: true, events, ..Default::default() };
+            let mut actions = Vec::new();
+            crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+            let is_following = actions.iter().any(|action| matches!(action, Action::ScrollTo { follow: true, .. }));
+            for action in actions {
+                state.apply(action, &workers);
+            }
+            is_following
+        };
+        let wheel = || {
+            vec![
+                egui::Event::PointerMoved(screen.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 3.0),
+                    source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        for line in (20..180).step_by(7) {
+            state.views.get_mut(&tab).unwrap().prefs.word_wrap = Some(false);
+            let pos = state.docs[doc].line_range(line).1;
+            state.apply(Action::PlaceCursor { tab, pos, extend: false }, &workers);
+            for _ in 0..3 {
+                frame(&mut state, Vec::new());
+            }
+            state.views.get_mut(&tab).unwrap().prefs.word_wrap = Some(true);
+            for _ in 0..5 {
+                frame(&mut state, Vec::new());
+            }
+            assert!(!frame(&mut state, Vec::new()), "line {line} is still being scrolled to");
+            let place = |state: &crate::state::AppState| (state.views[&tab].scroll_y, state.views[&tab].scroll_row);
+            let before = place(&state);
+            for _ in 0..20 {
+                frame(&mut state, wheel());
+            }
+            assert_ne!(place(&state), before, "the wheel moves nothing at line {line}");
+        }
+    }
+
+    /// Every row of a wrapped line is found again by its position in lines.
+    #[test]
+    fn a_row_of_a_wrapped_line_is_the_one_its_position_says() {
+        let text: String = (1..60).map(|rows| format!("{}\n", "a".repeat(rows * 10))).collect();
+        let doc = Document::new(None, ropey::Rope::from_str(&text));
+        let folds = Folds::default();
+        for line in 0..59 {
+            for row in 0..=line {
+                let here = (line as f64, row);
+                let position = line_position(&doc, &folds, 4, Some(10), here);
+                assert_eq!(at_line_position(&doc, &folds, 4, Some(10), position), here);
+            }
+        }
     }
 
     /// The line under the pinned headers is dragged to how many there may be:

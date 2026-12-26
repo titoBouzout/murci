@@ -9901,8 +9901,12 @@ fn build_edits(
                     removed,
                     inserted,
                 }],
-                // Its last terminator only when that was selected as well.
-                start + sorted - if has_sel && text.line_to_char(text.char_to_line(sel_end)) < sel_end { term.chars().count() } else { 0 },
+                match has_sel {
+                    // Its last terminator only when that was selected as well.
+                    true => start + sorted - if text.line_to_char(text.char_to_line(sel_end)) < sel_end { term.chars().count() } else { 0 },
+                    // The caret's line may be anywhere now.
+                    false => start,
+                },
             )
         }
 

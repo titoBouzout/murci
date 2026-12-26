@@ -1603,6 +1603,8 @@
         assert_eq!(at_carets("aa\n", &[(0, 0), (1, 1)], EditOp::DuplicateLines).1, vec![(3, 3), (4, 4)]);
         assert_eq!(at_carets_of("a\nb\n", &[(0, 3)], EditOp::ToggleComment, Some(c_rules())), ("// a\n// b\n".into(), vec![(0, 9)]));
         assert_eq!(at_carets("c\nb\na\n", &[(0, 3)], EditOp::SortLines), ("b\nc\na\n".into(), vec![(0, 3)]));
+        // Nothing selected sorts the file, and leaves the view at its top.
+        assert_eq!(at_carets("c\nb\na\n", &[(2, 2)], EditOp::SortLines), ("a\nb\nc\n".into(), vec![(0, 0)]));
         // Nothing above to move past: the carets are left as they were.
         assert_eq!(at_carets("a\nb\nc\nd\n", &[(0, 0), (6, 6)], EditOp::MoveLines { down: false }).1, vec![(0, 0), (4, 4)]);
     }
