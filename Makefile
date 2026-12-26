@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows x11 administrator app mac servers open-with bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test desktop-windows x11 administrator app mac servers languagetool open-with bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -152,6 +152,12 @@ mac: ## what only a Mac has: its Trash, and disks of other kinds
 # In a folder of their own, so that what is installed here is left alone.
 servers: ## installs a server of each kind from the network and talks to it
 	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "servers" $(CARGO) test -- --ignored --nocapture what_is_installed_answers; \
+	  ended=$$?; rm -rf "$$at"; exit $$ended
+
+# Hundreds of megabytes each time, so nothing else runs it, CI included: by hand,
+# when how LanguageTool is installed or started has changed. In a folder of its own.
+languagetool: ## downloads LanguageTool (~300 MB), checks a text with it, removes it
+	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "languagetool" $(CARGO) test -- --ignored --nocapture languagetool_for_real; \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
 
 # Asked of the X server there is, with a window that is never shown.
@@ -289,7 +295,7 @@ syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
-	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files --skip the_edit_menu_is --skip on_a_mac --skip what_is_installed_answers $(SYNTAX_ALSO_SKIP)
+	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip finder_opens_files --skip the_edit_menu_is --skip on_a_mac --skip what_is_installed_answers --skip languagetool_for_real $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.
