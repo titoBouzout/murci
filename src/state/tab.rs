@@ -675,6 +675,16 @@ pub enum Transform {
     Crc32,
 }
 
+/// Text as the clipboard of the system has it: ended by `\n` alone but on
+/// Windows, whatever the file has, and there without the NUL it would end at.
+fn outgoing(text: String, windows: bool) -> String {
+    match windows {
+        true if text.contains('\0') => text.replace('\0', ""),
+        true => text,
+        false => super::document::plain(text),
+    }
+}
+
 /// What a copy took, a part from each caret, which its text alone cannot say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Copied {
@@ -685,9 +695,9 @@ pub struct Copied {
 }
 
 impl Copied {
-    /// What goes on the clipboard.
+    /// What goes on the clipboard, for any other program to paste.
     pub fn text(&self) -> String {
-        self.parts.join(if self.lines { "" } else { "\n" })
+        outgoing(self.parts.join(if self.lines { "" } else { "\n" }), cfg!(windows))
     }
 }
 
@@ -816,6 +826,17 @@ pub enum Occurrence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another program is given lines ended as its system ends them, and all
+    /// of a text with a NUL in it.
+    #[test]
+    fn a_copy_is_for_any_program() {
+        assert_eq!(outgoing("one\r\ntwo\rthree\n".into(), false), "one\ntwo\nthree\n");
+        assert_eq!(outgoing("a\0b".into(), false), "a\0b");
+        assert_eq!(outgoing("a\0b\r\nc".into(), true), "ab\r\nc");
+        let copied = Copied { parts: vec!["one\r\n".into(), "two\r\n".into()], lines: true };
+        assert!(cfg!(windows) || copied.text() == "one\ntwo\n");
+    }
 
     fn view(carets: &[(usize, usize)]) -> EditorView {
         let mut view = EditorView::new(DocId::default());

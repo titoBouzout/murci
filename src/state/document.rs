@@ -377,6 +377,14 @@ fn lsp_of_char(text: &Rope, at: usize) -> (usize, usize) {
     (line, text.char_to_utf16_cu(at) - text.char_to_utf16_cu(text.line_to_char(line)))
 }
 
+/// Text with its lines ended as the clipboard ends them.
+pub fn plain(text: String) -> String {
+    match text.contains('\r') {
+        true => text.replace("\r\n", "\n").replace('\r', "\n"),
+        false => text,
+    }
+}
+
 impl LineEnding {
     /// Text from somewhere else, with its lines ended this way.
     pub fn applied(self, text: &str) -> String {

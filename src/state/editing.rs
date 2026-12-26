@@ -535,7 +535,7 @@ impl AppState {
             EditOp::Paste(text) => EditOp::Paste(ended(text, ending)),
             EditOp::PasteIndented(text) => EditOp::PasteIndented(ended(text, ending)),
             EditOp::PasteCopied { copied, indented } => {
-                let parts = copied.parts.into_iter().map(|part| ended(plain(part), ending)).collect();
+                let parts = copied.parts.into_iter().map(|part| ended(document::plain(part), ending)).collect();
                 EditOp::PasteCopied { copied: Copied { parts, ..copied }, indented }
             }
             EditOp::Fill(parts) => EditOp::Fill(parts.into_iter().map(|part| ended(part, ending)).collect()),
@@ -1228,17 +1228,9 @@ impl AppState {
     }
 }
 
-/// Text with its lines ended as the clipboard ends them.
-fn plain(text: String) -> String {
-    match text.contains('\r') {
-        true => text.replace("\r\n", "\n").replace('\r', "\n"),
-        false => text,
-    }
-}
-
 /// Whether the clipboard still holds what was copied, however it ends its lines.
 fn same_text(copied: &str, pasted: &str) -> bool {
-    copied == pasted || plain(copied.to_string()) == plain(pasted.to_string())
+    copied == pasted || document::plain(copied.to_string()) == document::plain(pasted.to_string())
 }
 
 /// Text from the clipboard, or a replacement, with its lines ended the way a
