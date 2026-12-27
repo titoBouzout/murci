@@ -6,9 +6,10 @@ set -eu
 tag=$1
 site=https://github.com/$GH_REPO
 file=$site/releases/download/$tag
-before=$(git describe --tags --match 'v*' --abbrev=0 "$tag^" 2> /dev/null || true)
+before=$(git tag --list 'v*' --sort=version:refname | awk -v tag="$tag" '$0 == tag { print last } { last = $0 }')
 if [ -n "$before" ]; then
-  changes=$(git log --no-merges --format="%s%x09([\`%h\`]($site/commit/%H))" "$before..$tag" |
+  # The tag's own commit only says the version.
+  changes=$(git log --no-merges --format="%s%x09([\`%h\`]($site/commit/%H))" "$before..$tag^" |
     awk -F'\t' '{ gsub(/[*_<`]/, "\\\\&", $1); print $1 " " $2 }')
   all="[All changes since $before]($site/compare/$before...$tag)"
 else

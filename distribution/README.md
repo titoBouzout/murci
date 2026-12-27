@@ -6,13 +6,12 @@ package managers there are, and which are to come.
 
 ## Releasing a version
 
-1. The last number of `version` in `Cargo.toml` goes up by one, and only ever that
-   one (`AGENTS.md`, the version rule). `cargo check` writes it in `Cargo.lock`.
-2. That commit is pushed to master, **which is releasing it**: there is no other
-   step, and no taking it back.
+Push to master. **That is releasing it**: there is no other step, and no taking it
+back. Whatever the push holds, it is a version.
 
-`check.yml` does the rest. When everything passed, on Macs too, its job `tag` puts
-the tag, and the tag publishes: the release with its downloads, and every package
+`check.yml` does the rest. When everything passed, on Macs too, its job `tag` counts
+one more than the last tag (`AGENTS.md`, the version rule), writes that number in a
+commit that only the new tag has, and the tag publishes: the release with its downloads, and every package
 below but `npm/` and `store/`. Nothing is given to anybody before that. A job that failed for a reason of its own is run again
 with `gh run rerun ID --failed`; the tag stays where it is.
 

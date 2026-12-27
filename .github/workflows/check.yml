@@ -246,8 +246,9 @@ jobs:
           if (-not (Test-Path "$env:ChocolateyInstall\bin\murci.exe")) { throw 'there is no murci command' }
           choco uninstall murci --yes
 
-  # A version in Cargo.toml that has no tag yet gets it here, which starts the
-  # release. With a key, since what is pushed with GitHub's own token starts nothing.
+  # Every push to master is a version, one after the last tag. Its number goes in a
+  # commit of its own that only the tag has, so that nobody has to pull it. With a
+  # key, since what is pushed with GitHub's own token starts nothing.
   tag:
     needs: [try-homebrew, try-chocolatey, mac-clippy, mac-tests, mac-desktop]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -260,16 +261,18 @@ jobs:
           fetch-depth: 0
           ssh-key: ${{ secrets.TAG_KEY }}
       - run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           last=$(git tag --list 'v*' --sort=-version:refname | head -1)
-          [ "v$version" != "$last" ] || exit 0
-          next=${last%.*}.$((${last##*.} + 1))
-          if [ "v$version" != "$next" ]; then
-            echo "::error::Cargo.toml says $version, and after $last comes $next"
-            exit 1
-          fi
-          git -c user.name='Tito Bouzout' -c user.email=tito.bouzout@gmail.com tag -m "Murci $version" "$next"
-          git push origin "$next"
+          # A run that is run again, of what was released already.
+          if git merge-base --is-ancestor "$GITHUB_SHA" "$last"; then exit 0; fi
+          version=${last#v}
+          version=${version%.*}.$((${version##*.} + 1))
+          sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
+          sed -i "/^name = \"murci\"$/{n;s/.*/version = \"$version\"/}" Cargo.lock
+          git config user.name 'Tito Bouzout'
+          git config user.email tito.bouzout@gmail.com
+          git commit -m "Murci $version" -- Cargo.toml Cargo.lock
+          git tag -m "Murci $version" "v$version"
+          git push origin "v$version"
 
   # From here on, only what a `v…` tag asks for. Everything is signed before any
   # of it is given out.
