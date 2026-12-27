@@ -8,22 +8,18 @@ package managers there are, and which are to come.
 
 1. The last number of `version` in `Cargo.toml` goes up by one, and only ever that
    one (`AGENTS.md`, the version rule). `cargo check` writes it in `Cargo.lock`.
-2. That commit is pushed, and passes. Every package is built then, but nobody is
-   given anything.
-3. Its tag publishes it:
+2. That commit is pushed to master, **which is releasing it**: there is no other
+   step, and no taking it back.
 
-   ```sh
-   git tag -m "Murci 1.0.1" v1.0.1 && git push origin v1.0.1
-   ```
-
-`check.yml` does the rest: the release with its downloads, and every package below
-but `npm/` and `store/`. A job that failed for a reason of its own is run again
+`check.yml` does the rest. When everything passed, on Macs too, its job `tag` puts
+the tag, and the tag publishes: the release with its downloads, and every package
+below but `npm/` and `store/`. Nothing is given to anybody before that. A job that failed for a reason of its own is run again
 with `gh run rerun ID --failed`; the tag stays where it is.
 
 ## Secrets
 
-All are in the environment `packages` of the repository on GitHub, which only `v…`
-tags can read. Without one of the last three, a release leaves that package
+All but the last are in the environment `packages` of the repository on GitHub,
+which only `v…` tags can read. Without Homebrew's, winget's or Chocolatey's, a release leaves that package
 manager out, with a warning.
 
 | Secret | For | From |
@@ -32,6 +28,7 @@ manager out, with a warning.
 | `HOMEBREW_TAP_KEY` | Writing in `titoBouzout/homebrew-murci`, and only there | A deploy key of that repository |
 | `WINGET_TOKEN` | Pull requests to `microsoft/winget-pkgs` | GitHub's settings: a classic token with the scope `public_repo` |
 | `CHOCOLATEY_KEY` | Sending the package | The account's page on community.chocolatey.org |
+| `TAG_KEY` | Putting the tag of a version | A deploy key of this repository that can write, in the environment `tag`, which only master can read |
 
 ```sh
 gh secret set NAME --repo titoBouzout/murci --env packages < FILE

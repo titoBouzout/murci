@@ -295,8 +295,9 @@ A release is the one before it with the last number one higher: `1.0.0`, `1.0.1`
 … `1.0.9`, `1.0.10`, … `1.0.100`. **Never raise the first two, never go back to
 zero and never skip one**, whatever the release holds: the last number is the
 count of releases made. A tag is never moved or used again; what is wrong in a
-release is put right in the next. **Only a `v…` tag publishes**: a push to master is
-tested and built, and given to nobody. How one is made is in `distribution/README.md`.
+release is put right in the next. **Raising it on master is releasing**: once
+everything passes, `check.yml` tags that commit, and the tag publishes. Any other
+push is tested and built, and given to nobody. How one is made is in `distribution/README.md`.
 
 ## The licence rule: a dependency that is not permissive cannot come in
 

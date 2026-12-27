@@ -1073,7 +1073,7 @@ def main():
 
 
 def picture(name):
-    """For whoever reads why it failed; `mac.yml` keeps them."""
+    """For whoever reads why it failed; `check.yml` keeps them."""
     folder = Path("target/desktop-mac")
     folder.mkdir(parents=True, exist_ok=True)
     subprocess.run(["screencapture", "-x", str(folder / (re.sub(r"\W+", "-", name) + ".png"))], capture_output=True)

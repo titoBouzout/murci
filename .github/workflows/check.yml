@@ -25,8 +25,7 @@ jobs:
       - run: make check
       - run: make syntax-tests SYNTAX_ALSO_SKIP="--skip an_adopted_process_is"
 
-  # Nobody works on it every day, so this is what says it still builds. A Mac's
-  # is `mac.yml`.
+  # Nobody works on it every day, so this is what says it still builds.
   windows:
     runs-on: windows-latest
     steps:
@@ -46,6 +45,74 @@ jobs:
       # Printed for whoever sets how often the disk is looked at: no other
       # machine of ours says what that costs there.
       - run: cargo test -- --ignored --nocapture what_a_check_costs
+
+  # Only the tag waits for the Macs, which may be long in coming. A tag's commit
+  # had them when it was pushed.
+  mac-clippy:
+    if: github.ref_type != 'tag'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --all-targets
+
+  # Each step runs whatever the ones before it said: a run is waited for.
+  mac-tests:
+    if: github.ref_type != 'tag'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: make test
+      # A race is lost only now and then: what goes while the watching changes, over and over.
+      - if: '!cancelled()'
+        run: for round in $(seq 20); do cargo test -- a_missing_root a_root_that_goes what_happens_as || exit 1; done
+      - if: '!cancelled()'
+        run: make syntax-tests
+      - if: '!cancelled()'
+        run: make clipboard
+      - if: '!cancelled()'
+        run: make mac
+      - if: '!cancelled()'
+        run: make dialogs
+      - if: '!cancelled()'
+        run: make downloads
+
+  # The editor itself, its windows, and what Finder and the Dock do with it.
+  mac-desktop:
+    if: github.ref_type != 'tag'
+    runs-on: macos-latest
+    env:
+      # Sooner built, and as fast as a window drawn without a graphics card can be.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      # As README.md has it, from a clean copy.
+      - run: ./install.sh INSTALL_DIR="$RUNNER_TEMP/murci"
+      - run: make app
+      - run: plutil -lint target/Murci.app/Contents/Info.plist && codesign --verify --strict target/Murci.app
+      - run: make desktop-mac INSTALL_DIR="$RUNNER_TEMP/murci"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop
+          path: target/desktop-mac
+          if-no-files-found: ignore
 
   # What passed above, built as people get it. Of master too, where nobody is
   # given it: a version whose build fails is a number lost. None for a Mac, where
@@ -178,6 +245,31 @@ jobs:
           choco install murci --yes --no-progress --source .
           if (-not (Test-Path "$env:ChocolateyInstall\bin\murci.exe")) { throw 'there is no murci command' }
           choco uninstall murci --yes
+
+  # A version in Cargo.toml that has no tag yet gets it here, which starts the
+  # release. With a key, since what is pushed with GitHub's own token starts nothing.
+  tag:
+    needs: [try-homebrew, try-chocolatey, mac-clippy, mac-tests, mac-desktop]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # Holds the key, for master only.
+    environment: tag
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.TAG_KEY }}
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          last=$(git tag --list 'v*' --sort=-version:refname | head -1)
+          [ "v$version" != "$last" ] || exit 0
+          next=${last%.*}.$((${last##*.} + 1))
+          if [ "v$version" != "$next" ]; then
+            echo "::error::Cargo.toml says $version, and after $last comes $next"
+            exit 1
+          fi
+          git -c user.name='Tito Bouzout' -c user.email=tito.bouzout@gmail.com tag -m "Murci $version" "$next"
+          git push origin "$next"
 
   # From here on, only what a `v…` tag asks for. Everything is signed before any
   # of it is given out.
