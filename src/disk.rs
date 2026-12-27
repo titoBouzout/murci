@@ -307,7 +307,8 @@ fn create_in(folder: &Path, private: bool) -> io::Result<(PathBuf, std::fs::File
 #[cfg(unix)]
 fn replaceable(path: &Path, held: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    held.is_file() && held.nlink() == 1 && !has_attributes(path)
+    // None at all: another program put its own in place as we asked.
+    held.is_file() && held.nlink() < 2 && !has_attributes(path)
 }
 
 #[cfg(windows)]
