@@ -229,6 +229,17 @@ Dock end the program from inside AppKit. `applicationShouldTerminate:` in the
 same delegate calls them off and tells the handler of `set_quit_handler`. A log
 out, a restart and a shut down are let through: calling one off would stop it.
 
+## Composing on a Mac
+
+In `platform_impl/macos/view.rs`, all of it marked:
+
+- Apple's Korean inserts the first letter typed into a program and starts
+  composing at the second. The key is read again when that is what came of it.
+  Upstream has the same in an open pull request.
+- What is being composed becomes text when the keyboard's layout changes or a
+  chord with ⌘ is struck: the first lost it, and the second never came.
+- Composing that is called off is called off for the input method too.
+
 ## Updating to a new winit version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,

@@ -853,6 +853,11 @@ mod tests {
             mac.contains("applicationShouldTerminate:") && mac.contains("platform::macos::quit_asked("),
             "vendor/winit ends the program from a Mac's menu without a question"
         );
+        let typing = include_str!("../../vendor/winit/src/platform_impl/macos/view.rs");
+        assert!(
+            typing.matches("self.settle_marked_text();").count() == 2 && typing.contains("is_korean_letter(&"),
+            "vendor/winit loses what an input method is composing on a Mac"
+        );
         // The device has to be taken for each seat, and the delegate wired up,
         // or the handlers above are code the compositor never calls.
         let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");

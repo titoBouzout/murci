@@ -349,14 +349,23 @@ def layouts():
     saved(written + "}}]\n")
 
 
-@check("Korean and Japanese are composed")
+@check("Korean and Japanese are composed, and none of it is lost on the way")
 def composed():
     before = hand("layout")
+    korean, japanese = "com.apple.inputmethod.Korean.2SetKorean", "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"
+    word = ["d", "k", "s", "s", "u", "d"]
+    typed = [part for key in "nihongo" for part in (key, "wait:150")]
+    layout = ["layout"]
     try:
-        for method, keys, says in [
-            ("com.apple.inputmethod.Korean.2SetKorean", ["d", "k", "s", "s", "u", "d", "enter"], "안녕"),
-            ("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", ["n", "i", "h", "o", "n", "g", "o", "wait:500", "space", "wait:500", "enter"], "日本語"),
+        for what, method, steps, says in [
+            ("from the first letter on", korean, [*word, "space", *word, "space", "cmd+s"], "안녕 안녕\n"),
+            ("saved in the middle", korean, [*word, "cmd+s"], "안녕\n"),
+            ("another layout in the middle", korean, [*word, layout, "x", "cmd+s"], "안녕x\n"),
+            ("a click in the middle", korean, ["d", "k", "s", "click", "d", "k", "s", "cmd+s"], "안안\n"),
+            ("converted", japanese, [*typed, "wait:1000", "space", "wait:1500", "enter", "wait:500", "enter", "cmd+s"], "日本語\n"),
+            ("another layout, converting", japanese, [*typed, "wait:1000", layout, "x", "cmd+s"], "日本語x\n"),
         ]:
+            write(PROJECT / "two.txt", "")
             start()
             click(text())
             hand("layout", method)
@@ -365,13 +374,16 @@ def composed():
             time.sleep(1)
             to_front()
             time.sleep(1)
-            press(*keys)
-            # The key that ends a word may be the method's alone, or a line too.
-            time.sleep(0.5)
+            for step in steps:
+                if step is layout:
+                    hand("layout", before)
+                    time.sleep(0.5)
+                elif step == "click":
+                    click(text())
+                else:
+                    hand("keys", step)
+            until(lambda: (PROJECT / "two.txt").read_text(encoding="utf8") == says, lambda: f"{what}: {says!r}, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
             hand("layout", before)
-            press("cmd+s")
-            until(lambda: (PROJECT / "two.txt").read_text(encoding="utf8").rstrip("\n") == says, lambda: f"{says}, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
-            write(PROJECT / "two.txt", "")
     finally:
         hand("layout", before)
 

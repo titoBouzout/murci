@@ -122,6 +122,9 @@ pub struct ViewState {
     ime_state: Cell<ImeState>,
     input_source: RefCell<String>,
 
+    /// MURCI PATCH: what the input method inserted for the key being read.
+    inserted: RefCell<String>,
+
     /// True iff the application wants IME events.
     ///
     /// Can be set using `set_ime_allowed`
@@ -405,6 +408,7 @@ declare_class!(
                 unsafe { &*string }.to_string()
             };
 
+            self.ivars().inserted.borrow_mut().push_str(&string);
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
             // Commit only if we have marked text.
@@ -447,9 +451,15 @@ declare_class!(
                 if *prev_input_source != current_input_source && self.is_ime_enabled() {
                     *prev_input_source = current_input_source;
                     drop(prev_input_source);
+                    self.settle_marked_text();
                     self.ivars().ime_state.set(ImeState::Disabled);
                     self.queue_event(WindowEvent::Ime(Ime::Disabled));
                 }
+            }
+
+            // MURCI PATCH: a chord is the application's, with the text already there.
+            if event_mods(event).state().super_key() {
+                self.settle_marked_text();
             }
 
             // Get the characters from the event.
@@ -465,7 +475,16 @@ declare_class!(
             // is not handled by IME and should be handled by the application)
             if self.ivars().ime_allowed.get() {
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
+                self.ivars().inserted.borrow_mut().clear();
                 unsafe { self.interpretKeyEvents(&events_for_nsview) };
+
+                // MURCI PATCH: Apple's Korean has the first letter inserted and starts
+                // composing at the second. Nothing was told of it yet, so it is asked again.
+                if self.ivars().ime_state.get() == ImeState::Disabled
+                    && is_korean_letter(&self.ivars().inserted.borrow())
+                {
+                    unsafe { self.interpretKeyEvents(&events_for_nsview) };
+                }
 
                 // If the text was committed we must treat the next keyboard event as IME related.
                 if self.ivars().ime_state.get() == ImeState::Committed {
@@ -801,6 +820,7 @@ impl WinitView {
             tracking_rect: Default::default(),
             ime_state: Default::default(),
             input_source: Default::default(),
+            inserted: Default::default(),
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),
             marked_text: Default::default(),
@@ -877,6 +897,19 @@ impl WinitView {
         }
     }
 
+    /// MURCI PATCH: what is being composed becomes text as it stands, as in
+    /// every text view of the system.
+    fn settle_marked_text(&self) {
+        let text = self.ivars().marked_text.replace(NSMutableAttributedString::new()).string().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.inputContext().expect("input context").discardMarkedText();
+        self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
+        self.queue_event(WindowEvent::Ime(Ime::Commit(text)));
+        self.ivars().ime_state.set(ImeState::Ground);
+    }
+
     pub(super) fn set_ime_allowed(&self, ime_allowed: bool) {
         if self.ivars().ime_allowed.get() == ime_allowed {
             return;
@@ -884,6 +917,11 @@ impl WinitView {
         self.ivars().ime_allowed.set(ime_allowed);
         if self.ivars().ime_allowed.get() {
             return;
+        }
+
+        // MURCI PATCH: or the input method goes on with it at the next key.
+        if self.ivars().marked_text.borrow().length() > 0 {
+            self.inputContext().expect("input context").discardMarkedText();
         }
 
         // Clear markedText
@@ -1084,6 +1122,12 @@ impl WinitView {
             position: view_point.to_physical(self.scale_factor()),
         });
     }
+}
+
+/// MURCI PATCH: whether this is one letter of Hangul, which is not yet a syllable.
+fn is_korean_letter(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!((chars.next(), chars.next()), (Some('\u{3131}'..='\u{318E}'), None))
 }
 
 /// Get the mouse button from the NSEvent.
