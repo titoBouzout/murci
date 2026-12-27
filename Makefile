@@ -141,12 +141,14 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 	sed "s|@VERSION@|$$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)|" assets/desktop/Info.plist > $(APP)/Contents/Info.plist
 	@if [ "$$(uname -s)" = "Darwin" ]; then codesign --force --sign - $(APP); fi
 
-dialogs: ## on a Mac, the menu a file dialog needs and the message there is without a window — opens one
+dialogs: ## on a Mac, the message there is when no window can open — opens one, and answers it
 	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 what_kept_a_window
 
 desktop-mac: ## Murci on a Mac's desktop, only on GitHub's — ONLY=drag narrows it; after `make install app`
 	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-mac" tools/desktop-mac/run.sh "$(INSTALL_DIR)/$(BIN)" "$(CURDIR)/$(APP)" "$(ONLY)"
 
+# Disks of other kinds are made and mounted out of sight, and what is deleted is
+# looked for in the Trash and taken out of it again.
 mac: ## what only a Mac has: its Trash, and disks of other kinds
 	$(BUDGET) $(CLIPBOARD_BUDGET) "mac" $(CARGO) test -- --ignored --test-threads=1 --nocapture on_a_mac
 	env -u LANG -u LC_ALL -u LC_CTYPE $(BUDGET) $(CLIPBOARD_BUDGET) "mac" $(CARGO) test -- a_program_is_told_that

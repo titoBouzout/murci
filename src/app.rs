@@ -767,7 +767,7 @@ impl eframe::App for App {
         }
         write_what_paused(ctx, &mut self.state, &self.workers);
         // A file handed over or a quit would wait there until the window is back.
-        if !self.inbox.is_empty() {
+        if !self.inbox.is_empty() || self.state.should_quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
@@ -1300,7 +1300,8 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if state.should_quit {
+        // Not before what was struck ahead of it.
+        if state.should_quit && !ui::in_order::is_behind(&ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

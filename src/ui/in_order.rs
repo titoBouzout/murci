@@ -22,6 +22,11 @@ struct Waiting {
     places: Vec<Place>,
 }
 
+/// Whether anything struck is still to be answered, in any window.
+pub fn is_behind(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|order: &mut InOrder| !order.waiting.is_empty()).unwrap_or(false)
+}
+
 impl egui::Plugin for InOrder {
     fn debug_name(&self) -> &'static str {
         "in order"
@@ -152,6 +157,22 @@ mod tests {
         events.push(key(Key::Enter, Modifiers::NONE));
         events.push(key(Key::Enter, Modifiers::NONE));
         assert_eq!(text(&after(events)), "ab\nd\n\nc");
+    }
+
+    /// A quit waits for this: a Mac's ⌘Q is its menu's, and is heard first.
+    #[test]
+    fn what_was_struck_before_is_behind_until_answered() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(super::InOrder::default());
+        let mut struck = Vec::from(typed(Key::A, "a"));
+        struck.push(key(Key::Enter, Modifiers::NONE));
+        struck.extend(typed(Key::B, "b"));
+        let mut behind = Vec::new();
+        for events in [struck, Vec::new(), Vec::new()] {
+            let _ = crate::testing::frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| behind.push(super::is_behind(ui.ctx())));
+        }
+        behind.dedup();
+        assert_eq!(behind, [true, false]);
     }
 
     /// What is typed after a chord goes where the chord took the keyboard.

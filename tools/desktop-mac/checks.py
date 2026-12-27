@@ -520,6 +520,16 @@ def dialog():
     until(lambda: clipboard().rstrip("\n") == "typed", lambda: f"the text on the clipboard, which has {clipboard()!r}")
 
 
+@check("what is typed right before Cmd+Q is there the next time")
+def quit_at_once():
+    click(text())
+    lines = [f"line {n}" for n in range(8)]
+    press(*[step for line in lines for step in (f"text:{line}", "enter")], "text:last", "cmd+q")
+    ended()
+    launch("two.txt")
+    saved("\n".join([*lines, "last"]) + "\n")
+
+
 @check("the application is quit by its menu in the Dock, and asks when text would be lost")
 def dock():
     start(app=True)
@@ -937,6 +947,8 @@ def no_tools():
     subprocess.run(["git", "init", "-q", str(PROJECT)], check=True)
     subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
     env = tools("/usr/bin:/bin")
+    # One that began with the tools there may still use them.
+    stop()
     held = [Path(at) for at in ("/var/db/xcode_select_link", "/Library/Developer/CommandLineTools", *Path("/Applications").glob("Xcode*.app")) if os.path.lexists(at)]
     try:
         for at in held:
