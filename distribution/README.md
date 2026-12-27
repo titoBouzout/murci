@@ -62,8 +62,8 @@ beside it installs that version without the repository.
 
 ## `npm/`
 
-Only to hold the name, with nothing in it. npm refuses `murci` as too similar to
-another package, so nothing is published.
+Only to hold a name, `murci-editor`, with nothing in it: npm refuses `murci` as
+too similar to another package. `npm publish` in the folder publishes it.
 
 ## `store/`: Microsoft Store
 
