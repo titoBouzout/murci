@@ -153,10 +153,10 @@
   "popup_height": null,
 
   // Largest width of a popup that has not been dragged, in points. Longer lines wrap.
-  "popup_max_width": 760.0,
+  "popup_max_width": 570.0,
 
   // Largest height of a popup that has not been dragged, in points. Longer content scrolls.
-  "popup_max_height": 400.0,
+  "popup_max_height": 300.0,
 
   // Smallest width of a popup, in points.
   "popup_min_width": 80.0,
