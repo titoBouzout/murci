@@ -56,14 +56,10 @@ pub fn say(title: &str, text: &str) {
     }
 }
 
-/// Whether the user hid the application, with ⌘H or from the Dock.
-pub fn is_hidden() -> bool {
-    MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isHidden())
-}
-
+/// Bring back what the user hid with ⌘H or from the Dock.
 pub fn unhide() {
-    if let Some(main) = MainThreadMarker::new().filter(|_| is_hidden()) {
-        NSApplication::sharedApplication(main).unhide(None);
+    if let Some(application) = MainThreadMarker::new().map(NSApplication::sharedApplication).filter(|application| application.isHidden()) {
+        application.unhide(None);
     }
 }
 

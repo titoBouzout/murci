@@ -78,25 +78,3 @@ jobs:
           name: desktop
           path: target/desktop-mac
           if-no-files-found: ignore
-
-  # Temporary: every new test is seen to fail with what it covers broken.
-  desktop-breaks:
-    runs-on: macos-latest
-    env:
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - if: '!cancelled()'
-        run: |
-          make app
-          for n in 1 2 3; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "hidden" || failed=1; done
-          [ -z "$failed" ]
-      - if: '!cancelled()'
-        run: |
-          python3 tools/breaks.py apply d
-          make app
-          python3 tools/breaks.py restore d
-          python3 tools/breaks.py desktop d "$PWD/target/release/murci" "$PWD/target/Murci.app"
