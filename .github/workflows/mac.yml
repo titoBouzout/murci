@@ -76,22 +76,3 @@ jobs:
           name: desktop
           path: target/desktop-mac
           if-no-files-found: ignore
-
-  # Temporary: what came with master is seen to fail with what it covers broken.
-  breaks:
-    runs-on: macos-latest
-    env:
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: |
-          check() { tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "$1" || true; }
-          echo "whole"; make app; check "Homebrew"; check "renamed by git"; check "without Apple"
-          echo "tests broken"; python3 tools/breaks.py tests; cargo test -- a_new_file_of_any_name what_a_program_we_ran || true
-          git checkout src
-          echo "one broken"; python3 tools/breaks.py one; make app; check "Homebrew"; check "renamed by git"; check "without Apple"
-          git checkout src
-          echo "two broken"; python3 tools/breaks.py two; make app; check "renamed by git"
