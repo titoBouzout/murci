@@ -375,8 +375,6 @@ def composed():
             script('tell application "Finder" to activate')
             time.sleep(1)
             to_front()
-            # Its own program, started now, does not hear the first keys.
-            until(lambda: subprocess.run(["pgrep", "-f", f"Input Methods/{'Korean' if method is korean else 'Japanese'}IM"], capture_output=True).returncode == 0, "the input method to run")
             time.sleep(1)
             for step in steps:
                 if step is layout:

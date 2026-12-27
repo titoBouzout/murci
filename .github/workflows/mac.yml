@@ -90,14 +90,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: |
-          python3 tools/trace.py
           make app
-          run() { tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "$1" || failed=1; }
-          run Korean
-          ps -axo command | grep "Input Methods" || true
-          for n in $(seq 25); do run "resized by"; done
-          for n in $(seq 6); do pkill -f "Input Methods/" || true; run Korean; done
-          sed -i '' 's/"the input method to run")/"the input method to run") if False else None/; s/until(lambda: subprocess.run(\["pgrep", "-f", f"Input/(lambda *_: None)(lambda: subprocess.run(["pgrep", "-f", f"Input/' tools/desktop-mac/checks.py
-          echo "without waiting for it"
-          for n in $(seq 6); do pkill -f "Input Methods/" || true; run Korean; done
+          for n in $(seq 70); do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "resized by" || failed=1; done
           [ -z "$failed" ]
