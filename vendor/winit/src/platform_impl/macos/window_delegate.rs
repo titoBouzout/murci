@@ -122,6 +122,8 @@ pub(crate) struct State {
     standard_frame: Cell<Option<NSRect>>,
     is_simple_fullscreen: Cell<bool>,
     saved_style: Cell<Option<NSWindowStyleMask>>,
+    /// MURCI PATCH: where the window was before it was given that other style.
+    saved_frame: Cell<Option<NSRect>>,
     is_borderless_game: Cell<bool>,
 }
 
@@ -734,6 +736,7 @@ impl WindowDelegate {
             standard_frame: Cell::new(None),
             is_simple_fullscreen: Cell::new(false),
             saved_style: Cell::new(None),
+            saved_frame: Cell::new(None),
             is_borderless_game: Cell::new(attrs.platform_specific.borderless_game),
         });
         let delegate: Retained<WindowDelegate> = unsafe { msg_send_id![super(delegate), init] };
@@ -1230,6 +1233,16 @@ impl WindowDelegate {
         let mask = self.saved_style();
 
         self.set_style_mask(mask);
+        // MURCI PATCH: the system now and then takes the title bar it had meanwhile
+        // off the window's own height.
+        if let Some(frame) = self.ivars().saved_frame.take() {
+            let now = self.window().frame();
+            self.window().setFrame_display(frame, true);
+            // The screen it was on may be gone.
+            if self.window().screen().is_none() {
+                self.window().setFrame_display(now, true);
+            }
+        }
         self.set_maximized(maximized);
     }
 
@@ -1426,6 +1439,7 @@ impl WindowDelegate {
                 let curr_mask = self.window().styleMask();
                 let required = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
                 if !curr_mask.contains(required) {
+                    self.ivars().saved_frame.set(Some(self.window().frame()));
                     self.set_style_mask(required);
                     self.ivars().saved_style.set(Some(curr_mask));
                 }

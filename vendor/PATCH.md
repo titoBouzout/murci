@@ -240,6 +240,13 @@ In `platform_impl/macos/view.rs`, all of it marked:
   chord with ⌘ is struck: the first lost it, and the second never came.
 - Composing that is called off is called off for the input method too.
 
+## Back from full screen on a Mac
+
+A window without a title bar is given one for as long as it fills the screen.
+Taking it away again took its height off the window now and then, so
+`platform_impl/macos/window_delegate.rs` keeps the frame from before
+(`saved_frame`) and puts it back.
+
 ## Updating to a new winit version
 
 The version here **must** be the exact one `eframe` resolves. If they differ,
