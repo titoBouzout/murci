@@ -19,36 +19,27 @@ A native code editor for Linux, macOS and Windows, written in Rust.
 - **Go To Anything, find in files, a command palette**, and a Git menu.
 - **Everything is a command**: any of them can have a key, a mouse button or a
   menu entry.
-- **One folder**: the program and all it keeps. Move it and it all moves.
+- **One folder**, when it is a download: the program and all it keeps. Move it and
+  it all moves.
 
 Short for *murciélago* — a bat, in memory of my cat Murci.
 
-## Download
+## Install
 
-**[Newest version](https://github.com/titoBouzout/murci/releases/latest)** ·
-[all releases](https://github.com/titoBouzout/murci/releases) ·
-[with a package manager](#with-a-package-manager)
+| System | How |
+| --- | --- |
+| Arch Linux | [`pacman`](#arch-linux) |
+| Fedora, Red Hat 10 | [`dnf`](#fedora-and-red-hat) |
+| Ubuntu 22.04, Debian 12 | [`apt`](#ubuntu-and-debian) |
+| macOS | [Homebrew](#homebrew) |
+| Windows, any other Linux | [a download](#download) |
 
-Unpack it somewhere you can write to and start `murci` in the folder. There is
-no installer. To update, unpack a newer one over it: your settings are in a
-folder the download does not have. On Windows, close Murci first: a program that
-is running cannot be replaced there.
+Or [from source](#install-from-source), on all of them. Linux has to be about as
+new as Ubuntu 22.04, and everywhere it needs OpenGL, which a virtual machine or a
+remote session may not have.
 
-There is no download for a Mac for now: there it is [built from
-source](#install-from-source). It is used on Linux every day; on macOS and Windows
-it has hardly been used, so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
-
-- **Windows will warn** that it does not know who made it: the builds are not
-  signed. It is *More info*, then *Run anyway*.
-- **Linux** needs a system about as new as Ubuntu 22.04.
-- **OpenGL** is needed everywhere: a virtual machine or a remote session may have
-  none.
-- `SHA256SUMS`, beside the files, says what each should be:
-  `sha256sum -c --ignore-missing SHA256SUMS`.
-
-## With a package manager
-
-Each of these updates Murci with everything else it updates.
+Murci is used on Linux every day. On macOS and Windows it has hardly been used,
+so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
 
 ### Arch Linux
 
@@ -76,8 +67,6 @@ sudo pacman -Syu murci
 
 ### Fedora and Red Hat
 
-Fedora, or Red Hat 10 and later:
-
 ```sh
 sudo curl -o /etc/yum.repos.d/murci.repo https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/rpm/murci.repo
 sudo dnf install murci
@@ -85,7 +74,7 @@ sudo dnf install murci
 
 ### Ubuntu and Debian
 
-From Murci 1.0.1, on Ubuntu 22.04, Debian 12 and later:
+From Murci 1.0.1:
 
 ```sh
 sudo curl --create-dirs -o /etc/apt/keyrings/murci.asc https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
@@ -95,16 +84,28 @@ sudo apt update && sudo apt install murci
 
 ### Homebrew
 
-From Murci 1.0.1, on macOS and Linux. A Mac builds it from source, which takes
-some minutes:
+From Murci 1.0.1. A Mac builds it from source, which takes some minutes:
 
 ```sh
 brew install titobouzout/murci/murci
 ```
 
+### Download
+
+**[The newest version](https://github.com/titoBouzout/murci/releases/latest)**, for
+Windows and Linux on x86-64. There is no installer: unpack it in a folder you can
+write to and start `murci` in it.
+
+- **To update**, unpack the new one over it. Your settings are kept. On Windows,
+  close Murci first.
+- **Windows warns** that it does not know who made it, since the builds are not
+  signed: choose *More info*, then *Run anyway*.
+- **To check it**, with `SHA256SUMS` from the same page beside it:
+  `sha256sum -c --ignore-missing SHA256SUMS`.
+
 ## Install from source
 
-On Linux and macOS:
+On Linux and macOS, with [what it needs](#what-it-needs):
 
 ```sh
 git clone https://github.com/titoBouzout/murci.git
@@ -112,21 +113,22 @@ cd murci
 ./install.sh
 ```
 
-`install.sh` is short: it looks for what the build needs, says what is missing,
-and runs `make install`. You can run that yourself instead. Both take the folder
-to install to, which is `~/.local/opt/murci` unless you say:
+It says what is missing, builds, and installs to `~/.local/opt/murci`. For
+another folder:
 
 ```sh
 ./install.sh INSTALL_DIR=/somewhere/murci
 ```
 
 To keep that answer, put `INSTALL_DIR = /somewhere/murci` in a file named
-`local.mk`. On Linux it is added to the applications menu too. To update, `git
-pull` and run it again. To remove it, `make uninstall` takes it out of the menu,
-and deleting the folder does the rest.
+`local.mk`. On Linux, Murci is added to the applications menu too.
 
-On Windows, `cargo build --release` in the clone makes `target\release\murci.exe`.
-It needs the C++ build tools of Visual Studio, which `rustup` offers to install.
+- **To update**, `git pull` and run it again.
+- **To remove it**, `make uninstall` takes it out of the menu, and deleting the
+  folder does the rest.
+- **On a Mac**, `make app` puts `Murci.app` in `target/`, which is what Finder
+  needs to open files with it.
+- **On Windows**, `cargo build --release` makes `target\release\murci.exe`.
 
 ### What it needs
 
@@ -140,70 +142,64 @@ It needs the C++ build tools of Visual Studio, which `rustup` offers to install.
   xcode-select --install                # macOS
   ```
 
-- **A network**, the first time, for the crates. The syntax definitions are in
-  the repository.
+  On Windows, the C++ build tools of Visual Studio, which `rustup` offers to
+  install.
+- **A network**, the first time, for the crates.
 
-On a Mac, `make app` puts `Murci.app` in `target/`, which is what Finder needs to
-open files with it. Its `user/` is kept beside it, or in the system's own settings
-folder when it is in `Applications`.
-
-No development headers are needed: Wayland and X11 are looked for when it runs.
 The build is held to a few jobs at once, for memory; `.cargo/config.toml` says
 why, and `cargo build -j16` overrides it.
 
 ## Using it
 
-`Ctrl+Shift+P` (`⌘⇧P`) is every command by name, with its key beside it.
-`Ctrl+P` (`⌘P`) goes to a file. **Edit Settings…** in the palette is a page with
-every setting on it.
+- `Ctrl+Shift+P` (`⌘⇧P` on a Mac) is every command by name, with its key beside
+  it.
+- `Ctrl+P` (`⌘P`) goes to a file.
+- **Edit Settings…** in the palette is a page with every setting on it.
 
-From a shell, `murci src/main.rs:12:3` opens a file at a line and a column,
-`murci folder` a folder, and `… | murci -` what comes through the pipe.
-`--new-window` (`-n`) opens them in a window of their own, and `--wait` (`-w`)
-returns once the files are closed, which is what `$EDITOR` and git's
-`core.editor` want: `murci --wait`.
+From a shell:
 
-Some things use a program of yours when there is one: `git`, formatters,
-language servers already installed, and `curl` for spelling and grammar and for
-**Update Sublime Syntaxes…**. Spelling and grammar need LanguageTool, which
-**Install LanguageTool**, or the button on the status line, downloads with a Java of its own, and which then runs on
-your computer while Murci does; `server` in `language-tool.json` names another
-instead, and `syntaxes` there is what is checked. Installing a language server takes what it is distributed with: `npm`
-for most, `python3` or `curl` for others. Where all of it is downloaded
-from is `external.json`, or **External Downloads** in the settings, for when an
-address has moved.
+```sh
+murci src/main.rs:12:3    # a file, at a line and a column
+murci folder              # a folder
+git diff | murci -        # what comes through the pipe
+murci --new-window file   # in a window of its own (-n)
+murci --wait file         # returns once the file is closed (-w)
+```
+
+`murci --wait` is what `$EDITOR` and git's `core.editor` want.
+
+### Programs it uses
+
+Murci uses `git`, formatters and language servers you already have.
+
+- **Language servers** it offers to install come with `npm`, `python3` or `curl`,
+  whichever each is distributed with.
+- **Spelling and grammar** need LanguageTool. **Install LanguageTool** in the
+  palette, or the button on the status line, downloads it with a Java of its own,
+  and it runs on your computer while Murci does. In `language-tool.json`,
+  `server` names another instead, and `syntaxes` is what is checked.
+- **Where it all is downloaded from** is **External Downloads** in the settings
+  (`external.json`), for when an address has moved.
 
 ## Configuring it
 
-What you change is kept in `user/` beside the program — settings, theme, keys,
-menus, session — as JSON with comments. A file there holds only what differs
-from the built-in one, which "Default …" in the palette shows and "Edit …" makes
-yours. If Murci's folder cannot be written to, the system's own settings folder
-is used, and `$MURCI_USER_DIR` names another.
+What you change is kept in a folder of its own — settings, theme, keys, menus,
+session — as JSON with comments:
 
-The rest is drop-in, with no rebuild: a `.sublime-syntax` in `user/syntaxes/` is
-a language, a `.tmTheme` or `.sublime-color-scheme` in `user/color-schemes/` is a
-color scheme (one of the same name customizes it, as in Sublime Text), and a font
-goes in `user/fonts/`, unless it is installed: then its name is enough.
-
-## Environment
-
-Nothing here has to be set — each names a default the editor is already using.
-
-| variable | what it does |
+| Installed | Folder |
 | --- | --- |
-| `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
-| `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
-| `MURCI_SERVERS_DIR` | where language servers and LanguageTool are installed; otherwise `servers/` beside the binary |
-| `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary, or a folder of the login session where that path is too long for a socket |
-| `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, with quotes around what has a space in it. Empty disables that language's server |
-| `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |
-| `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
-| `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
-| `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
-| `MURCI_BENCH_FILES` | the files `make bench-memory` and `make bench-open` open, separated by commas; otherwise one of the editor's own sources |
-| `MURCI_WINDOWS_SSH` | what `ssh` is given to reach the Windows machine `make desktop-windows` checks on, as an administrator who is also logged into its desktop, and whom Windows lets through unasked while it runs; otherwise nothing is run |
-| `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
+| by a download, or from source | `user/`, beside the program |
+| by a package manager | `~/.config/murci` on Linux, the system's own settings folder elsewhere |
+
+`$MURCI_USER_DIR` names another. A file there holds only what differs from the
+built-in one, which "Default …" in the palette shows and "Edit …" makes yours.
+
+The rest is drop-in, with no rebuild:
+
+- **A language**: a `.sublime-syntax` in `syntaxes/`.
+- **A color scheme**: a `.tmTheme` or `.sublime-color-scheme` in
+  `color-schemes/`. One of the same name customizes it, as in Sublime Text.
+- **A font**: in `fonts/`, unless it is installed: then its name is enough.
 
 ## Working on it
 
@@ -226,6 +222,25 @@ There is no design document: the reasons are in comments at the code they
 explain. [`AGENTS.md`](AGENTS.md) has the rules that hold across the program —
 what may not block the UI thread, why there is never a single caret, why one file
 is never two buffers — and the layout of the tree.
+
+## Environment
+
+Nothing here has to be set — each names a default the editor is already using.
+
+| variable | what it does |
+| --- | --- |
+| `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
+| `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
+| `MURCI_SERVERS_DIR` | where language servers and LanguageTool are installed; otherwise `servers/` beside the binary |
+| `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary, or a folder of the login session where that path is too long for a socket |
+| `MURCI_LSP_<LANG>` | the command for one language's server — `MURCI_LSP_RUST="/path/to/rust-analyzer --flag"`, with quotes around what has a space in it. Empty disables that language's server |
+| `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |
+| `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
+| `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
+| `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
+| `MURCI_BENCH_FILES` | the files `make bench-memory` and `make bench-open` open, separated by commas; otherwise one of the editor's own sources |
+| `MURCI_WINDOWS_SSH` | what `ssh` is given to reach the Windows machine `make desktop-windows` checks on, as an administrator who is also logged into its desktop, and whom Windows lets through unasked while it runs; otherwise nothing is run |
+| `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
 
 ## Licensing
 
