@@ -9,10 +9,10 @@ that is done works is in `README.md`.
 | **dnf**, **yum** | Fedora, Red Hat 10 and later | Done | A repository of our own, `rpm/`. On these systems yum is another name for dnf |
 | **zypper** | openSUSE | Not tried | Reads the same repository as dnf |
 | **npm** | — | Name held | `murci-editor`, with nothing in it. npm refuses `murci` as too similar to another package |
-| **apt** | Ubuntu 22.04, Debian 12 and later, Mint | Ready, from the next version | A repository of our own, `apt/`, with the same key |
-| **winget** | Windows, built in | Needs a token | `winget/`. A pull request to Microsoft's repository for each version. An unsigned program may raise warnings |
+| **apt** | Ubuntu 22.04, Debian 12 and later, Mint | Ready, from 1.0.1 | A repository of our own, `apt/`, with the same key |
+| **winget** | Windows, built in | Ready, from 1.0.1 | `winget/`. A pull request to Microsoft's repository for each version. An unsigned program may raise warnings |
 | **Scoop** | Windows, developers | To do | Easy, and suits a program that is one folder |
-| **Chocolatey** | Windows | Needs an account | `chocolatey/`. People review each version |
+| **Chocolatey** | Windows | Ready, from 1.0.1 | `chocolatey/`. People review each version |
 | **Microsoft Store** | Windows | Prepared | `store/` makes the package. Submitting it needs an account, and is by hand |
 | **Homebrew** | macOS, Linux | Ready, from 1.0.1 | `homebrew/`. A Mac builds it from source, so it does not wait for Mac builds |
 | **AUR** | Arch Linux | Waiting | Closed to new accounts when last looked at, at the end of 2026. The `PKGBUILD` we have would do, as `murci-bin` |
