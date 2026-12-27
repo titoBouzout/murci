@@ -489,6 +489,8 @@ def torn():
     hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
     until(lambda: len(murci.windows()) == 2, "a second window")
     until(lambda: {one["name"].split(" ")[0] for one in murci.windows()} == {"two.txt", "three.txt"}, "a file in each")
+    until(lambda: murci.windows()[0]["name"].startswith("three.txt"), "the new one in front")
+    time.sleep(1)
     front = murci.windows()[0]["name"].split(" ")[0]
     # Cmd+` is the system's own, and goes round the windows of a program.
     press("cmd+`")
@@ -512,6 +514,8 @@ def dialog():
     same((PROJECT / "panel name.txt").read_text(), "typed\n", "what was saved")
     # Its menu went with it: the editor has these keys again.
     murci.titled("panel")
+    menus = script(f'tell application "System Events" to get name of menu bar items of menu bar 1 of (first process whose unix id is {murci.pid})')
+    assert "Edit" not in menus, f"the menus are {menus}"
     press("cmd+a", "cmd+c")
     until(lambda: clipboard().rstrip("\n") == "typed", lambda: f"the text on the clipboard, which has {clipboard()!r}")
 
@@ -784,6 +788,43 @@ def quit_away():
     ended()
 
 
+@check("two copies with folders of their own have one file open, and see what the other saves")
+def copies():
+    global murci
+    first = second = murci
+    other = {"MURCI_USER_DIR": str(PLACE / "user-2"), "MURCI_IPC_DIR": str(PLACE / "run-2")}
+    shutil.rmtree(PLACE / "user-2", ignore_errors=True)
+    shutil.copytree(USER, PLACE / "user-2", ignore=shutil.ignore_patterns("log.txt"))
+    try:
+        launch("two.txt", env=other)
+        second = murci
+        click(text())
+        press("text:second")
+        saved("second\n")
+        murci = first
+        to_front()
+        murci.said("reloaded ")
+        click(text())
+        press("cmd+down", "text:first ")
+        saved("second\nfirst\n")
+        # What neither has saved is lost by neither.
+        press("cmd+down", "text:mine")
+        murci = second
+        to_front()
+        murci.said("reloaded ")
+        press("cmd+down", "text:theirs")
+        saved("second\nfirst\ntheirs\n")
+        murci = first
+        to_front()
+        button("Keep Mine")
+        same((PROJECT / "two.txt").read_text(), "second\nfirst\ntheirs\n", "the file, before it is answered")
+    finally:
+        murci = first
+        for one in {first, second}:
+            one.child.kill()
+            one.child.wait()
+
+
 @check("a row deleted is in the Trash")
 def trashed():
     name = f"murci {os.getpid()}.txt"
@@ -862,8 +903,8 @@ def share():
         # By the other machine, which this one is told nothing of.
         write(there / "two.txt", "of the other\n")
         (there / "three.txt").unlink()
-        # A minute is what it may remember of a file.
-        time.sleep(1)
+        # It has to look by itself, and may remember a file for a minute.
+        murci.said("reloaded ", 90)
         until(lambda: copied() == "of the other", "the text of the other machine", 90)
         pick(ODD)
         press("cmd+backspace")

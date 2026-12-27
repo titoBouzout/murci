@@ -59,17 +59,9 @@ BREAKS = [
     ("c4", "src/workers/check.rs", "is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));", "is_some_and(|now| now.is_none());", ["a_file_renamed_to_another_spelling_is_followed"]),
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
-    ("d", OSM, "NSArray::from_retained_slice(&urls)", "NSArray::from_retained_slice(&urls[..1])", ["Cmd+click takes one more row, and Reveal shows them all in Finder"]),
     ("d", OSM, "        bar.removeItem(&held);", "        let _ = (&bar, &held);", ["the keys of a text field work in the dialog of the system"]),
-    ("d", "vendor/winit/src/platform_impl/macos/view.rs", "self.interpretKeyEvents(&events_for_nsview) }", "let _ = &events_for_nsview; }", ["Option writes what each layout has there"]),
-    ("e", "vendor/winit/src/platform_impl/macos/view.rs", "is_korean_letter(&self.ivars().inserted.borrow())", "false", ["Korean and Japanese are composed, and none of it is lost on the way"]),
-    ("d", "src/app.rs", "            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);\n", "", ["minimized and hidden, it comes back", "minimized, it is quit and asks what it has to"]),
-    ("d", "src/app.rs", "        write_what_paused(ctx, &mut self.state, &self.workers);\n", "", ["what is typed right before the window goes is written down"]),
-    ("d", "src/app.rs", "            ctx.send_viewport_cmd_to(viewport_of(state, id), egui::ViewportCommand::StartDrag);", "            let _ = id;", ["the window is resized by its edges, moved by its bar, and fills the screen and back"]),
-    ("d", "src/state/windows.rs", "                        self.tab_to_new_window(index, w);", "                        let _ = (index, w);", ["a tab dragged out is a window of its own, and closing it leaves the first"]),
-    ("d", "src/workers/os/administrator.rs", "do shell script said with administrator privileges", "do shell script said", ["what only an administrator may write is written by one, or it is said"]),
     ("d", "src/workers/disks.rs", "        Disks { mounts: mounts.collect() }", "        let _ = mounts.count(); Disks::default()", ["a folder of another machine is followed, saved in and has no Trash"]),
-    ("d", "src/workers/program.rs", '    std::env::var_os("DEVELOPER_DIR").is_some()\n', '    true || std::env::var_os("DEVELOPER_DIR").is_some()\n', ["without Apple's tools nothing offers to install them"]),
+    ("e", FS, "        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));", "        let _ = changes.touched;", ["two copies with folders of their own have one file open, and see what the other saves"]),
 ]
 KEPT = pathlib.Path("target/breaks")
 

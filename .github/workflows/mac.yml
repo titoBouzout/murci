@@ -80,14 +80,6 @@ jobs:
           if-no-files-found: ignore
 
   # Temporary: every new test is seen to fail with what it covers broken.
-  breaks:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: python3 tools/breaks.py tests m
-
   desktop-breaks:
     runs-on: macos-latest
     env:
@@ -109,3 +101,9 @@ jobs:
           make app
           python3 tools/breaks.py restore e
           python3 tools/breaks.py desktop e "$PWD/target/release/murci" "$PWD/target/Murci.app"
+      # And what is right is right each time.
+      - if: '!cancelled()'
+        run: |
+          make app
+          for n in 1 2; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" || failed=1; done
+          [ -z "$failed" ]
