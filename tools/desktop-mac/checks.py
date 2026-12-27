@@ -971,11 +971,12 @@ def no_tools():
         # Ended before it has read what it was asked, it would be started again.
         until(lambda: any(one["owner"].startswith("Install Command") and one["shown"] for one in hand("windows")), "its window", 20)
     finally:
-        subprocess.run(["pkill", "-f", "Install Command Line Developer Tools"], capture_output=True)
-        until(lambda: not offers(), "the offer to go")
         for at in held:
             as_root("mv", f"{at}.away", str(at))
         shutil.rmtree(PROJECT / ".git", ignore_errors=True)
+        # With its window open it does not end when it is only asked to.
+        subprocess.run(["pkill", "-9", "-f", "Install Command Line Developer Tools"], capture_output=True)
+        until(lambda: not offers(), "the offer to go")
 
 
 def main():
