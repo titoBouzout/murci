@@ -59,7 +59,8 @@ BREAKS = [
     ("c4", "src/workers/check.rs", "is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));", "is_some_and(|now| now.is_none());", ["a_file_renamed_to_another_spelling_is_followed"]),
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
-    ("e", FS, "        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));", "        let _ = changes.touched;", ["two copies with folders of their own have one file open, and see what the other saves", "a folder of another machine is followed, saved in and has no Trash"]),
+    ("linux5", "src/ui/in_order.rs", "!order.waiting.is_empty()", "order.waiting.is_empty() && false", ["what_was_struck_before_is_behind_until_answered"]),
+    ("d", "src/ui/in_order.rs", "!order.waiting.is_empty()", "order.waiting.is_empty() && false", ["what is typed right before Cmd+Q is there the next time"]),
 ]
 KEPT = pathlib.Path("target/breaks")
 

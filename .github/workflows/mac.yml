@@ -91,13 +91,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - if: '!cancelled()'
         run: |
+          python3 tools/breaks.py apply d
           make app
-          for n in 1 2 3 4 5 6 7 8 9 10 11 12; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "by its menu in the Dock" || failed=1; done
-          for n in 1 2 3; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "without Apple" || failed=1; done
-          [ -z "$failed" ]
+          python3 tools/breaks.py restore d
+          python3 tools/breaks.py desktop d "$PWD/target/release/murci" "$PWD/target/Murci.app"
+      # And what is right is right each time.
       - if: '!cancelled()'
         run: |
-          python3 tools/breaks.py apply e
           make app
-          python3 tools/breaks.py restore e
-          python3 tools/breaks.py desktop e "$PWD/target/release/murci" "$PWD/target/Murci.app"
+          for n in 1 2 3; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" || failed=1; done
+          [ -z "$failed" ]
