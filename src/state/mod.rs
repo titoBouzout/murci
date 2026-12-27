@@ -298,6 +298,8 @@ struct PendingAsk {
     /// What a Go To Anything `@` typed, for the symbol list to open on.
     narrowed: Option<String>,
     footing: Footing,
+    /// For what a server is asked to do, which may be to write files itself.
+    quiet: Option<crate::workers::fs::Quiet>,
 }
 
 impl PendingAsk {
@@ -316,6 +318,7 @@ impl PendingAsk {
             hovered: None,
             narrowed: None,
             footing: Footing::Alone,
+            quiet: None,
         }
     }
 }

@@ -26,7 +26,8 @@ const AWAY: Duration = Duration::from_secs(5);
 /// How many times what a round took is rested after it, so that a slow disk or
 /// a huge folder is asked less often rather than all the time.
 const REST: u32 = 20;
-/// And no longer than this, however slow it was.
+/// And no longer than this, however slow it was, or however long a program of
+/// ours that nothing is looked at for goes on.
 const LONGEST: Duration = Duration::from_secs(30);
 
 /// What a round came to.
@@ -76,6 +77,10 @@ pub struct Checker {
     /// yet: the one they still are, and what each was when last seen.
     followed: HashMap<PathBuf, (PathBuf, Stamp)>,
     next: Instant,
+    /// Whether to look again after the round there is.
+    is_hurried: bool,
+    /// Until when nothing is looked at, if a program of ours is running.
+    paused: Option<Instant>,
     is_away: bool,
 }
 
@@ -88,6 +93,8 @@ impl Default for Checker {
             came: HashMap::new(),
             followed: HashMap::new(),
             next: Instant::now(),
+            is_hurried: false,
+            paused: None,
             is_away: false,
         }
     }
@@ -133,17 +140,32 @@ impl Checker {
         }
     }
 
-    /// Start the next round now.
+    /// Start the next round now, or as soon as the one there is ends: it may
+    /// have been past what has changed.
     pub fn hurry(&mut self) {
         self.next = Instant::now();
+        self.is_hurried = self.round.is_some();
+    }
+
+    /// Leave the disk alone, a round half done included: what is looked at is
+    /// open for a moment, and a program at work may want to rename above it.
+    pub fn pause(&mut self) {
+        self.paused.get_or_insert_with(|| Instant::now() + LONGEST);
+    }
+
+    /// See what was done meanwhile.
+    pub fn resume(&mut self) {
+        self.paused = None;
+        self.hurry();
     }
 
     /// When there is something to do next, if ever.
     pub fn due(&self) -> Option<Instant> {
-        match self.round {
+        let due = match self.round {
             Some(_) => Some(Instant::now()),
             None => (!self.is_idle()).then_some(self.next),
-        }
+        };
+        due.map(|due| self.paused.map_or(due, |until| due.max(until)))
     }
 
     /// Whether a round has been started and not finished.
@@ -177,7 +199,13 @@ impl Checker {
             self.round = Some(round);
             return None;
         }
-        self.next = Instant::now() + self.rest(round.took);
+        self.next = Instant::now();
+        if !std::mem::take(&mut self.is_hurried) {
+            self.next += self.rest(round.took);
+        }
+        if self.paused.is_some() {
+            self.paused = Some(Instant::now() + LONGEST);
+        }
         self.follow(&round);
         if self.followed.is_empty() {
             self.came = round.came;

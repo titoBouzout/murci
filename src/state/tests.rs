@@ -3283,6 +3283,59 @@
         }
     }
 
+    /// What a program we ran did is shown when it ends, and not when the disk
+    /// would have been looked at next, which is long with nobody here.
+    #[test]
+    fn what_a_program_we_ran_did_is_shown_when_it_ends() {
+        let mut shown = ShownFolder::followed(Follow::Checked, "ran-programs", &["a"]);
+        shown.settle();
+        shown.w.fs.attend(false);
+        let wait = |shown: &mut ShownFolder, name: &str, within: u64| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(within);
+            while !shown.rows().iter().any(|row| row == name) {
+                let action = shown.rx.recv_deadline(until).unwrap_or_else(|_| panic!("{name} is not shown"));
+                shown.state.apply(action, &shown.w);
+            }
+        };
+        // Seen by a round, so that the next is as far away as it can be.
+        std::fs::write(shown.root.join("before"), "").unwrap();
+        wait(&mut shown, "before", 20);
+
+        // A server that is asked to do something, until it answers.
+        let ask = PendingAsk { quiet: Some(shown.w.fs.quiet()), ..PendingAsk::new(Ask::Actions, crate::state::tab::TabId(0), 0, Default::default(), 0) };
+        let request = shown.state.file(ask);
+        std::fs::write(shown.root.join("command"), "").unwrap();
+        shown.state.apply(Action::LspReply { request, reply: LspReply::Done }, &shown.w);
+        wait(&mut shown, "command", 3);
+
+        // Nothing is looked at while one of them is running, and once after.
+        let running = [shown.w.fs.quiet().wait(), shown.w.fs.quiet().wait()];
+        std::fs::write(shown.root.join("ran"), "").unwrap();
+        for quiet in running {
+            shown.w.fs.attend(true);
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+            while let Ok(action) = shown.rx.recv_deadline(until) {
+                assert!(!matches!(action, Action::FsChanged(_)), "looked while one was running");
+                shown.state.apply(action, &shown.w);
+            }
+            drop(quiet);
+        }
+        wait(&mut shown, "ran", 3);
+
+        let run = crate::git::Run {
+            op: crate::git::Op::Init,
+            root: shown.root.clone(),
+            rel: vec![],
+            title: String::new(),
+            steps: vec![crate::git::Step::Ignore(vec!["x".into()])],
+            syntax: None,
+            tab: false,
+        };
+        shown.w.fs.attend(false);
+        crate::workers::git::run(&shown.w.actions, shown.w.fs.quiet(), 0, run, Default::default());
+        wait(&mut shown, ".gitignore", 3);
+    }
+
     /// A link in the sidebar that is made to lead elsewhere shows what is there.
     #[test]
     fn a_link_that_leads_elsewhere_is_followed() {

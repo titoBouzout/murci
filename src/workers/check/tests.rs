@@ -305,6 +305,39 @@ fn coming_back_looks_at_once() {
     assert!(on.checker.due().unwrap() <= Instant::now());
 }
 
+#[test]
+fn nothing_is_looked_at_while_paused() {
+    let mut on = On::new("check-paused", &["p", "q"], &[]);
+    on.want(&["p", "q"], &[]);
+    let far = || Instant::now() + LONGEST - HERE;
+    // In the middle of a round, and with somebody coming back.
+    on.begin_with(&["p", "q"]);
+    on.checker.pause();
+    assert!(on.checker.due().unwrap() > far());
+    on.checker.attend(true);
+    assert!(on.checker.due().unwrap() > far());
+    // One that goes on and on is looked past now and then.
+    on.round();
+    assert!(on.checker.due().unwrap() > far());
+    on.checker.resume();
+    assert!(on.checker.due().unwrap() <= Instant::now());
+}
+
+/// What changes behind a round is not left until the round after next.
+#[test]
+fn a_hurry_in_the_middle_of_a_round_is_another_round() {
+    let mut on = On::new("check-hurried", &["p", "q"], &[]);
+    on.want(&["p", "q"], &[]);
+    on.begin_with(&["p", "q"]);
+    write(on.at("p/new"), "").unwrap();
+    on.checker.hurry();
+    assert_eq!(on.round(), Changes::default());
+    assert!(on.checker.due().unwrap() <= Instant::now());
+    let changes = on.round();
+    on.assert_touched(&changes, &[("p/new", Touch::Created)]);
+    assert!(on.checker.due().unwrap() > Instant::now(), "and only one");
+}
+
 /// More than one buffer of names, and names that are not ASCII: each file is
 /// the same one asked by its folder and asked itself.
 #[test]

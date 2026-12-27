@@ -303,7 +303,7 @@ impl AppState {
             .filter(|((served, _), status)| plan.languages().contains(served) && matches!(status, LspStatus::Starting(_) | LspStatus::Running(_)))
             .map(|(key, _)| key.clone())
             .collect();
-        crate::workers::install::run(&w.actions, &w.lsp, language, plan, running);
+        crate::workers::install::run(&w.actions, &w.fs, &w.lsp, language, plan, running);
     }
 
     /// A tab saying which servers there are for a language and the command that
@@ -642,7 +642,7 @@ impl AppState {
         let shelf = self.syntaxes_shelf(None);
         self.open_job_tab(document, shelf, w);
         self.set_status("updating syntax definitions");
-        crate::workers::syntaxes::run(&w.actions, dir, self.external.said("syntaxes").unwrap_or_default());
+        crate::workers::syntaxes::run(&w.actions, &w.fs, dir, self.external.said("syntaxes").unwrap_or_default());
     }
 
     /// What the syntax shelf says while it runs, and after it has.
@@ -716,7 +716,7 @@ impl AppState {
             return;
         }
         self.set_status("downloading LanguageTool, and the Java it runs on");
-        crate::workers::languagetool::install::run(&w.actions, &w.prose, &self.external);
+        crate::workers::languagetool::install::run(&w.actions, &w.fs, &w.prose, &self.external);
     }
 
     /// Whether this document would be checked if LanguageTool were installed,

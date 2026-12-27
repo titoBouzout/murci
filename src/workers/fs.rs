@@ -156,6 +156,9 @@ pub enum FsRequest {
     Check,
     /// Whether the user is in one of the windows. See `Checker::attend`.
     Attend(bool),
+    /// A program of ours is about to start, and is told of it by the sender
+    /// being dropped, or has ended. See [`FsHandle::quiet`].
+    Quiet(Option<Sender<()>>),
     Create { path: PathBuf, dir: bool },
     /// Make a file a language server wants, holding what it says. Not opened:
     /// the user is in the file it was asked from.
@@ -298,6 +301,28 @@ pub struct FsHandle {
     io: Sender<FsRequest>,
 }
 
+/// See [`FsHandle::quiet`].
+pub struct Quiet {
+    tree: Sender<FsRequest>,
+    looking: Receiver<()>,
+}
+
+impl Quiet {
+    /// Wait for the look there is to be over, before starting the program: not
+    /// for long, as a disk may never answer. Not for the UI thread.
+    #[must_use]
+    pub fn wait(self) -> Quiet {
+        let _ = self.looking.recv_timeout(Duration::from_millis(500));
+        self
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        let _ = self.tree.send(FsRequest::Quiet(None));
+    }
+}
+
 impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
         let _ = self.tree.send(FsRequest::ListDir(path));
@@ -351,6 +376,13 @@ impl FsHandle {
     /// Say that the user came to one of the windows, or left them all.
     pub fn attend(&self, here: bool) {
         let _ = self.tree.send(FsRequest::Attend(here));
+    }
+    /// Until it is dropped no folder is looked at, for a program that may move
+    /// or delete some; and once the last is, all are, for what it changed.
+    pub fn quiet(&self) -> Quiet {
+        let (told, looking) = crossbeam_channel::bounded(0);
+        let _ = self.tree.send(FsRequest::Quiet(Some(told)));
+        Quiet { tree: self.tree.clone(), looking }
     }
     pub fn create(&self, path: PathBuf, dir: bool) {
         let _ = self.io.send(FsRequest::Create { path, dir });
@@ -638,6 +670,13 @@ impl Lanes {
         let _ = lane.tx.send(req);
     }
 
+    /// To every disk there is a queue for.
+    fn send_all(&mut self, req: impl Fn() -> FsRequest) {
+        for disk in self.lanes.keys().cloned().collect::<Vec<_>>() {
+            self.send(disk, req());
+        }
+    }
+
     /// The next request, saying meanwhile what is being waited for.
     fn next(&mut self, rx: &Receiver<FsRequest>) -> Option<FsRequest> {
         loop {
@@ -729,6 +768,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     // The disks each scope has folders watched on, told when it has none left.
     let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
     let mut is_away = false;
+    let mut running = 0usize;
     while let Some(first) = lanes.next(&rx) {
         let (disks, turns) = (mounted(), lanes.turns.clone());
         let disk_of = |path: &Path| disks.of(path, |disk, link| turns.read_link(disk, link));
@@ -751,12 +791,15 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     let still = by_disk.iter().filter(|(_, (dirs, _))| !dirs.is_empty()).map(|(disk, _)| disk.clone());
                     watched.insert(scope, still.collect());
                     for (disk, (dirs, files)) in by_disk {
+                        if disks.is_remote(&disk) {
+                            lanes.send(disk.clone(), FsRequest::Check);
+                        }
                         // Said again to each: it may be the first thing asked of that disk.
                         if is_away {
                             lanes.send(disk.clone(), FsRequest::Attend(false));
                         }
-                        if disks.is_remote(&disk) {
-                            lanes.send(disk.clone(), FsRequest::Check);
+                        if running > 0 {
+                            lanes.send(disk.clone(), FsRequest::Quiet(Some(crossbeam_channel::bounded(0).0)));
                         }
                         lanes.send(disk, FsRequest::Watch { scope, dirs, files });
                     }
@@ -770,6 +813,16 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     is_away = !here;
                     for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
                         lanes.send(disk, FsRequest::Attend(here));
+                    }
+                }
+                FsRequest::Quiet(Some(told)) => {
+                    running += 1;
+                    lanes.send_all(|| FsRequest::Quiet(Some(told.clone())));
+                }
+                FsRequest::Quiet(None) => {
+                    running -= 1;
+                    if running == 0 {
+                        lanes.send_all(|| FsRequest::Quiet(None));
                     }
                 }
                 FsRequest::ListDir(path) => lanes.send(disk_of(&path), FsRequest::ListDir(path)),
@@ -1178,6 +1231,8 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<PathBuf> = Vec::new();
+        // Dropped, which is the answer, once this burst is through.
+        let mut quieted: Vec<Sender<()>> = Vec::new();
         let mut rearm = false;
         let mut probe: Option<FsRequest> = None;
         let mut heads: Vec<PathBuf> = Vec::new();
@@ -1206,6 +1261,12 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     if let Some(checker) = &mut checker {
                         checker.attend(here);
                     }
+                }
+                FsRequest::Quiet(told) => {
+                    if let Some(checker) = &mut checker {
+                        if told.is_some() { checker.pause() } else { checker.resume() }
+                    }
+                    quieted.extend(told);
                 }
                 // Coalesced down to one, which the pointer's own is: the
                 // questions behind it are about words it has already left.
@@ -1503,6 +1564,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 | FsRequest::Rewatch
                 | FsRequest::Check
                 | FsRequest::Attend(_)
+                | FsRequest::Quiet(_)
                 | FsRequest::FindProject { .. }
                 | FsRequest::GitHead(_) => {}
                 // In its turn, so it is of what the saves before it wrote, and
@@ -3765,6 +3827,30 @@ mod tests {
                     _ => {}
                 }
             }
+            (from, to) = (to, from);
+        }
+    }
+
+    /// Nor is one by a program of ours, which does not wait for anybody: it
+    /// starts once the look there is has ended, and there is none until it ends.
+    #[test]
+    fn a_rename_by_a_program_is_never_refused_for_a_look_of_ours() {
+        let root = crate::testing::temp_path("program-renames");
+        let inside = |name: &str| -> Vec<PathBuf> { (0..40).map(|n| root.join(name).join(n.to_string())).collect() };
+        for dir in inside("a") {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (actions, _rx) = crossbeam_channel::unbounded();
+        let fs = spawn_checked(actions);
+        let (mut from, mut to) = ("a", "b");
+        for n in 0..100 {
+            fs.watch(WatchScope::Tree, inside(from), Vec::new());
+            fs.attend(true);
+            let quiet = fs.quiet().wait();
+            if let Err(why) = std::fs::rename(root.join(from), root.join(to)) {
+                panic!("refused at {n}: {why}");
+            }
+            drop(quiet);
             (from, to) = (to, from);
         }
     }

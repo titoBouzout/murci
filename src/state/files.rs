@@ -1072,7 +1072,7 @@ impl AppState {
                     return;
                 };
                 for path in paths {
-                    crate::workers::os::run_tool(&w.actions, tool.clone(), path);
+                    crate::workers::os::run_tool(&w.actions, w.fs.quiet(), tool.clone(), path);
                 }
     }
 

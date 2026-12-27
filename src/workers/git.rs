@@ -35,6 +35,7 @@ use crossbeam_channel::Sender;
 use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
 use crate::state::encoding::Enc;
+use crate::workers::fs::Quiet;
 use crate::workers::program;
 
 /// How much of one run's output is kept. A megabyte is around fifteen thousand
@@ -47,11 +48,12 @@ const MAX_BYTES: usize = 1 << 20;
 /// Fire and forget, like every other worker here: the replies carry the request
 /// id it was asked under, and the state layer drops the ones whose tab has gone.
 /// `cancel` is the UI thread's one way in — set it, and this stops.
-pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
+pub fn run(actions: &Sender<Action>, quiet: Quiet, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
     let actions = actions.clone();
     std::thread::Builder::new()
         .name("git".into())
         .spawn(move || {
+            let _quiet = quiet.wait();
             let budget = Arc::new(AtomicUsize::new(MAX_BYTES));
             let mut outcome = Outcome::Done;
             for step in &plan.steps {

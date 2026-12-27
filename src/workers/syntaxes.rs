@@ -32,20 +32,21 @@ use syntect::parsing::SyntaxDefinition;
 use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
+use crate::workers::fs::FsHandle;
 
 /// Files copied out of the archive. A cap, not an expectation: the archive is
 /// a few hundred definitions, and anything wildly past that is not the archive
 /// we think it is.
 const MAX_FILES: usize = 4000;
 
-pub fn run(actions: &Sender<Action>, dir: PathBuf, source: String) {
-    let actions = actions.clone();
+pub fn run(actions: &Sender<Action>, fs: &FsHandle, dir: PathBuf, source: String) {
+    let (actions, fs) = (actions.clone(), fs.clone());
     std::thread::Builder::new()
         .name("syntaxes".into())
         .spawn(move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new("Fetching syntax definitions").stopped_at(&cancel).start(&actions);
-            let updated = update(&actions, &dir, &source, &cancel);
+            let updated = update(&actions, &fs, &dir, &source, &cancel);
             task.finish(Ended::of(&updated, &cancel));
             let stopped = updated.is_err() && cancel.load(Ordering::Relaxed);
             let (ok, detail) = match updated {
@@ -69,7 +70,7 @@ fn say(actions: &Sender<Action>, line: impl Into<String>) {
     });
 }
 
-fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBool) -> Result<usize, String> {
+fn update(actions: &Sender<Action>, fs: &FsHandle, dir: &Path, source: &str, cancel: &AtomicBool) -> Result<usize, String> {
     // Unpacked beside the destination rather than in the system temp folder,
     // so a half-finished update is visible, is on the same filesystem as what
     // it will become, and is cleaned up by the same line that makes it.
@@ -119,6 +120,7 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str, cancel: &AtomicBoo
             skipped.len()
         ));
     }
+    let _quiet = fs.quiet().wait();
     put_in_place(&fresh, &dir.join("Packages"))?;
     let _ = crate::workers::delete::dir_all(&staging);
 
@@ -296,7 +298,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let copied = update(&tx, &dir, &crate::user::external::External::default().syntaxes, &AtomicBool::new(false)).expect("update");
+        let copied = update(&tx, &crate::workers::Workers::new().0.fs, &dir, &crate::user::external::External::default().syntaxes, &AtomicBool::new(false)).expect("update");
         drop(tx);
         assert!(copied > 0);
         let said: Vec<String> = rx

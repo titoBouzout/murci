@@ -3,6 +3,7 @@
 use super::*;
 use crate::syntax::Language;
 use crate::user::external::External;
+use crate::workers::fs::FsHandle;
 
 /// One command of an install, ready to run: no placeholders left, so what is
 /// shown to the user and what is executed are the same strings.
@@ -92,20 +93,23 @@ impl Plan {
 
     /// Run `steps` with a release's folder out of the way of them, and put it
     /// in place if they end well. `let_go` is asked to stop what runs from the
-    /// one there is, where that keeps it from being moved.
-    pub fn carry_out(&self, let_go: impl FnOnce(), steps: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    /// one there is, where that keeps it from being moved. No folder is looked
+    /// at while something is put where it stays; a download may take long.
+    pub fn carry_out(&self, fs: &FsHandle, let_go: impl FnOnce(), steps: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let Some(folder) = &self.folder else {
             // Written over where they are, which Windows refuses for a program
             // that is running.
             if cfg!(windows) {
                 let_go();
             }
+            let _quiet = fs.quiet().wait();
             return steps();
         };
         let new = unfinished(folder);
         clear(&new)?;
         std::fs::create_dir_all(&new).map_err(|err| format!("{}: {err}", new.display()))?;
         let done = steps().and_then(|()| {
+            let _quiet = fs.quiet().wait();
             clear(&new.join(ARCHIVE))?;
             swap(folder, &new, let_go)
         });
@@ -217,14 +221,14 @@ mod tests {
         };
         let held = || std::fs::read_to_string(folder.join("marksman")).ok();
 
-        assert_eq!(plan.carry_out(|| (), failed).unwrap_err(), "stopped");
+        assert_eq!(plan.carry_out(&crate::workers::Workers::new().0.fs, || (), failed).unwrap_err(), "stopped");
         assert!(!folder.exists() && !unfinished(&folder).exists());
         for version in ["one", "two"] {
-            plan.carry_out(|| (), || { download(version); Ok(()) }).expect("in place");
+            plan.carry_out(&crate::workers::Workers::new().0.fs, || (), || { download(version); Ok(()) }).expect("in place");
             assert_eq!(held().as_deref(), Some(version));
             assert!(!folder.join(ARCHIVE).exists() && !unfinished(&folder).exists());
         }
-        plan.carry_out(|| (), failed).unwrap_err();
+        plan.carry_out(&crate::workers::Workers::new().0.fs, || (), failed).unwrap_err();
         assert_eq!(held().as_deref(), Some("two"), "the one there was");
     }
 
@@ -238,7 +242,7 @@ mod tests {
         let held = std::cell::RefCell::new(None);
         let install = |let_go: &dyn Fn()| {
             let plan = Plan { command: "server".into(), needs: "", steps: Vec::new(), root: root.clone(), folder: Some(folder.clone()) };
-            plan.carry_out(let_go, || {
+            plan.carry_out(&crate::workers::Workers::new().0.fs, let_go, || {
                 std::fs::create_dir_all(unfinished(&folder)).unwrap();
                 std::fs::write(unfinished(&folder).join("server"), "new").unwrap();
                 Ok(())

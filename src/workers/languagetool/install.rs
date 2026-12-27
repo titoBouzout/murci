@@ -14,6 +14,7 @@ use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 use crate::workers::lsp::{ARCHIVE, Plan};
 use crate::user::external::External;
+use crate::workers::fs::FsHandle;
 use crate::workers::program;
 
 /// What Eclipse Temurin calls this machine, if it has a Java for it.
@@ -47,8 +48,8 @@ fn java_url(external: &External) -> Result<String, String> {
     Ok(said.replace("{system}", system).replace("{processor}", processor))
 }
 
-pub fn run(actions: &Sender<Action>, prose: &ProseHandle, external: &Arc<External>) {
-    let (actions, prose, external) = (actions.clone(), prose.clone(), external.clone());
+pub fn run(actions: &Sender<Action>, fs: &FsHandle, prose: &ProseHandle, external: &Arc<External>) {
+    let (actions, fs, prose, external) = (actions.clone(), fs.clone(), prose.clone(), external.clone());
     std::thread::Builder::new()
         .name("install".into())
         .spawn(move || {
@@ -57,7 +58,7 @@ pub fn run(actions: &Sender<Action>, prose: &ProseHandle, external: &Arc<Externa
             let mut held = None;
             let done = folder()
                 .ok_or_else(|| "there is no folder to install into".to_string())
-                .and_then(|folder| install(folder, &external, || held = Some(prose.release()), &cancel));
+                .and_then(|folder| install(folder, &external, &fs, || held = Some(prose.release()), &cancel));
             // One that still runs is the one that was there.
             if done.is_ok() {
                 prose.stop();
@@ -76,7 +77,7 @@ pub fn run(actions: &Sender<Action>, prose: &ProseHandle, external: &Arc<Externa
 }
 
 /// `let_go` is asked to stop the one that runs, where that is in the way.
-pub fn install(folder: PathBuf, external: &External, let_go: impl FnOnce(), cancel: &AtomicBool) -> Result<(), String> {
+pub fn install(folder: PathBuf, external: &External, fs: &FsHandle, let_go: impl FnOnce(), cancel: &AtomicBool) -> Result<(), String> {
     let java = java_url(external)?;
     if !java_runs_from(&folder) {
         return Err(format!("Java does not run from {}, for the letters in its name: MURCI_SERVERS_DIR can name another folder", folder.display()));
@@ -90,7 +91,7 @@ pub fn install(folder: PathBuf, external: &External, let_go: impl FnOnce(), canc
     };
     let dir = plan.unfinished().ok_or("nowhere to unpack")?;
     let run = |argv: &[&str]| program::run(argv, &[], Some(&dir), cancel, |_| {});
-    plan.carry_out(let_go, || {
+    plan.carry_out(fs, let_go, || {
         let fetch = |url: &str| run(&["curl", "-fsSL", "--retry", "2", "-o", ARCHIVE, url]);
         fetch(&java)?;
         if cfg!(windows) {
@@ -183,7 +184,7 @@ mod tests {
         assert!(java_runs_from(Path::new("C:\\é")) || ![1252, 65001].contains(&page));
         if page != 65001 {
             let folder = crate::testing::temp_path("😀").join("languagetool");
-            let why = install(folder.clone(), &External::default(), || panic!("nothing runs"), &AtomicBool::new(false)).unwrap_err();
+            let why = install(folder.clone(), &External::default(), &crate::workers::Workers::new().0.fs, || panic!("nothing runs"), &AtomicBool::new(false)).unwrap_err();
             assert!(why.contains("MURCI_SERVERS_DIR"), "{why}");
             assert!(!folder.exists());
         }
@@ -196,7 +197,7 @@ mod tests {
         use super::super::{ask, server::Local, tests::assert_it_finds_the_mistakes};
         let folder = crate::testing::temp_path(if cfg!(windows) { "sérvers" } else { "sérvers 中" }).join("languagetool");
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
-        install(folder.clone(), &External::default(), || panic!("nothing runs"), &AtomicBool::new(false)).unwrap();
+        install(folder.clone(), &External::default(), &crate::workers::Workers::new().0.fs, || panic!("nothing runs"), &AtomicBool::new(false)).unwrap();
         let (actions, _heard) = crossbeam_channel::unbounded();
         let mut local = Local::at(Some(folder.clone()));
         // Killed under us in between, and started again.

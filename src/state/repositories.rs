@@ -334,7 +334,7 @@ impl AppState {
                 focus,
             },
         );
-        crate::workers::git::run(&w.actions, req, run, cancel);
+        crate::workers::git::run(&w.actions, w.fs.quiet(), req, run, cancel);
     }
 
     /// Is something already writing to this repository?

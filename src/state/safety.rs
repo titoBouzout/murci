@@ -278,7 +278,7 @@ fn a_rule_added_to_an_ignore_file_keeps_the_rest_of_it() {
         syntax: None,
         tab: false,
     };
-    crate::workers::git::run(&w.actions, 1, run, Default::default());
+    crate::workers::git::run(&w.actions, w.fs.quiet(), 1, run, Default::default());
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("an answer"), Action::GitFinished { .. }) {}
     assert_eq!(std::fs::read(root.join(".gitignore")).unwrap(), b"# caf\xe9\r\nsecret.env\r\n/x.log\r\n");
 }

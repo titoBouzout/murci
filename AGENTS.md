@@ -38,6 +38,10 @@ cite them, so they stay, and nothing new gets one.
   open in between. So is, on any system, a disk other machines write on
   (`disks::is_remote`), and everything once the system has no more watches. What is new in one way of following is tested in both
   (`Follow` in `src/state/tests.rs`).
+- **A program that may write, move or delete the user's files runs with an
+  `FsHandle::quiet` held**, and starts after its `wait`: a look at a folder
+  keeps Windows from renaming what is above it, and what the program did is
+  looked at when it ends.
 
 What enforces it:
 

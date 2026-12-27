@@ -981,6 +981,8 @@ impl AppState {
             return;
         };
         self.waited(&ask);
+        // It has done what it was asked to, which is looked at from here on.
+        drop(ask.quiet.take());
         let reply = self.out_of_block(&ask, reply);
         // About the text before the name went in, which has moved on by design.
         if ask.kind == Ask::Resolve {
@@ -1432,7 +1434,7 @@ impl AppState {
         };
         let anchor = anchor.min(doc.len_chars());
         let footing = Footing::Offer { answer, index, texts };
-        let request = self.file(PendingAsk { footing, auto: save, save, ..PendingAsk::new(kind, view, anchor, doc_id, version) });
+        let request = self.file(PendingAsk { footing, auto: save, save, quiet: Some(w.fs.quiet()), ..PendingAsk::new(kind, view, anchor, doc_id, version) });
         w.lsp.invoke(request, answer, index, edited, path, language, root, self.patience(save));
     }
 
