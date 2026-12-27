@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 /// Finder has no cut, only a paste that moves, so this is a word of ours: here
@@ -40,6 +40,18 @@ pub fn open<'a>(args: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> io::Resu
         true => Ok(()),
         false => Err(io::Error::other(String::from_utf8_lossy(&said.stderr).trim().to_string())),
     }
+}
+
+/// Select them all in Finder, where `open -R` leaves only the last selected.
+/// Finder says nothing of one that is gone, so that is asked here.
+pub fn reveal(paths: &[PathBuf]) -> io::Result<()> {
+    let mut urls = Vec::new();
+    for path in paths {
+        path.symlink_metadata().map_err(|why| io::Error::new(why.kind(), format!("{}: {why}", path.display())))?;
+        urls.push(NSURL::from_file_path(path).ok_or_else(|| io::Error::other(format!("{} has no address", path.display())))?);
+    }
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
+    Ok(())
 }
 
 fn put_files_on(board: &NSPasteboard, cut: bool, paths: &[PathBuf], plain: &str) -> io::Result<()> {
@@ -212,6 +224,7 @@ mod tests {
             let why = open(args.iter().copied()).unwrap_err().to_string();
             assert!(!why.is_empty() && !why.contains("Usage"), "{why}");
         }
+        assert!(reveal(&[unknown, folder.join("gone.txt")]).unwrap_err().to_string().contains("gone.txt"));
     }
 
     /// On a clipboard of this test's own; the user's is not touched.

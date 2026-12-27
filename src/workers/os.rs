@@ -206,7 +206,7 @@ fn select(task: &mut Reporter, paths: &[PathBuf]) {
 
 #[cfg(target_os = "macos")]
 fn select(task: &mut Reporter, paths: &[PathBuf]) {
-    if let Err(err) = macos::open(std::iter::once("-R".as_ref()).chain(paths.iter().map(|path| path.as_os_str()))) {
+    if let Err(err) = macos::reveal(paths) {
         task.fail(format!("reveal: {err}"));
     }
 }
