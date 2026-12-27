@@ -4208,6 +4208,29 @@ mod tests {
     /// Deleting a file is not an error, and the folder it was in reports it
     /// like any other change — the row goes, the buffer keeps what it has. A
     /// revert is the other way round: somebody is waiting for an answer.
+    /// Each time it is read there is one more part of it.
+    #[test]
+    fn a_file_written_in_parts_is_read_once_it_is_whole() {
+        use std::io::Write;
+        let path = crate::testing::temp_path("in-parts.log");
+        std::fs::write(&path, "").unwrap();
+        let parts = std::cell::RefCell::new(["one\n", "two\n", "three\n", "four\n"].iter());
+        let read = || {
+            let found = read_file(&path, false, None);
+            if let Some(part) = parts.borrow_mut().next() {
+                std::fs::OpenOptions::new().append(true).open(&path)?.write_all(part.as_bytes())?;
+            }
+            found
+        };
+        let whole = "one\ntwo\nthree\nfour\n";
+        let found = read_written(&path, whole.len(), read).unwrap().unwrap();
+        assert_eq!(found.rope, whole);
+        // One that stays short is what it says.
+        std::fs::write(&path, "one\n").unwrap();
+        let found = read_written(&path, whole.len(), || read_file(&path, false, None)).unwrap().unwrap();
+        assert_eq!(found.rope, "one\n");
+    }
+
     #[test]
     fn a_file_that_is_gone_is_only_reported_to_whoever_asked() {
         use std::time::Duration;

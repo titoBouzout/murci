@@ -1139,18 +1139,12 @@ fn a_file_read_halfway_through_a_write_keeps_the_place() {
         let (mut state, w, rx, paths) = opened(&[("halfway.log", text.as_bytes())]);
         let view = view_of(&state, &paths[0]);
         state.apply(Action::PlaceCursor { tab: view, pos: 4000, extend: false }, &w);
-        let mut last = Instant::now();
+        let empty = Instant::now();
         let mut file = std::fs::File::create(&paths[0]).unwrap();
         state.apply(touched(&paths[0]), &w);
-        let mut longest = Duration::ZERO;
-        for part in text.as_bytes().chunks(500).chain([&b"more\n"[..]]) {
-            std::thread::sleep(Duration::from_millis(5));
-            let now = Instant::now();
-            file.write_all(part).unwrap();
-            longest = longest.max(last.elapsed());
-            last = now;
-        }
-        (longest < crate::workers::fs::REST).then_some((state, w, rx, paths, view))
+        std::thread::sleep(Duration::from_millis(5));
+        file.write_all(format!("{text}more\n").as_bytes()).unwrap();
+        (empty.elapsed() < crate::workers::fs::REST).then_some((state, w, rx, paths, view))
     });
     let (mut state, w, rx, paths, view) = written.expect("a file written without a pause");
     let doc = state.views[&view].doc;
