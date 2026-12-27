@@ -48,7 +48,8 @@ jobs:
       - run: cargo test -- --ignored --nocapture what_a_check_costs
 
   # What passed above, built as people get it. Of master too, where nobody is
-  # given it: a version whose build fails is a number lost.
+  # given it: a version whose build fails is a number lost. None for a Mac, where
+  # Homebrew builds it: what a Mac did not build itself, it refuses to open.
   build:
     needs: [linux, windows]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
@@ -56,10 +57,8 @@ jobs:
       matrix:
         include:
           # The oldest there is: a build runs on its system's libc and newer.
-          - { os: ubuntu-22.04, name: linux, targets: x86_64-unknown-linux-gnu }
-          # Both kinds of Mac on one machine: they are few, and two were waited for in vain.
-          - { os: macos-latest, name: macos, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
-          - { os: windows-latest, name: windows, targets: x86_64-pc-windows-msvc }
+          - { os: ubuntu-22.04, name: linux, target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, name: windows, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -74,39 +73,32 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.targets }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mold
       - name: Build and pack
+        env:
+          target: ${{ matrix.target }}
         run: |
-          for target in $(echo "${{ matrix.targets }}" | tr , ' '); do
-            cargo build --release --locked --target "$target"
-            name=murci-${{ matrix.name }}-${target%%-*}
-            rm -rf murci && mkdir murci
-            cp README.md COPYING LICENSE.md THIRD-PARTY.md murci/
-            case "$target" in
-              *windows*)
-                cp "target/$target/release/murci.exe" murci/
-                7z a "$name.zip" murci
-                ;;
-              *apple*)
-                # Packs what was just built, and signs it: a Mac with an Apple chip starts nothing unsigned.
-                CARGO_BUILD_TARGET=$target make app TARGET="target/$target/release/murci"
-                cp -R target/Murci.app murci/
-                tar -czf "$name.tar.gz" murci
-                ;;
-              *)
-                cp "target/$target/release/murci" murci/
-                # For what installs it where the system looks for programs.
-                cp assets/desktop/murci.svg murci/
-                sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop
-                tar -czf "$name.tar.gz" murci
-                ;;
-            esac
-          done
+          cargo build --release --locked --target "$target"
+          name=murci-${{ matrix.name }}-${target%%-*}
+          rm -rf murci && mkdir murci
+          cp README.md COPYING LICENSE.md THIRD-PARTY.md assets/desktop/murci.svg murci/
+          case "$target" in
+            *windows*)
+              cp "target/$target/release/murci.exe" murci/
+              7z a "$name.zip" murci
+              ;;
+            *)
+              cp "target/$target/release/murci" murci/
+              # For what installs it where the system looks for programs.
+              sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop
+              tar -czf "$name.tar.gz" murci
+              ;;
+          esac
       - uses: actions/upload-artifact@v7
         with:
           name: murci-${{ matrix.name }}

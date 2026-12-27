@@ -2,7 +2,7 @@
 name: mac
 
 on:
-  # Not of a tag, whose build waits for the same few Macs.
+  # Not of a tag, whose commit had this when it was pushed.
   push:
     branches: ['**']
   pull_request:

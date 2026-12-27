@@ -28,14 +28,11 @@ cat <<END
 | **Ubuntu 22.04, Debian 12 and later** | [\`apt\`]($site#ubuntu-and-debian) |
 | **Linux**, any other, x86-64 | [murci-linux-x86_64.tar.gz]($file/murci-linux-x86_64.tar.gz) |
 | **Windows**, x86-64 | [murci-windows-x86_64.zip]($file/murci-windows-x86_64.zip) |
-| **Mac** | [Homebrew]($site#homebrew) |
-| **Mac**, Apple chip | [murci-macos-aarch64.tar.gz]($file/murci-macos-aarch64.tar.gz) |
-| **Mac**, Intel | [murci-macos-x86_64.tar.gz]($file/murci-macos-x86_64.tar.gz) |
+| **Mac** | [Homebrew]($site#homebrew), or [from source]($site#install-from-source) |
 
-A download has no installer: unpack it in a folder you can write to and start \`murci\` in it, or \`Murci.app\` on a Mac. **To update**, unpack the new one over the old: your settings are kept.
+A download has no installer: unpack it in a folder you can write to and start \`murci\` in it. **To update**, unpack the new one over the old: your settings are kept.
 
 - **Windows** warns that it does not know who made it, since the builds are not signed: choose *More info*, then *Run anyway*.
-- **A Mac** refuses to open it the first time, for the same reason: try once, then choose *Open Anyway* in *System Settings*, *Privacy & Security*. Homebrew builds it on your Mac, so there is no warning.
 - **Linux** needs a system about as new as Ubuntu 22.04, and OpenGL.
 
 ## Changes
