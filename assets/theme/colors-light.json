@@ -1,6 +1,6 @@
 {
   // Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.
-  "bg": "#ffffff",
+  "bg": "#fcfcfd",
 
   // Background of menus, dialogs, the status line and the fields of the settings page.
   "chrome": "#f3f4f6",
@@ -18,40 +18,40 @@
   "tooltip": "#ffffff",
 
   // Lines between parts of the window.
-  "border": "#cfd3da",
+  "border": "#c3c8d1",
 
   // Interface text. Text in a document is the color scheme's `foreground`.
   "text": "#2b2f36",
 
   // Secondary interface text, and the outline of fields on the settings page.
-  "text_dim": "#5f6773",
+  "text_dim": "#565e6a",
 
   // What is active: the current tab, the focused field, the visible part of the minimap.
-  "accent": "#1f6fc2",
+  "accent": "#1a62b3",
 
   // Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.
-  "selection": "#bcd6f2",
+  "selection": "#aecdf0",
 
   // Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.
-  "error": "#c4313d",
+  "error": "#b82632",
 
   // Warnings.
-  "warning": "#9a6700",
+  "warning": "#805600",
 
   // Informational messages from a language server.
-  "info": "#1668b8",
+  "info": "#145ca3",
 
   // Hints from a language server.
-  "hint": "#5f6773",
+  "hint": "#565e6a",
 
   // Labels for characters that have no shape of their own, such as a zero-width space.
-  "invisible": "#9a5a1e",
+  "invisible": "#8a4d15",
 
   // Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.
-  "grammar": "#2a7f74",
+  "grammar": "#1f6d63",
 
   // Line under other uses of the name at the caret.
-  "occurrence": "#5b8c00",
+  "occurrence": "#4c7600",
 
   // Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.
   "icon": "#5460e6"

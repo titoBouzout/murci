@@ -72,6 +72,9 @@ pub const README: &str = "color-schemes/README.md";
 /// The scheme the editor comes up in when nothing says otherwise.
 pub const DEFAULT: &str = "Murci";
 
+/// The one it comes up in while the light look is in use.
+pub const DEFAULT_LIGHT: &str = "Murci Light";
+
 /// One scheme the switcher can offer.
 pub struct Entry {
     /// What the switcher shows — `user: solarized` for one of the user's.
@@ -733,8 +736,10 @@ fn compiled(name: &str) -> Option<Source> {
 /// The editor's own schemes: one of `SCHEMES` with a layer laid over it as a
 /// customization would be, under a name of its own so the one under it stays
 /// as its author wrote it. A reset on the settings page comes back to the layer.
-const OWN: &[(&str, &str, &str)] =
-    &[(DEFAULT, "Monokai Extended", include_str!("color_scheme/murci.sublime-color-scheme"))];
+const OWN: &[(&str, &str, &str)] = &[
+    (DEFAULT, "Monokai Extended", include_str!("color_scheme/murci.sublime-color-scheme")),
+    (DEFAULT_LIGHT, "Monokai Extended", include_str!("color_scheme/murci-light.sublime-color-scheme")),
+];
 
 /// Every scheme compiled in, the editor's own first.
 fn built_in_names() -> impl Iterator<Item = &'static str> {
@@ -1173,6 +1178,34 @@ mod tests {
         // And the scheme under it is left as its author wrote it.
         let (under, _) = ColorScheme::load(OWN[0].1, 0, None);
         assert_ne!(under.globals().background, scheme.globals().background);
+    }
+
+    /// Whatever the scheme under the light default colors can be read on its
+    /// page: a rule that comes in with a refresh and is not answered for here
+    /// is a color made for a dark one.
+    #[test]
+    fn the_light_default_can_be_read() {
+        let light = |c: Color32| {
+            let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| match v as f32 / 255.0 {
+                v if v <= 0.03928 => v / 12.92,
+                v => ((v + 0.055) / 1.055).powf(2.4),
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let contrast = |a: Color32, b: Color32| light(a).max(light(b)) / light(a).min(light(b));
+        let (scheme, errors) = ColorScheme::load(DEFAULT_LIGHT, 0, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        let globals = scheme.globals();
+        for number in [globals.gutter_foreground, globals.gutter_foreground_highlight] {
+            assert!(contrast(number, globals.gutter) >= 4.5);
+        }
+        for rule in &scheme.base.rules {
+            for selector in &rule.selector.selectors {
+                let style = scheme.of_scopes(selector.path.as_slice());
+                let page = style.bg.unwrap_or(globals.background);
+                assert!(contrast(style.fg, page) >= 4.5, "{:?} is {:?} on {page:?}", selector.path, style.fg);
+            }
+        }
     }
 
     /// Sublime's own licence is compiled in, and it is the primary set's: the

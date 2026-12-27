@@ -605,7 +605,7 @@ impl Default for Settings {
             font_weight: 400,
             font_fallback: String::new(),
             appearance: Appearance::default(),
-            color_scheme_light: "OneHalfLight".to_string(),
+            color_scheme_light: super::color_scheme::DEFAULT_LIGHT.to_string(),
             rulers: Vec::new(),
             background_tasks: Background::Slow,
             sidebar_side: Side::Right,
