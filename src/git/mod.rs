@@ -32,6 +32,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::state::haystack::composed;
+
 /// One repository, and what was picked inside it.
 ///
 /// `rel` is empty when what was picked *is* the repository — then the argv
@@ -189,6 +191,37 @@ pub fn pair(paths: &[PathBuf]) -> Option<Repo> {
     Some(Repo { root, rel })
 }
 
+/// How some files stand in their repositories, as far as a menu turns on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Nothing about them is to be committed.
+    pub is_clean: bool,
+    /// Git has none of them.
+    pub is_untracked: bool,
+    /// There is no commit yet.
+    pub is_unborn: bool,
+}
+
+/// Read `git status --porcelain -z --branch` of the files of `repo`. A Mac's git
+/// says a name with each accent in its letter, however the disk has it.
+pub fn parse_standing(repo: &Repo, text: &str) -> Standing {
+    let is_code = |c: Option<char>| c.is_some_and(|c| " MADRCUT?".contains(c));
+    let entries = || text.split('\0').filter(|line| {
+        let mut chars = line.chars();
+        is_code(chars.next()) && is_code(chars.next()) && chars.next() == Some(' ')
+    });
+    // A folder git knows nothing in is listed as one, and stands for all of it.
+    let is_new = |rel: &str| {
+        let rel = composed(rel);
+        entries().filter_map(|line| line.strip_prefix("?? ")).any(|new| Path::new(&*rel).starts_with(&*composed(new)))
+    };
+    Standing {
+        is_clean: entries().next().is_none(),
+        is_untracked: !repo.rel.is_empty() && repo.rel.iter().all(|rel| is_new(rel)),
+        is_unborn: text.starts_with("## No commits yet on "),
+    }
+}
+
 /// Everything the Git menu can ask for.
 ///
 /// The ones carrying a `String` carry what the user has not typed yet: empty
@@ -255,6 +288,8 @@ pub enum Op {
 pub enum Need {
     /// Something to type, and what the field should say it wants.
     Text(&'static str),
+    /// A new place for what is picked, which is the desktop's to ask.
+    Place,
     /// A commit message — which is not a field.
     ///
     /// A message is a subject, a blank line and prose; this repository's own
@@ -532,6 +567,21 @@ impl Op {
         matches!(self, Op::Compare) && code == Some(1)
     }
 
+    /// Whether it can do nothing for how the files stand, so that a menu asks.
+    pub fn turns_on_standing(&self) -> bool {
+        !self.has_work(&Standing { is_clean: true, is_untracked: true, is_unborn: true })
+    }
+
+    /// Whether there is anything for it to do to files that stand like this.
+    pub fn has_work(&self, standing: &Standing) -> bool {
+        match self {
+            Op::Add | Op::Commit { .. } | Op::Diff { .. } | Op::Revert => !standing.is_clean,
+            Op::CommitAmend | Op::CommitUndo | Op::Log { .. } | Op::LogPatch => !standing.is_unborn,
+            Op::Move(_) | Op::Remove => !standing.is_untracked,
+            _ => true,
+        }
+    }
+
     /// What is still missing, if anything. Asked again after every answer, so
     /// an operation wanting two things asks for them one at a time without
     /// anybody sequencing it.
@@ -546,7 +596,7 @@ impl Op {
                 Some(Need::Text("the URL for origin"))
             }
             Op::Move(to) if to.is_empty() => {
-                Some(Need::Text("where to move it, inside the repository"))
+                Some(Need::Place)
             }
             Op::BranchNew { name, .. } if name.is_empty() => {
                 Some(Need::Text("what to call the new branch"))
@@ -561,15 +611,6 @@ impl Op {
                 Some(Need::Branch { remotes: false })
             }
             _ => None,
-        }
-    }
-
-    /// What the field starts out holding. Only the move has one: renaming
-    /// something is editing its path, not typing it out again.
-    pub fn seed(&self, repo: &Repo) -> String {
-        match self {
-            Op::Move(to) if to.is_empty() => repo.rel.first().cloned().unwrap_or_default(),
-            _ => String::new(),
         }
     }
 
@@ -624,7 +665,6 @@ impl Op {
             Op::Checkout { repo, .. } => Op::Checkout { to: text, repo: *repo },
             Op::Clone(_) => Op::Clone(text),
             Op::RemoteAdd(_) => Op::RemoteAdd(text),
-            Op::Move(_) => Op::Move(text),
             Op::BranchNew { name, base } => match name.is_empty() {
                 // A name typed by a person is a name; what it becomes is a
                 // name plus the day and five characters nothing else will have,
@@ -1647,6 +1687,26 @@ mod tests {
             // order is worth keeping.
             assert!(separators > 10, "{id:?} has {separators} separators");
         }
+    }
+
+    #[test]
+    fn a_menu_reads_how_files_stand() {
+        let repo = |rel: &[&str]| Repo { root: "/r".into(), rel: rel.iter().map(|rel| rel.to_string()).collect() };
+        let clean = parse_standing(&repo(&["a"]), "## main...origin/main\0");
+        assert_eq!(clean, Standing { is_clean: true, ..Default::default() });
+        assert!(!Op::Add.has_work(&clean) && !Op::Revert.has_work(&clean) && Op::Remove.has_work(&clean) && Op::Pull.has_work(&clean));
+
+        let new = parse_standing(&repo(&["new/a"]), "## No commits yet on main\0?? new/\0");
+        assert_eq!(new, Standing { is_clean: false, is_untracked: true, is_unborn: true });
+        assert!(Op::Add.has_work(&new) && !Op::Move(String::new()).has_work(&new) && !Op::CommitUndo.has_work(&new));
+
+        // One of the two is git's, and so may be what else is in a folder.
+        assert!(!parse_standing(&repo(&["new/a", "b"]), "## main\0?? new/\0 M b\0").is_untracked);
+        assert!(!parse_standing(&repo(&["dir"]), "## main\0?? dir/new\0").is_untracked);
+        // Whole, whatever is in its name, and however its accents are kept.
+        assert!(parse_standing(&repo(&["a b\"c", "e\u{301}.txt"]), "## main\0?? a b\"c\0?? \u{e9}.txt\0").is_untracked);
+        assert!(!parse_standing(&repo(&[]), "## main\0?? new\0").is_untracked);
+        assert!(Op::Commit { message: String::new(), add: true }.turns_on_standing() && !Op::Status.turns_on_standing());
     }
 
     /// Every operation has a name, and the name round-trips: that is what the

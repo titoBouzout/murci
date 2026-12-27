@@ -3340,6 +3340,62 @@
         }
     }
 
+    /// What a program we ran did is shown when it ends, and not when the disk
+    /// would have been looked at next, which is long with nobody here.
+    #[test]
+    fn what_a_program_we_ran_did_is_shown_when_it_ends() {
+        // A watcher of the system's own waits for nobody.
+        for how in EITHER.into_iter().filter(|how| *how != Follow::Here || cfg!(target_os = "macos")) {
+            let mut shown = ShownFolder::followed(how, "ran-programs", &["a"]);
+            shown.settle();
+            shown.w.fs.attend(false);
+            let wait = |shown: &mut ShownFolder, name: &str, within: u64| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(within);
+                while !shown.rows().iter().any(|row| row == name) {
+                    let action = shown.rx.recv_deadline(until).unwrap_or_else(|_| panic!("{name} is not shown"));
+                    shown.state.apply(action, &shown.w);
+                }
+            };
+            // Seen by a round, so that the next is as far away as it can be.
+            std::fs::write(shown.root.join("before"), "").unwrap();
+            wait(&mut shown, "before", 20);
+
+            // A server that is asked to do something, until it answers.
+            let ask = PendingAsk { quiet: Some(shown.w.fs.quiet()), ..PendingAsk::new(Ask::Actions, crate::state::tab::TabId(0), 0, Default::default(), 0) };
+            let request = shown.state.file(ask);
+            std::fs::write(shown.root.join("command"), "").unwrap();
+            shown.state.apply(Action::LspReply { request, reply: LspReply::Done }, &shown.w);
+            wait(&mut shown, "command", 3);
+
+            // Nothing is looked at while one of them is running, and once after.
+            let running = [shown.w.fs.quiet().wait(), shown.w.fs.quiet().wait()];
+            std::fs::write(shown.root.join("ran"), "").unwrap();
+            for quiet in running {
+                shown.w.fs.attend(true);
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+                while let Ok(action) = shown.rx.recv_deadline(until) {
+                    assert!(!matches!(action, Action::FsChanged(_)), "looked while one was running");
+                    shown.state.apply(action, &shown.w);
+                }
+                drop(quiet);
+            }
+            wait(&mut shown, "ran", 3);
+
+            let run = crate::git::Run {
+                op: crate::git::Op::Init,
+                root: shown.root.clone(),
+                rel: vec![],
+                title: String::new(),
+                steps: vec![crate::git::Step::Ignore(vec!["x".into()])],
+                syntax: None,
+                tab: false,
+            };
+            shown.w.fs.attend(false);
+            crate::workers::git::run(&shown.w.actions, shown.w.fs.quiet(), 0, run, Default::default());
+            wait(&mut shown, ".gitignore", 3);
+        }
+    }
+
     /// A link in the sidebar that is made to lead elsewhere shows what is there.
     #[test]
     fn a_link_that_leads_elsewhere_is_followed() {
@@ -14142,7 +14198,7 @@ fn main(el: DOMElement)
         state.running_jobs.insert(shelf::Job::Server(Language::Json));
         assert!(state.installing(Language::Css) && state.installing(Language::Html));
         assert!(!state.installing(Language::Yaml), "another package");
-        let plan = crate::workers::lsp::install_plans(Language::Json).remove(0);
+        let plan = crate::workers::lsp::install_plans(Language::Json, &Default::default()).remove(0);
         for language in [Language::Json, Language::Css, Language::Html] {
             assert!(plan.languages().contains(&language), "{language:?}");
         }
@@ -14239,7 +14295,7 @@ fn main(el: DOMElement)
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::OfferInstall { view: tab }, &w);
         let view = state.win().tabs[state.win().active_tab.unwrap()].id;
-        let plans = crate::workers::lsp::install_plans(Language::Python);
+        let plans = crate::workers::lsp::install_plans(Language::Python, &Default::default());
         assert!(plans.len() > 1, "python has more than one server to offer");
         let picks = |state: &AppState| -> Vec<(String, bool)> {
             state.shelves[&view]
@@ -14356,7 +14412,7 @@ fn main(el: DOMElement)
         let ended = |ok, stopped| Action::InstallFinished { job, ok, stopped, detail: "npm is not installed".into() };
         // What `start_install` leaves, without running the command.
         let running = |state: &mut AppState| {
-            let plan = crate::workers::lsp::install_plans(Language::Rust).remove(0);
+            let plan = crate::workers::lsp::install_plans(Language::Rust, &Default::default()).remove(0);
             state.running_jobs.insert(job);
             state.untabbed_installs.insert(Language::Rust, jobs::UntabbedInstall::new(plan));
             state.apply(Action::InstallOutput { job, line: "downloading…".into() }, &w);
@@ -16595,6 +16651,142 @@ fn main(el: DOMElement)
         );
     }
 
+    /// A command picked by its name is about the rows picked in the sidebar when
+    /// that is where the user was, and about the open file when it is not.
+    #[test]
+    fn a_command_by_name_is_about_the_side_the_user_was_on() {
+        use crate::keymap::Command;
+        let (w, _rx) = Workers::new();
+        let root = PathBuf::from("/p");
+        let (open, picked) = (root.join("open.rs"), root.join("picked.rs"));
+        let mut state = AppState::default();
+        state.apply(shown_root(root.clone()), &w);
+        let doc = state.docs.insert(Document::new(Some(open.clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let copied = |state: &mut AppState, command: Command| {
+            state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+            let at = state.win().palette.as_ref().unwrap().rows().iter().position(|row| matches!(&row.value, palette::Value::Command(c) if *c == command)).unwrap();
+            state.clipboard.clear();
+            state.apply(Action::AcceptPalette(Some(at)), &w);
+            assert_eq!(state.win().last_command, Some(command));
+            state.clipboard.iter().find_map(|job| match job {
+                ClipboardJob::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
+        let path = |path: &std::path::Path| Some(path.display().to_string());
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+
+        state.apply(Action::SelectPath { root: Some(root), path: picked.clone(), mode: SelectMode::Replace }, &w);
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&picked));
+        // What a button of the status line runs is about the file it is about.
+        state.clipboard.clear();
+        state.apply(Action::RunCommand(Command::CopyPath), &w);
+        assert!(state.clipboard.iter().any(|job| matches!(job, ClipboardJob::Text(text) if *text == open.display().to_string())));
+
+        state.apply(Action::FocusPane(Pane::Editor), &w);
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+        // In the sidebar with nothing picked there, the open file is meant.
+        state.tree_mut().set_selection(Vec::new());
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        state.tree_mut().set_selection(Vec::new());
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+    }
+
+    #[test]
+    fn a_comparison_asks_for_the_side_that_is_missing() {
+        use crate::keymap::command::{Command, Target};
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let asks = |state: &mut AppState, paths: Vec<PathBuf>| {
+            let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+            state.apply(Action::CompareWith(paths), &w);
+            dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked
+        };
+        assert!(asks(&mut state, Vec::new()));
+        assert!(asks(&mut state, vec!["/p/a".into()]));
+        state.apply(Action::CompareWith(vec!["/p/a".into(), "/p/b".into()]), &w);
+        let ran = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(10)).ok())
+            .find_map(|action| match action {
+                Action::GitRunIn { op, paths, .. } => Some((op, paths.len())),
+                _ => None,
+            });
+        assert_eq!(ran, Some((crate::git::Op::Compare, 2)));
+        let picked = Target::Paths(vec!["/p/a".into()]);
+        assert!(matches!(Command::CompareWith.to_action_for(&state, &picked), Some(Action::CompareWith(paths)) if paths.len() == 1));
+        assert!(matches!(Command::CompareWith.to_action(&state), Some(Action::CompareWith(paths)) if paths.is_empty()));
+    }
+
+    /// What is on the disk is what is compared, and it is said when that is not
+    /// all there is.
+    #[test]
+    fn a_comparison_says_that_it_leaves_unsaved_text_out() {
+        let (w, _rx) = Workers::new();
+        let root = crate::testing::temp_path("compare-unsaved");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = vec![root.join("a"), root.join("b")];
+        for path in &paths {
+            std::fs::write(path, "one\n").unwrap();
+        }
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(paths[0].clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let compare = |state: &mut AppState| {
+            let repos = crate::git::places(&crate::git::Op::Compare, &paths);
+            state.git_run_in(crate::git::Op::Compare, paths.clone(), repos, false, None, &w);
+            state.win().status.contains("as it was saved")
+        };
+        assert!(!compare(&mut state));
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert!(compare(&mut state));
+    }
+
+    /// A clone goes where it was pointed at, and asks when it was not: first
+    /// for the address, and then for the folder.
+    #[test]
+    fn a_clone_asks_where_unless_a_folder_was_pointed_at() {
+        use crate::keymap::command::{Command, Target};
+        use crate::git::Op;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some("/p/open.rs".into()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let clone = Command::Git(Op::Clone(String::new()));
+        let into = |action: Option<Action>| match action {
+            Some(Action::GitRun { paths, .. }) => paths,
+            _ => panic!("not a git run"),
+        };
+        assert_eq!(into(clone.to_action_for(&state, &Target::Paths(vec!["/p/sub".into()]))), [PathBuf::from("/p/sub")]);
+        let action = clone.to_action(&state).unwrap();
+        assert!(into(clone.to_action(&state)).is_empty());
+
+        state.apply(action, &w);
+        assert!(matches!(state.win().palette.as_ref().map(|p| &p.kind), Some(palette::Kind::GitText { .. })));
+        state.apply(Action::SetPaletteQuery("https://example.test/a.git".into()), &w);
+        let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+        state.apply(Action::AcceptPalette(None), &w);
+        assert!(dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked);
+        assert!(state.win().palette.is_none() && state.git_jobs.is_empty());
+    }
+
+    /// Git's own rename asks with the dialog the sidebar's does, and not a field.
+    #[test]
+    fn renaming_with_git_asks_the_desktop() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let run = |state: &mut AppState, rel: Vec<String>| {
+            let repo = crate::git::Repo { root: "/repo".into(), rel };
+            state.git_run_in(crate::git::Op::Move(String::new()), vec!["/repo/a".into()], vec![repo], false, None, &w);
+            assert!(state.win().palette.is_none());
+        };
+        let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+        run(&mut state, vec!["a".into()]);
+        assert!(dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked);
+        run(&mut state, Vec::new());
+        assert!(state.win().status.contains("the repository itself"));
+    }
+
     /// Nowhere to search is a question, not a refusal: the folder picker goes
     /// up, and the search runs once a folder lands. The held action travels
     /// with the dialog, so a cancelled pick leaves nothing behind to fire.
@@ -17780,6 +17972,39 @@ fn main(el: DOMElement)
             "{captions:?}"
         );
 
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// The whole road a menu takes: the repository off this thread, then git, and
+    /// the rows with nothing to do are greyed.
+    #[test]
+    fn a_menu_learns_how_its_files_stand() {
+        use crate::keymap::command::{Command, Target};
+        use crate::state::menu::Offer;
+        let Some(root) = a_repository("menu") else { return };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let target = Target::Paths(vec![root.join("a.txt")]);
+        let offers = |state: &mut AppState, op: crate::git::Op| {
+            let action = Command::Git(op).to_action_for(state, &target).unwrap();
+            state.apply(Action::MenuOpened { target: target.clone(), is_about_git: true }, &w);
+            assert!(pump(state, &w, &rx, |state| state.menu_wants_git(&action)));
+            state.apply(Action::MenuAsksGit, &w);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let action = rx.recv_deadline(deadline).expect("git's answer");
+                let is_it = matches!(action, Action::MenuStanding { .. });
+                state.apply(action, &w);
+                if is_it {
+                    break;
+                }
+            }
+            state.offers(&action, state.menu.as_ref())
+        };
+        assert_eq!(offers(&mut state, crate::git::Op::Add), Offer::NotNow, "it is as it was committed");
+        assert_eq!(offers(&mut state, crate::git::Op::CommitUndo), Offer::Yes);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        assert_eq!(offers(&mut state, crate::git::Op::Add), Offer::Yes);
         let _ = crate::workers::delete::dir_all(&root);
     }
 

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murci docs</title>
+<meta name="description" content="Install Murci, find your way around it, and make it yours: shortcuts, search, language servers, spelling, settings and the command line.">
+<link rel="canonical" href="https://murci.quack.uy/docs">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Murci docs">
+<meta property="og:description" content="Install Murci, find your way around it, and make it yours: shortcuts, search, language servers, spelling, settings and the command line.">
+<meta property="og:url" content="https://murci.quack.uy/docs">
+<meta property="og:image" content="https://murci.quack.uy/images/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/murci.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar">
+  <nav class="wide" aria-label="Main">
+    <a class="home" href="/"><img src="/murci.svg" alt="" width="30" height="30">Murci</a>
+    <a class="extra" href="/#features">Features</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/titoBouzout/murci">GitHub</a>
+    <a href="/#download">Download</a>
+  </nav>
+</header>
+<main class="docs wide">
+  <aside aria-label="On this page">
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#start">First steps</a></li>
+      <li><a href="#keys">Shortcuts</a></li>
+      <li><a href="#carets">Several carets</a></li>
+      <li><a href="#search">Search and replace</a></li>
+      <li><a href="#languages">Language servers</a></li>
+      <li><a href="#spelling">Spelling, grammar</a></li>
+      <li><a href="#shell">From a shell</a></li>
+      <li><a href="#settings">Settings</a></li>
+      <li><a href="#extend">Schemes, syntaxes</a></li>
+      <li><a href="#trouble">When it does not start</a></li>
+    </ul>
+  </aside>
+  <article class="text">
+    <h1>Docs</h1>
+    <p>How to install Murci, find your way around it and make it yours.</p>
+
+    <h2 id="install">Install</h2>
+    <p>Linux has to be about as new as Ubuntu 22.04. Everywhere, Murci needs OpenGL, which a virtual machine or a remote session may not have.</p>
+
+    <h3 id="arch-linux">Arch Linux</h3>
+    <p>Once, to trust the key the packages are signed with:</p>
+    <pre tabindex="0"><code>curl -O https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
+sudo pacman-key --add murci.asc
+sudo pacman-key --lsign-key 8ECA009674B652C4B70A63BA529C7373D3D805B2</code></pre>
+    <p>At the end of <code>/etc/pacman.conf</code>:</p>
+    <pre tabindex="0"><code>[murci]
+SigLevel = Required
+Server = https://github.com/titoBouzout/murci/releases/download/pacman</code></pre>
+    <p>And then:</p>
+    <pre tabindex="0"><code>sudo pacman -Syu murci</code></pre>
+
+    <h3 id="fedora">Fedora and Red Hat 10</h3>
+    <pre tabindex="0"><code>sudo curl -o /etc/yum.repos.d/murci.repo https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/rpm/murci.repo
+sudo dnf install murci</code></pre>
+
+    <h3 id="ubuntu">Ubuntu and Debian</h3>
+    <p>From Murci 1.0.1:</p>
+    <pre tabindex="0"><code>sudo curl --create-dirs -o /etc/apt/keyrings/murci.asc https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
+sudo curl -o /etc/apt/sources.list.d/murci.sources https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/apt/murci.sources
+sudo apt update &amp;&amp; sudo apt install murci</code></pre>
+
+    <h3 id="homebrew">Homebrew</h3>
+    <p>From Murci 1.0.1. A Mac builds it from source, which takes some minutes:</p>
+    <pre tabindex="0"><code>brew install titobouzout/murci/murci</code></pre>
+
+    <h3 id="zip">A download, for Windows and any Linux</h3>
+    <p>Take the <a href="https://github.com/titoBouzout/murci/releases/latest">newest version</a>, unpack it in a folder you can write to and start <code>murci</code> in it. To update, close Murci and unpack the new one over it: your settings are kept.</p>
+    <p>Windows warns that it does not know who made it, since the builds are not signed. Choose <b>More info</b>, then <b>Run anyway</b>.</p>
+
+    <h3 id="source">From source</h3>
+    <p>With Rust, git, make and a C compiler, on Linux and macOS:</p>
+    <pre tabindex="0"><code>git clone https://github.com/titoBouzout/murci.git
+cd murci
+./install.sh</code></pre>
+    <p>It says what is missing, builds, and installs to <code>~/.local/opt/murci</code>. <a href="https://github.com/titoBouzout/murci#install-from-source">The README</a> has the rest, Windows included.</p>
+
+    <h2 id="start">First steps</h2>
+    <p>Two shortcuts take you everywhere. On a Mac, <kbd>Ctrl</kbd> is <kbd>⌘</kbd> in both.</p>
+    <ul>
+      <li><kbd>Ctrl+Shift+P</kbd> is every command by name, with its key beside it. If you wonder whether Murci can do something, type it there.</li>
+      <li><kbd>Ctrl+P</kbd> goes to a file.</li>
+    </ul>
+    <p><kbd>Ctrl+Shift+O</kbd> adds a folder to the sidebar. A window can show several. <kbd>Ctrl+,</kbd> opens the settings.</p>
+
+    <h2 id="keys">Shortcuts</h2>
+    <p>The ones used most. The command palette shows the key of every other, and any of them can be changed: <b>Edit Keymap…</b> in the palette.</p>
+    <div class="table"><table>
+<thead><tr><th>To</th><th>Linux, Windows</th><th>Mac</th></tr></thead>
+<tbody>
+<tr><td>Run any command</td><td><kbd>Ctrl+Shift+P</kbd></td><td><kbd>⌘⇧P</kbd></td></tr>
+<tr><td>Go to a file</td><td><kbd>Ctrl+P</kbd></td><td><kbd>⌘P</kbd></td></tr>
+<tr><td>Go to a line</td><td><kbd>Ctrl+G</kbd></td><td><kbd>⌘G</kbd></td></tr>
+<tr><td>Go to a symbol in the file</td><td><kbd>Ctrl+R</kbd></td><td><kbd>⌘R</kbd></td></tr>
+<tr><td>Find in the file</td><td><kbd>Ctrl+F</kbd></td><td><kbd>⌘F</kbd></td></tr>
+<tr><td>Find in files</td><td><kbd>Ctrl+Shift+F</kbd></td><td><kbd>⌘⇧F</kbd></td></tr>
+<tr><td>Select the next occurrence</td><td><kbd>Ctrl+D</kbd></td><td><kbd>⌘D</kbd></td></tr>
+<tr><td>Skip this occurrence</td><td><kbd>Ctrl+K</kbd></td><td><kbd>⌘K</kbd></td></tr>
+<tr><td>Select every occurrence</td><td><kbd>Alt+F3</kbd></td><td><kbd>⌃⌘G</kbd></td></tr>
+<tr><td>Add a caret above, below</td><td><kbd>Ctrl+Alt+Up</kbd> <kbd>Ctrl+Alt+Down</kbd></td><td><kbd>⌃⇧↑</kbd> <kbd>⌃⇧↓</kbd></td></tr>
+<tr><td>Comment lines</td><td><kbd>Ctrl+/</kbd></td><td><kbd>⌘/</kbd></td></tr>
+<tr><td>Move lines up, down</td><td><kbd>Alt+Up</kbd> <kbd>Alt+Down</kbd></td><td><kbd>⌃⌘↑</kbd> <kbd>⌃⌘↓</kbd></td></tr>
+<tr><td>Duplicate a line</td><td><kbd>Ctrl+Shift+D</kbd></td><td><kbd>⌘⇧D</kbd></td></tr>
+<tr><td>Go to definition</td><td><kbd>F12</kbd></td><td><kbd>F12</kbd></td></tr>
+<tr><td>Find references</td><td><kbd>Shift+F12</kbd></td><td><kbd>⇧F12</kbd></td></tr>
+<tr><td>Rename a symbol</td><td><kbd>Ctrl+F2</kbd></td><td><kbd>⌘F2</kbd></td></tr>
+<tr><td>Format the file</td><td><kbd>Ctrl+Shift+I</kbd></td><td><kbd>⌘⇧I</kbd></td></tr>
+<tr><td>Reopen a closed tab</td><td><kbd>Ctrl+Shift+T</kbd></td><td><kbd>⌘⇧T</kbd></td></tr>
+<tr><td>Show or hide the sidebar</td><td><kbd>Ctrl+B</kbd></td><td><kbd>⌘B</kbd></td></tr>
+</tbody></table></div>
+
+    <h2 id="carets">Several carets</h2>
+    <ul>
+      <li><kbd>Ctrl+D</kbd> selects the word at the caret, and each time after that, the next place it is used.</li>
+      <li><kbd>Ctrl</kbd> and a click put one more caret where you point (<kbd>⌘</kbd> on a Mac).</li>
+      <li><kbd>Ctrl+Shift+L</kbd> puts one on every selected line.</li>
+      <li><kbd>Escape</kbd> goes back to a single one.</li>
+    </ul>
+    <p>Typing, pasting, deleting, moving lines and commenting happen at each of them.</p>
+
+    <h2 id="search">Search and replace</h2>
+    <p><kbd>Ctrl+Shift+F</kbd> searches the folders in the sidebar. The answer opens as a tab of its own, and its lines are the lines of the files: change one there, and it is changed in its file. Nothing is written until you save.</p>
+    <p>A second field replaces, and a third says which files: <code>*.rs, !tests</code> looks in Rust files, and not in <code>tests</code>.</p>
+
+    <h2 id="languages">Language servers</h2>
+    <p>Completion, hovers, problems, renames and go to definition come from a language server, a separate program for each language. Murci uses one you already have, and offers to install most of the others beside itself. Installing takes what each is distributed with: <code>npm</code> for most, <code>python3</code> or <code>curl</code> for others.</p>
+    <p>Languages without one are still colored.</p>
+
+    <h2 id="spelling">Spelling and grammar</h2>
+    <p><b>Install LanguageTool</b> in the palette, or the button on the status line, downloads <a href="https://languagetool.org">LanguageTool</a> with a Java of its own. It runs on your computer while Murci does, so what you write is not sent anywhere. It checks plain text, Markdown and the like. To add the comments of a language, name it in <code>syntaxes</code>, in the settings.</p>
+
+    <h2 id="shell">From a shell</h2>
+    <pre tabindex="0"><code>murci src/main.rs:12:3    # a file, at a line and a column
+murci folder              # a folder
+git diff | murci -        # what comes through the pipe
+murci --new-window file   # in a window of its own (-n)
+murci --wait file         # returns once the file is closed (-w)</code></pre>
+    <p>To write Git’s commit messages in Murci:</p>
+    <pre tabindex="0"><code>git config --global core.editor "murci --wait"</code></pre>
+
+    <h2 id="settings">Settings</h2>
+    <p><kbd>Ctrl+,</kbd> opens a page with every setting. What you change is kept as JSON with comments, in a folder of its own:</p>
+    <div class="table"><table>
+      <thead><tr><th>Installed</th><th>Folder</th></tr></thead>
+      <tbody>
+        <tr><td>By a download, or from source</td><td><code>user/</code>, beside the program</td></tr>
+        <tr><td>By a package manager</td><td><code>~/.config/murci</code> on Linux, the system’s own settings folder elsewhere</td></tr>
+      </tbody>
+    </table></div>
+    <p>A file there holds only what differs from the built-in one. In the palette, “Default …” shows the built-in file and “Edit …” opens yours.</p>
+
+    <h2 id="extend">Color schemes, syntaxes and fonts</h2>
+    <p>Put the file in the settings folder and it is there, with nothing to rebuild:</p>
+    <ul>
+      <li><b>A color scheme</b>: a <code>.tmTheme</code> or <code>.sublime-color-scheme</code> in <code>color-schemes/</code>.</li>
+      <li><b>A language</b>: a <code>.sublime-syntax</code> in <code>syntaxes/</code>.</li>
+      <li><b>A font</b>: in <code>fonts/</code>. One that is installed only needs its name in the settings.</li>
+    </ul>
+
+    <h2 id="trouble">When it does not start</h2>
+    <ul>
+      <li><b>In a virtual machine or a remote session</b>, there may be no OpenGL, which Murci cannot do without.</li>
+      <li><b>On Linux</b>, start it from a terminal: it says there what is wrong.</li>
+      <li><b>On Windows</b>, look at <code>log.txt</code> in the settings folder.</li>
+    </ul>
+    <p>If that does not help, <a href="https://github.com/titoBouzout/murci/issues">say what happened</a>, with your system and Murci’s version.</p>
+  </article>
+</main>
+<footer>
+  <div class="wide">
+    <nav aria-label="More">
+      <a href="/docs">Docs</a>
+      <a href="https://github.com/titoBouzout/murci">Source</a>
+      <a href="https://github.com/titoBouzout/murci/releases">Releases</a>
+      <a href="https://github.com/titoBouzout/murci/issues">Say what is wrong</a>
+      <a href="https://github.com/titoBouzout/murci/blob/master/LICENSE.md">License</a>
+      <a href="/privacy">Privacy</a>
+    </nav>
+    <p>Copyright © 2026 Tito Bouzout. Sublime Text and LanguageTool belong to their owners, who have nothing to do with Murci.</p>
+  </div>
+</footer>
+</body>
+</html>

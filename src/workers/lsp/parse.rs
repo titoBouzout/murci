@@ -896,6 +896,15 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
             .into_iter()
             .filter(|kind| provider_of(kind.method(&Detail::None)).is_some_and(|at| says(&format!("/{}", at.join("/")))))
             .collect(),
+        declines: super::IN_MENUS
+            .into_iter()
+            .filter(|&kind| match kind {
+                // A server that does not say what the name is can still rename it.
+                Ask::Naming => !provides(caps, Ask::Rename, &Detail::None),
+                kind if kind.only().is_some() => !offers(kind),
+                kind => !provides(caps, kind, &Detail::None),
+            })
+            .collect(),
         // Which server it is says this as well (`sweep::way`).
         check: false,
     }

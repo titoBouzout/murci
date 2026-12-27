@@ -1,11 +1,13 @@
 //! Rendering for the data-defined context menus.
 //!
 //! Recursive over [`Entry`], like every other part of the render pass: reads
-//! state, returns intents, mutates nothing. Entries whose command has nothing
-//! to act on right now are left out, not greyed: "Unpromote" on a folder that
+//! state, returns intents, mutates nothing. Entries whose command means
+//! nothing here are left out, not greyed: "Unpromote" on a folder that
 //! is not a root is not a thing you might be able to do here in a moment, it is
 //! a thing this row will never offer, and a row of dead words is a menu that is
-//! longer than what it can do. The separators that then divided nothing come
+//! longer than what it can do. One that only has nothing to do *now*, like an
+//! undo before anything was done, is greyed where it always is
+//! (`AppState::offers`). The separators that then divided nothing come
 //! out with them, and a submenu with nothing left in it goes too — otherwise
 //! hiding an entry leaves the gap it used to sit in.
 //!
@@ -17,6 +19,7 @@
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
+use crate::state::menu::{MenuAbout, Offer};
 use crate::state::AppState;
 use crate::user::menus::{Entry, MenuId};
 
@@ -124,9 +127,15 @@ pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Targe
         .show(|ui| {
             let ctx = ui.ctx().clone();
             let now = ctx.cumulative_pass_nr();
-            up(&ctx, |up| up.pass = now);
+            let mut was = 0;
+            up(&ctx, |up| was = std::mem::replace(&mut up.pass, now));
+            // What was found out for the last one is nothing to go by.
+            let about = state.menu.as_ref().filter(|about| was + 1 >= now && about.target == *target);
+            if about.is_none() {
+                actions.push(Action::MenuOpened { target: target.clone(), is_about_git: is_about_git(state.menus.get(id)) });
+            }
             super::menu::scrolled(state, ui, |ui| {
-                let list = resolve(state, state.menus.get(id), target);
+                let list = resolve(state, state.menus.get(id), target, about);
                 entries(state, ui, list, actions);
             });
         });
@@ -190,6 +199,7 @@ enum Shown<'a> {
     Item {
         caption: std::borrow::Cow<'a, str>,
         action: Box<Action>,
+        is_enabled: bool,
         /// The key that runs the same command, said when the pointer rests on the row.
         chord: Option<crate::keymap::Shortcut>,
         /// A switch, and which way it is set — a tick in front of the caption.
@@ -201,16 +211,24 @@ enum Shown<'a> {
     },
 }
 
+fn is_about_git(list: &[Entry]) -> bool {
+    list.iter().any(|entry| match entry {
+        Entry::Separator => false,
+        Entry::Item { command, .. } => matches!(command, crate::keymap::Command::Git(_)),
+        Entry::Submenu { children, .. } => is_about_git(children),
+    })
+}
+
 /// What a menu comes to for this target. Costs one pass over the entries the
 /// menu was defined with — a menu is a handful of lines in a JSON file, and
 /// this runs only while one is open.
-fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Shown<'a>> {
+fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target, about: Option<&MenuAbout>) -> Vec<Shown<'a>> {
     let mut out: Vec<Shown<'a>> = Vec::with_capacity(list.len());
     for entry in list {
         let shown = match entry {
             Entry::Separator => Shown::Separator,
-            Entry::Item { caption, command } => match command.to_action_for(state, target) {
-                Some(action) => Shown::Item {
+            Entry::Item { caption, command } => match command.to_action_for(state, target).map(|action| (state.offers(&action, about), action)) {
+                Some((offer @ (Offer::Yes | Offer::NotNow), action)) => Shown::Item {
                     // The words the file gave, unless the file asked the
                     // command for them: `{action}` is a row that says what it
                     // is about to do — "Uncomment Lines" on lines that are
@@ -229,14 +247,15 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
                         words => std::borrow::Cow::Borrowed(words),
                     },
                     action: Box::new(action),
+                    is_enabled: offer == Offer::Yes,
                     chord: state.keymaps.chord_for(command, target),
                     checked: command.checked(state),
                 },
                 // Nothing to act on: not a greyed line, no line.
-                None => continue,
+                Some((Offer::Never, _)) | None => continue,
             },
             Entry::Submenu { caption, children } => {
-                let children = resolve(state, children, target);
+                let children = resolve(state, children, target, about);
                 if children.is_empty() {
                     continue;
                 }
@@ -279,14 +298,20 @@ fn entries(
             Shown::Item {
                 caption,
                 action,
+                is_enabled,
                 chord,
                 checked,
             } => {
+                if state.menu_wants_git(&action) {
+                    actions.push(Action::MenuAsksGit);
+                }
                 // A switch says which way it is set where its name is, not by
                 // making you remember.
                 let mark = super::menu::Mark::check(checked);
-                let row = super::menu::item(state, ui, mark, &caption, chord);
-                row_keys(&row);
+                let row = super::menu::item_if(state, ui, is_enabled, mark, &caption, chord);
+                if is_enabled {
+                    row_keys(&row);
+                }
                 if row.clicked() {
                     ui.close();
                     actions.push(*action);
@@ -337,7 +362,7 @@ mod tests {
             &mut errors,
         ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
-        let shown = resolve(&state, &entries, &Target::None);
+        let shown = resolve(&state, &entries, &Target::None, state.menu.as_ref());
         assert_eq!(shape(&shown), vec!["item", "-", "item"]);
     }
 
@@ -531,11 +556,11 @@ mod tests {
             &mut errors,
         ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
-        let shown = resolve(&state, &entries, &Target::None);
+        let shown = resolve(&state, &entries, &Target::None, state.menu.as_ref());
         assert_eq!(shape(&shown), vec!["item"]);
     }
 
-    /// No tools, nothing to run; no file, no conflict git left in it.
+    /// No tools, nothing to run; no file, or none in it, no conflict to settle.
     #[test]
     fn rows_about_tools_and_conflicts_need_a_tool_and_a_file() {
         let (w, _rx) = crate::workers::Workers::new();
@@ -553,14 +578,17 @@ mod tests {
         let file = std::path::PathBuf::from("/p/a.rs");
         let (row, text) = (Target::Paths(vec![file.clone()]), Target::Char { view, pos: 0 });
         state.settings.tools.clear();
-        assert!(resolve(&state, &entries[..1], &row).is_empty());
-        assert!(resolve(&state, &entries[1..], &text).is_empty());
+        assert!(resolve(&state, &entries[..1], &row, state.menu.as_ref()).is_empty());
+        assert!(resolve(&state, &entries[1..], &text, state.menu.as_ref()).is_empty());
 
         state.settings.tools = vec![Default::default()];
         let doc = state.views[&view].doc;
         state.docs[doc].path = Some(file);
-        assert_eq!(shape(&resolve(&state, &entries[..1], &row)), vec!["item"]);
-        assert_eq!(shape(&resolve(&state, &entries[1..], &text)), vec!["submenu"]);
+        assert!(resolve(&state, &entries[1..], &text, state.menu.as_ref()).is_empty(), "no conflict where the caret is");
+        state.docs[doc].text = ropey::Rope::from_str("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\n");
+        state.apply(Action::MenuOpened { target: text.clone(), is_about_git: false }, &w);
+        assert_eq!(shape(&resolve(&state, &entries[..1], &row, state.menu.as_ref())), vec!["item"]);
+        assert_eq!(shape(&resolve(&state, &entries[1..], &text, state.menu.as_ref())), vec!["submenu"]);
     }
 
     /// A language with no block comment — Python, every shell — has no row for
@@ -589,7 +617,7 @@ mod tests {
             &mut errors,
         ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
-        let shown = resolve(&state, &entries, &Target::Char { view, pos: 0 });
+        let shown = resolve(&state, &entries, &Target::Char { view, pos: 0 }, state.menu.as_ref());
         assert_eq!(shape(&shown), vec!["item"], "the block row is still there");
         let Some(Shown::Item { caption, .. }) = shown.first() else {
             panic!("the line row went too");
@@ -626,7 +654,7 @@ mod tests {
         ).expect("a whole menu");
         assert!(errors.is_empty(), "{errors:?}");
         let target = Target::Char { view, pos: 0 };
-        let captions: Vec<String> = resolve(&state, &entries, &target)
+        let captions: Vec<String> = resolve(&state, &entries, &target, state.menu.as_ref())
             .into_iter()
             .filter_map(|entry| match entry {
                 Shown::Item { caption, .. } => Some(caption.into_owned()),
@@ -649,7 +677,7 @@ mod tests {
 
         // The same row, over lines that are not commented.
         state.docs[doc].text = ropey::Rope::from_str("let x = 1;\n");
-        let shown = resolve(&state, &entries[..1], &target);
+        let shown = resolve(&state, &entries[..1], &target, state.menu.as_ref());
         let Some(Shown::Item { caption, .. }) = shown.first() else {
             panic!("the row is gone");
         };

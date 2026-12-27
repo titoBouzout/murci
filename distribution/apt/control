@@ -1,0 +1,12 @@
+Package: murci
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Tito Bouzout <tito.bouzout@gmail.com>
+Homepage: https://murci.quack.uy
+Section: editors
+Priority: optional
+Depends: libc6 (>= 2.35), libgcc-s1, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libfontconfig1, libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, hicolor-icon-theme
+Recommends: git, xdg-desktop-portal, pkexec | policykit-1
+Description: native code editor
+ Murci is a native code editor: Sublime syntax highlighting, language servers,
+ several carets, git and find in files.

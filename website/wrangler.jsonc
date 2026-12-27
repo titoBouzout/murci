@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "murci-website",
+  "compatibility_date": "2026-12-27",
+  // Files and nothing else: no Worker runs.
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "murci.quack.uy", "custom_domain": true }],
+  "workers_dev": false
+}

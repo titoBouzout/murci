@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+PackageIdentifier: TitoBouzout.Murci
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: murci\murci.exe
+  PortableCommandAlias: murci
+Commands:
+- murci
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/titoBouzout/murci/releases/download/v@VERSION@/murci-windows-x86_64.zip
+  InstallerSha256: @WINDOWS_SHA256@
+ManifestType: installer
+ManifestVersion: 1.12.0

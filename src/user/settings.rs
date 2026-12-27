@@ -539,10 +539,6 @@ pub struct Settings {
     /// a definition can be taken back out of the user folder, and the editor
     /// still has to colour the file.
     pub syntax_by_extension: std::collections::BTreeMap<String, String>,
-    /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
-    /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
-    /// any repository of definitions you would rather have.
-    pub syntax_source: String,
     /// Whether the window wears the desktop's title bar. Off: the tab strip is
     /// the title bar — it already carries the window's close button, and
     /// dragging the blank part of it moves the window — so a second bar above
@@ -609,7 +605,7 @@ impl Default for Settings {
             font_weight: 400,
             font_fallback: String::new(),
             appearance: Appearance::default(),
-            color_scheme_light: "OneHalfLight".to_string(),
+            color_scheme_light: super::color_scheme::DEFAULT_LIGHT.to_string(),
             rulers: Vec::new(),
             background_tasks: Background::Slow,
             sidebar_side: Side::Right,
@@ -678,7 +674,6 @@ impl Default for Settings {
                 .map(|name| (name.to_string(), crate::user::session::ViewPrefs { sticky_headers: Some(false), ..Default::default() }))
                 .into(),
             syntax_by_extension: std::collections::BTreeMap::new(),
-            syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
             display_server: None,
         }
@@ -1501,7 +1496,6 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
-    ("syntax_source", "Address Update Sublime Syntaxes downloads from: a .tar.gz holding <Package>/<Name>.sublime-syntax files."),
 ];
 
 
@@ -1678,7 +1672,6 @@ mod tests {
             from_template.popup_current_line,
             defaults.popup_current_line
         );
-        assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 
     /// Each file holds its own half and nothing of the other's, and the two
@@ -1837,7 +1830,7 @@ mod tests {
         assert!(!settings.word_wrap);
         // Which is also what keeps a file written before a preference existed
         // from resetting every preference it does name.
-        assert_eq!(settings.syntax_source, Settings::default().syntax_source);
+        assert_eq!(settings.web_search, Settings::default().web_search);
     }
 
     #[test]

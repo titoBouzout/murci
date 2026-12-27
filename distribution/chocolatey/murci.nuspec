@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>murci</id>
+    <version>@VERSION@</version>
+    <title>Murci</title>
+    <authors>Tito Bouzout</authors>
+    <owners>titob</owners>
+    <projectUrl>https://murci.quack.uy</projectUrl>
+    <projectSourceUrl>https://github.com/titoBouzout/murci</projectSourceUrl>
+    <packageSourceUrl>https://github.com/titoBouzout/murci/tree/master/distribution/chocolatey</packageSourceUrl>
+    <bugTrackerUrl>https://github.com/titoBouzout/murci/issues</bugTrackerUrl>
+    <licenseUrl>https://github.com/titoBouzout/murci/blob/v@VERSION@/LICENSE.md</licenseUrl>
+    <releaseNotes>https://github.com/titoBouzout/murci/releases/tag/v@VERSION@</releaseNotes>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <copyright>Copyright (C) Tito Bouzout</copyright>
+    <tags>murci editor code-editor text-editor lsp foss</tags>
+    <summary>Native code editor with Sublime syntax highlighting and language servers</summary>
+    <description>Murci is a native code editor: Sublime syntax highlighting, language servers, several carets, git and find in files.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

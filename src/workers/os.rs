@@ -20,6 +20,7 @@ use crossbeam_channel::Sender;
 use crate::state::progress::{Ended, Reporter, Work};
 use crate::state::action::{Action, ClipOp, Landing};
 use crate::user::settings::Tool;
+use crate::workers::fs::Quiet;
 use crate::workers::program::{self, Running};
 
 pub mod administrator;
@@ -136,14 +137,17 @@ pub fn hand_to(actions: &Sender<Action>, program: String, url: String) {
 
 /// Run one of the user's tools on a file, in the folder it is in. What it
 /// printed is its own; what it was making when it failed or was stopped goes.
-pub fn run_tool(actions: &Sender<Action>, tool: Tool, path: PathBuf) {
+pub fn run_tool(actions: &Sender<Action>, quiet: Quiet, tool: Tool, path: PathBuf) {
     let cancel = Arc::new(AtomicBool::new(false));
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
     let mut task = Work::new(format!("{}: {name}", tool.name)).stopped_at(&cancel).start(actions);
-    std::thread::spawn(move || match use_tool(&tool, &path, &cancel) {
-        Ok(()) => {}
-        Err(_) if cancel.load(Ordering::Relaxed) => task.finish(Ended::Stopped),
-        Err(why) => task.fail(format!("{}: {why}", tool.name)),
+    std::thread::spawn(move || {
+        let _quiet = quiet.wait();
+        match use_tool(&tool, &path, &cancel) {
+            Ok(()) => {}
+            Err(_) if cancel.load(Ordering::Relaxed) => task.finish(Ended::Stopped),
+            Err(why) => task.fail(format!("{}: {why}", tool.name)),
+        }
     });
 }
 

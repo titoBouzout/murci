@@ -17,6 +17,7 @@ use crate::state::action::Action;
 use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 use crate::syntax::Language;
+use crate::workers::fs::FsHandle;
 use crate::workers::lsp::{LspHandle, Plan, Root, ServerOp};
 use crate::workers::program;
 
@@ -28,8 +29,8 @@ use crate::workers::program;
 /// `running` are the servers it brings that run now. One that had to stop is
 /// started again here when the install fails; when it does not, whoever hears
 /// of it does so.
-pub fn run(actions: &Sender<Action>, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<(Language, Root)>) {
-    let (actions, lsp) = (actions.clone(), lsp.clone());
+pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<(Language, Root)>) {
+    let (actions, fs, lsp) = (actions.clone(), fs.clone(), lsp.clone());
     std::thread::Builder::new()
         .name("install".into())
         .spawn(move || {
@@ -40,7 +41,7 @@ pub fn run(actions: &Sender<Action>, lsp: &LspHandle, language: Language, plan: 
                 stopped.clone_from(&running);
                 lsp.release(running);
             };
-            let done = plan.carry_out(let_go, || steps(&actions, language, &plan, &cancel));
+            let done = plan.carry_out(&fs, let_go, || steps(&actions, language, &plan, &cancel));
             for (language, root) in stopped.into_iter().filter(|_| done.is_err()) {
                 lsp.server(ServerOp::Restart, language, root);
             }
@@ -100,7 +101,7 @@ mod tests {
         };
         let (actions, _heard) = crossbeam_channel::unbounded();
         for _ in 0..2 {
-            plan.carry_out(|| panic!("nothing runs"), || steps(&actions, Language::Lua, &plan, &cancel)).unwrap();
+            plan.carry_out(&crate::workers::Workers::new().0.fs, || panic!("nothing runs"), || steps(&actions, Language::Lua, &plan, &cancel)).unwrap();
             assert_eq!(std::fs::read_to_string(folder.join("packed/server")).unwrap(), "runs");
         }
         assert_eq!(std::fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1, "and nowhere else");
@@ -109,7 +110,7 @@ mod tests {
     /// Every release there is for this machine, and one of each kind of package:
     /// what they bring starts here, and knows the protocol.
     #[test]
-    #[ignore = "downloads servers; run by `make servers`"]
+    #[ignore = "downloads servers; run by `make downloads`"]
     fn what_is_installed_answers() {
         use std::io::{Read, Write};
         use crate::workers::lsp::{candidates, install_plans};
@@ -117,9 +118,9 @@ mod tests {
         let (actions, _heard) = crossbeam_channel::unbounded();
         let mut silent = Vec::new();
         for language in [Language::Python, Language::Cpp, Language::Lua, Language::Markdown, Language::Java] {
-            for plan in install_plans(language).into_iter().filter(|plan| plan.folder.is_some() || PACKAGES.contains(&plan.command.as_str())) {
+            for plan in install_plans(language, &Default::default()).into_iter().filter(|plan| plan.folder.is_some() || PACKAGES.contains(&plan.command.as_str())) {
                 println!("{}", plan.command);
-                if let Err(why) = plan.carry_out(|| (), || steps(&actions, language, &plan, &AtomicBool::new(false))) {
+                if let Err(why) = plan.carry_out(&crate::workers::Workers::new().0.fs, || (), || steps(&actions, language, &plan, &AtomicBool::new(false))) {
                     silent.push(format!("{}: {why}", plan.command));
                     continue;
                 }

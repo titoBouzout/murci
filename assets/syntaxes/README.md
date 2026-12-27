@@ -50,9 +50,9 @@ popup names every package it took and every one it skipped.
 
 Point it elsewhere with
 
-    "syntax_source": "https://…/something.tar.gz"
+    "syntaxes": "https://…/something.tar.gz"
 
-in `editor.json`. Any `.tar.gz` with one top-level directory of
+in `settings/external.json`. Any `.tar.gz` with one top-level directory of
 `<Package>/<Name>.sublime-syntax` works — a fork, a tagged release, your own
 collection. The nesting matters: definitions reference each other as
 `Packages/<Package>/<Name>.sublime-syntax`, and folders like `PHP/Embeddings/`

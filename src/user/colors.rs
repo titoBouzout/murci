@@ -112,24 +112,24 @@ macro_rules! colors {
 }
 
 colors! {
-    bg = "bg", "Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.", 0x1e 0x20 0x24, 0xff 0xff 0xff;
+    bg = "bg", "Background of the settings page, and of text fields in dialogs and the palette. A document's background is the color scheme's `background`.", 0x1e 0x20 0x24, 0xfc 0xfc 0xfd;
     chrome = "chrome", "Background of menus, dialogs, the status line and the fields of the settings page.", 0x25 0x28 0x2d, 0xf3 0xf4 0xf6;
     chrome_active = "chrome_active", "Background of buttons, and of items under the pointer.", 0x2e 0x32 0x38, 0xe2 0xe5 0xea;
     sidebar = "sidebar", "Background of the sidebar.", 0x1a 0x1c 0x20, 0xec 0xee 0xf1;
     tabbar = "tabbar", "Background of the tab bar.", 0x18 0x1a 0x1e, 0xe4 0xe7 0xeb;
     tooltip = "tooltip", "Background of tooltips.", 0x36 0x3b 0x42, 0xff 0xff 0xff;
-    border = "border", "Lines between parts of the window.", 0x14 0x16 0x19, 0xcf 0xd3 0xda;
+    border = "border", "Lines between parts of the window.", 0x14 0x16 0x19, 0xc3 0xc8 0xd1;
     text = "text", "Interface text. Text in a document is the color scheme's `foreground`.", 0xc8 0xcc 0xd4, 0x2b 0x2f 0x36;
-    text_dim = "text_dim", "Secondary interface text, and the outline of fields on the settings page.", 0x7d 0x84 0x90, 0x5f 0x67 0x73;
-    accent = "accent", "What is active: the current tab, the focused field, the visible part of the minimap.", 0x56 0x9c 0xd6, 0x1f 0x6f 0xc2;
-    selection = "selection", "Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d, 0xbc 0xd6 0xf2;
-    error = "error", "Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.", 0xe0 0x6c 0x75, 0xc4 0x31 0x3d;
-    warning = "warning", "Warnings.", 0xe5 0xc0 0x7b, 0x9a 0x67 0x00;
-    info = "info", "Informational messages from a language server.", 0x61 0xaf 0xef, 0x16 0x68 0xb8;
-    hint = "hint", "Hints from a language server.", 0x7d 0x84 0x90, 0x5f 0x67 0x73;
-    invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a, 0x9a 0x5a 0x1e;
-    grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e, 0x2a 0x7f 0x74;
-    occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e, 0x5b 0x8c 0x00;
+    text_dim = "text_dim", "Secondary interface text, and the outline of fields on the settings page.", 0x7d 0x84 0x90, 0x56 0x5e 0x6a;
+    accent = "accent", "What is active: the current tab, the focused field, the visible part of the minimap.", 0x56 0x9c 0xd6, 0x1a 0x62 0xb3;
+    selection = "selection", "Background of the selected row in a list and of selected text in a field. Selected text in a document is the color scheme's `selection`.", 0x2f 0x4c 0x6d, 0xae 0xcd 0xf0;
+    error = "error", "Errors. In code, the color scheme's `region.redish` is used first; likewise `region.yellowish` for warnings and `region.bluish` for information.", 0xe0 0x6c 0x75, 0xb8 0x26 0x32;
+    warning = "warning", "Warnings.", 0xe5 0xc0 0x7b, 0x80 0x56 0x00;
+    info = "info", "Informational messages from a language server.", 0x61 0xaf 0xef, 0x14 0x5c 0xa3;
+    hint = "hint", "Hints from a language server.", 0x7d 0x84 0x90, 0x56 0x5e 0x6a;
+    invisible = "invisible", "Labels for characters that have no shape of their own, such as a zero-width space.", 0xb9 0x7d 0x4a, 0x8a 0x4d 0x15;
+    grammar = "grammar", "Dotted line under grammar, style and punctuation problems. Misspellings use the color scheme's `misspelling`.", 0x5c 0xa8 0x9e, 0x1f 0x6d 0x63;
+    occurrence = "occurrence", "Line under other uses of the name at the caret.", 0xa6 0xe2 0x2e, 0x4c 0x76 0x00;
     icon = "icon", "Background of the application's icon, in the task bar and the applications menu. The desktop may take a while to show a change.", 0x54 0x60 0xe6, 0x54 0x60 0xe6;
 }
 

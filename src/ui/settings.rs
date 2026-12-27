@@ -5,7 +5,8 @@
 //! is drawn like), `theme.json` (every gap in the interface), `colors.json`
 //! (every colour of it), `lsp.json` (what the language server is asked),
 //! `language-tool.json` (how prose is checked), `git.json` (the argv the Git
-//! menu runs) and `find.json` (what a walk goes past). One page, because they
+//! menu runs), `find.json` (what a walk goes past) and `external.json` (where
+//! what is downloaded comes from). One page, because they
 //! are one question asked eight ways, with the list down the left saying where
 //! you are in it and scrolling you to the part you meant.
 //!
@@ -151,6 +152,13 @@ const FILES: &[File] = &[
         name: "format.json",
         docs: crate::user::format::DOCS,
         sections: crate::user::format::SECTIONS,
+    },
+    File {
+        group: Group::External,
+        title: "External Downloads",
+        name: "external.json",
+        docs: crate::user::external::DOCS,
+        sections: crate::user::external::SECTIONS,
     },
 ];
 
@@ -372,6 +380,7 @@ fn built_in_defaults(group: Group) -> &'static Value {
     static GIT: OnceLock<Value> = OnceLock::new();
     static FIND: OnceLock<Value> = OnceLock::new();
     static FORMAT: OnceLock<Value> = OnceLock::new();
+    static EXTERNAL: OnceLock<Value> = OnceLock::new();
     static SCHEME: OnceLock<Value> = OnceLock::new();
     match group {
         Group::Settings => SETTINGS.get_or_init(|| {
@@ -398,6 +407,9 @@ fn built_in_defaults(group: Group) -> &'static Value {
         }),
         Group::Format => FORMAT.get_or_init(|| {
             serde_json::to_value(crate::user::format::Format::default()).unwrap_or_default()
+        }),
+        Group::External => EXTERNAL.get_or_init(|| {
+            serde_json::to_value(crate::user::external::External::default()).unwrap_or_default()
         }),
         Group::ColorScheme => SCHEME.get_or_init(|| {
             crate::user::color_scheme::ColorScheme::default().own_globals().clone()
@@ -586,7 +598,7 @@ fn shown(
 /// What the files say right now, which is what lets every row be built from
 /// the tables rather than written out by hand.
 struct Live<'a> {
-    files: [Arc<Value>; 9],
+    files: [Arc<Value>; 10],
     scheme: &'a Value,
 }
 
@@ -601,6 +613,7 @@ impl<'a> Live<'a> {
                 written(ctx, &*state.git_settings),
                 written(ctx, &*state.find_settings),
                 written(ctx, &*state.format_settings),
+                written(ctx, &*state.external),
                 written_as(ctx, Shade::Dark, state.theme().colors(Shade::Dark)),
                 written_as(ctx, Shade::Light, state.theme().colors(Shade::Light)),
             ],
@@ -617,7 +630,8 @@ impl<'a> Live<'a> {
             Group::Git => &self.files[4],
             Group::Find => &self.files[5],
             Group::Format => &self.files[6],
-            Group::Colors(shade) => &self.files[7 + shade as usize],
+            Group::External => &self.files[7],
+            Group::Colors(shade) => &self.files[8 + shade as usize],
             Group::ColorScheme => self.scheme,
         }
     }
@@ -1663,8 +1677,8 @@ mod tests {
     use super::*;
 
     /// The files' answers as the page is handed them, the scheme's last.
-    fn live(values: &[Value; 10]) -> Live<'_> {
-        Live { files: std::array::from_fn(|at| Arc::new(values[at].clone())), scheme: &values[9] }
+    fn live(values: &[Value; 11]) -> Live<'_> {
+        Live { files: std::array::from_fn(|at| Arc::new(values[at].clone())), scheme: &values[10] }
     }
 
     /// What a click away or Enter hands over is what was typed.
@@ -1718,6 +1732,7 @@ mod tests {
             of(Group::Git),
             of(Group::Find),
             of(Group::Format),
+            of(Group::External),
             of(Group::Colors(Shade::Dark)),
             of(Group::Colors(Shade::Light)),
             of(Group::ColorScheme),
@@ -1772,6 +1787,7 @@ mod tests {
             UserFile::Git,
             UserFile::Find,
             UserFile::Format,
+            UserFile::External,
             UserFile::Folders,
         ] {
             let names: &[&str] = match kind {
@@ -1784,6 +1800,7 @@ mod tests {
                 UserFile::Git => &["git.json"],
                 UserFile::Find => &["find.json"],
                 UserFile::Format => &["format.json"],
+                UserFile::External => &["external.json"],
                 // Its `globals`; its rules are scope selectors, which answer
                 // for themselves and are written by the scope picker.
                 UserFile::ColorScheme => &["<scheme>.sublime-color-scheme"],
@@ -1815,6 +1832,7 @@ mod tests {
             serde_json::to_value(crate::user::git::Git::default()).unwrap(),
             serde_json::to_value(crate::user::find::Find::default()).unwrap(),
             serde_json::to_value(crate::user::format::Format::default()).unwrap(),
+            serde_json::to_value(crate::user::external::External::default()).unwrap(),
             serde_json::to_value(Colors::built_in(Shade::Dark)).unwrap(),
             serde_json::to_value(Colors::built_in(Shade::Light)).unwrap(),
             crate::user::color_scheme::ColorScheme::default().globals_written().clone(),

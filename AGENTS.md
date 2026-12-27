@@ -39,6 +39,10 @@ cite them, so they stay, and nothing new gets one.
   (`disks::is_remote`), and everything once the system has no more watches. A Mac's watcher does not say
   what happened, so there it only says where to look. What is new in one way of following is tested in both
   (`Follow` in `src/state/tests.rs`).
+- **A program that may write, move or delete the user's files runs with an
+  `FsHandle::quiet` held**, and starts after its `wait`: a look at a folder
+  keeps Windows from renaming what is above it, and what the program did is
+  looked at when it ends.
 
 What enforces it:
 
@@ -216,7 +220,7 @@ No backward compatibility: no released versions, no other readers.
 
 Every file of answers — `settings.json`, `editor.json`, `theme.json`,
 `colors.json`, `colors-light.json`, `lsp.json`, `language-tool.json`, `git.json`, `find.json`,
-`format.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
+`format.json`, `external.json`, and a color scheme's `globals` — is rows in the settings window, built from each file's `DOCS`
 table and the value's type.
 
 - **No list of settings in `src/ui/settings.rs`** — only what a type cannot
@@ -251,6 +255,10 @@ Menus carry captions only, never chords. A caption of exactly `{action}` asks
 `Command::caption_for`. Never call an `Action` constructor from a menu when a
 command resolves to it. Commands on something pointed at read `Target` and fall
 back to what is active.
+**A row that can do nothing says so**: `AppState::offers` greys what has nothing to
+do now and leaves out what never will. It is asked each frame, so it reads only
+what is in hand; what the disk knows is asked once when the menu opens
+(`src/state/menu.rs`), and is every row's answer.
 
 ## The progress rule: whatever takes time is in the indicator
 
@@ -280,6 +288,15 @@ subprocess, a language server, a walk, a disk that does not answer.
 Murci is an editor and will not have a debugger, nor anything that only means
 something with one: breakpoints, debug lenses, inline values, the debug adapter
 protocol. Do not suggest or start one.
+
+## The version rule: only the last number moves
+
+A release is the one before it with the last number one higher: `1.0.0`, `1.0.1`,
+… `1.0.9`, `1.0.10`, … `1.0.100`. **Never raise the first two, never go back to
+zero and never skip one**, whatever the release holds: the last number is the
+count of releases made. A tag is never moved or used again; what is wrong in a
+release is put right in the next. **Only a `v…` tag publishes**: a push to master is
+tested and built, and given to nobody. How one is made is in `distribution/README.md`.
 
 ## The licence rule: a dependency that is not permissive cannot come in
 
@@ -333,7 +350,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), release-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
@@ -360,9 +377,11 @@ src/
 assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
-  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe, those of Murci.app, and `store/`: the Microsoft Store package
+  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe and those of Murci.app
+distribution/   a folder for each way of publishing (`pacman/`, `rpm/`, `apt/`, `homebrew/`, `winget/`, `chocolatey/`, `npm/`, `store/`), the key and the script that sign them, and README.md, which says how each is done
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
+website/        https://murci.quack.uy: `public/` is the whole site, and `npm run deploy` there publishes it with wrangler
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md
 ```
 
@@ -379,7 +398,7 @@ the platform config dir only if the install folder is read-only), laid out as
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
   color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
   with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (what find-in-files
-  skips and shows), `format.json` (formatters, then the language server).
+  skips and shows), `format.json` (formatters, then the language server), `external.json` (where every server and tool is downloaded from).
 - `theme/`: `theme.json` (every gap and size), `colors.json` (every
   interface colour) and `colors-light.json` (the same for the light look).
   Which look is worn is `appearance`; each has a color scheme of its own, and
@@ -439,6 +458,9 @@ answers, and every colour function, are measured from Sublime
 - **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
   globally or as root. `MURCI_LSP_<LANG>` overrides (empty disables).
+- **Anything downloaded while Murci runs**: its address or package is an entry of
+  `src/user/external.rs`, never a literal where it is used, so that a user can
+  put it right when it moves. An install names it in braces: `{clangd}`.
 - **LanguageTool** (`src/workers/languagetool/`) installs the same way, with a Java
   of its own: downloaded by the user from who makes them, never shipped by us.
   It starts at the first text to check and stays until Murci ends.

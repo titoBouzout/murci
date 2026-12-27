@@ -1,10 +1,10 @@
 # Make the Microsoft Store's package of a built murci.exe. On Windows, with its SDK:
-#   tools\msix.ps1 [-Exe target\release\murci.exe] [-Out murci.msix]
+#   distribution\store\msix.ps1 [-Exe target\release\murci.exe] [-Out murci.msix]
 # The Store signs it. To install it without the Store, sign it with `signtool`.
-param([string]$Exe = "$PSScriptRoot\..\target\release\murci.exe", [string]$Out = 'murci.msix')
+param([string]$Exe = "$PSScriptRoot\..\..\target\release\murci.exe", [string]$Out = 'murci.msix')
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot
-$store = "$root\assets\desktop\store"
+$store = $PSScriptRoot
+$root = Split-Path (Split-Path $store)
 
 $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64" | Where-Object { Test-Path "$($_.FullName)\makeappx.exe" } |
   Sort-Object { [version]$_.Parent.Name } | Select-Object -Last 1

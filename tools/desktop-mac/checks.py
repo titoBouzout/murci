@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unicodedata
 from pathlib import Path
 
 HAND, MURCI, APP = sys.argv[1:4]
@@ -133,6 +134,8 @@ def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, geometry=N
         {"keys": "f7", "command": "git_status"},
         {"keys": "f8", "command": "reveal"},
         {"keys": "f9", "command": "run_tool", "args": {"name": "Mark"}},
+        {"keys": "f10", "command": "compare_with"},
+        {"keys": "f4", "command": "git_move"},
     ])
     write(USER / "settings/settings.json", settings or {})
     if session is None:
@@ -770,28 +773,68 @@ def looks():
 
 @check("on a disk that is only read it keeps its files in the home folder")
 def read_only():
-    home, image, at = PLACE / "home", PLACE / "murci.dmg", PLACE / "image"
-    shutil.rmtree(home, ignore_errors=True)
-    home.mkdir()
+    image, at = PLACE / "murci.dmg", PLACE / "image"
     subprocess.run(["hdiutil", "create", "-quiet", "-ov", "-format", "UDRO", "-srcfolder", APP, "-volname", "Murci", str(image)], check=True, timeout=120)
     stop()
     subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(at), str(image)], check=True, timeout=60)
     try:
         inside = at / "Murci.app/Contents/MacOS/murci"
-        if not inside.exists():
-            inside = at / "Contents/MacOS/murci"
-        env = {name: value for name, value in os.environ.items() if not name.startswith(("MURCI_", "XDG_"))}
-        child = subprocess.Popen([str(inside), str(PROJECT / "two.txt")], cwd=at, env={**env, "HOME": str(home)}, stdin=subprocess.DEVNULL)
-        global murci
-        murci = Murci(child.pid, child)
-        murci.titled("two.txt", 60)
-        to_front()
-        press("cmd+q")
-        ended()
-        until((home / ".config/murci/session/session.json").exists, lambda: f"the session, and there is {[str(one) for one in home.rglob('*')][:20]}")
+        keeps_at_home(inside if inside.exists() else at / "Contents/MacOS/murci")
     finally:
         stop()
         subprocess.run(["hdiutil", "detach", "-quiet", "-force", str(at)], check=True, timeout=60)
+
+
+def keeps_at_home(program):
+    """Started from there, with nobody saying where its files go."""
+    global murci
+    home = PLACE / "home"
+    shutil.rmtree(home, ignore_errors=True)
+    home.mkdir()
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("MURCI_", "XDG_"))}
+    child = subprocess.Popen([str(program), str(PROJECT / "two.txt")], cwd=program.parent, env={**env, "HOME": str(home)}, stdin=subprocess.DEVNULL)
+    murci = Murci(child.pid, child)
+    murci.titled("two.txt", 60)
+    to_front()
+    press("cmd+q")
+    ended()
+    until((home / ".config/murci/session/session.json").exists, lambda: f"the session, and there is {[str(one) for one in home.rglob('*')][:20]}")
+
+
+@check("where Homebrew put it, it keeps nothing that the next version would take away")
+def managed():
+    stop()
+    at = PLACE / "Caskroom/murci/1.0.0"
+    shutil.rmtree(PLACE / "Caskroom", ignore_errors=True)
+    at.mkdir(parents=True)
+    subprocess.run(["cp", "-R", APP, str(at)], check=True)
+    keeps_at_home(at / "Murci.app/Contents/MacOS/murci")
+    same(os.listdir(at), ["Murci.app"], "what is beside it")
+
+
+@check("a file is compared with another and renamed by git, each asked for by the system")
+def asked_for():
+    (PROJECT / "two.txt").write_text("another\n")
+    subprocess.run(["git", "init", "-q", str(PROJECT)], check=True)
+    try:
+        subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
+        rows = ["project", ".git", *ROWS[1:]]
+        time.sleep(2)
+        pick("two.txt", rows)
+        press("f10")
+        murci.said("Compare two.txt with")
+        press("wait:1500", "cmd+shift+g", "wait:1000", f"text:{PROJECT / 'three.txt'}", "wait:1000", "enter", "wait:1500", "enter")
+        until(lambda: murci.window("Compare"), lambda: f"a tab that compares, and there is {[one['name'] for one in murci.windows()]}, which says {murci.words()}")
+        pick("three.txt", rows)
+        press("f4", "wait:2500", "cmd+a", "wait:200", "text:mov\u00e9.txt", "wait:300", "enter")
+        # What git did is shown when it has done it, and the tab goes along.
+        until(lambda: not (PROJECT / "three.txt").exists(), lambda: f"it to be renamed, and there is {os.listdir(PROJECT)}")
+        kept = subprocess.run(["git", "-C", str(PROJECT), "ls-files", "-z"], capture_output=True, text=True).stdout
+        assert "mov\u00e9.txt\0" in kept and "three.txt" not in kept, f"git has {kept!r}"
+        click(tab(1))
+        until(lambda: any(unicodedata.normalize("NFC", one["name"]).startswith("mov\u00e9.txt ") for one in murci.windows()), lambda: f"its tab, and there is {[one['name'] for one in murci.windows()]}")
+    finally:
+        shutil.rmtree(PROJECT / ".git", ignore_errors=True)
 
 
 @check("what is typed right before the window goes is written down")
@@ -977,7 +1020,12 @@ def no_tools():
         saved("x\n")
         pick("three.txt", ["project", ".git", *ROWS[1:]])
         press("f7")
+        # A menu asks git how the files stand as soon as it has rows for it.
+        hand("mouse", row("three.txt", ["project", ".git", *ROWS[1:]]), "right")
+        answer("Git")
+        button("Status")
         time.sleep(3)
+        press("escape", "escape")
         same(offers(), False, "whether it was offered")
         same(murci.is_running(), True, "whether Murci runs")
         # That it would have been noticed: git itself does offer them.

@@ -403,7 +403,66 @@ fn shown<'a>(path: &'a std::path::Path, folders: &[std::path::PathBuf]) -> &'a s
 /// `m/a/i/main.rs`. Cost is the length of the query times that of the text,
 /// and only for a text that has the letters at all.
 pub fn score(query: &str, text: &str) -> Option<i32> {
-    let (query, text) = (composed(query), composed(text));
+    lay_out(&composed(query), &composed(text), |_| {})
+}
+
+/// Which letters of `text`, by character of it [`composed`], `query` was matched
+/// with to score what it does. In order, and none when it does not match.
+pub fn letters(query: &str, text: &str) -> Vec<usize> {
+    let (query, text) = (&*composed(query), &*composed(text));
+    let mut rows: Vec<Vec<i32>> = Vec::new();
+    if lay_out(query, text, |ending| rows.push(ending.to_vec())).is_none() {
+        return Vec::new();
+    }
+    let text: Vec<char> = text.chars().collect();
+    let name = name_at(&text);
+    let Some(last) = rows.pop() else { return Vec::new() };
+    let best = last.iter().max().copied().unwrap_or(NEVER);
+    let Some(mut at) = last.iter().position(|score| *score == best) else { return Vec::new() };
+    let mut found = vec![at];
+    let mut score = best;
+    // Back from the last letter to the one before it that led to this score.
+    while let Some(before) = rows.pop() {
+        let left = score - worth(&text, name, at);
+        at = match at.checked_sub(1) {
+            Some(beside) if before[beside] + BESIDE == left => beside,
+            _ => match before[..at].iter().position(|score| *score == left) {
+                Some(earlier) => earlier,
+                None => return Vec::new(),
+            },
+        };
+        score = before[at];
+        found.push(at);
+    }
+    found.reverse();
+    found
+}
+
+/// What a letter right after the one before it is worth more.
+const BESIDE: i32 = 8;
+const NEVER: i32 = i32::MIN / 2;
+
+/// Of a path, where its name starts.
+fn name_at(letters: &[char]) -> usize {
+    letters.iter().rposition(|c| matches!(c, '/' | '\\')).map_or(usize::MAX, |at| at + 1)
+}
+
+/// What a letter matched at this place counts for.
+fn worth(letters: &[char], name: usize, at: usize) -> i32 {
+    let c = letters[at];
+    let starts_word = match at.checked_sub(1).map(|before| letters[before]) {
+        None => true,
+        Some(before) => {
+            matches!(before, ' ' | '_' | ':' | '/' | '\\' | '-' | '.' | '(')
+                || before.is_lowercase() && c.is_uppercase()
+        }
+    };
+    1 + if starts_word { 6 } else { 0 } + if at >= name { 2 } else { 0 }
+}
+
+/// The score. `each` is told, a letter
+/// of the query at a time, the best score with it at each place.
+fn lay_out(query: &str, text: &str, mut each: impl FnMut(&[i32])) -> Option<i32> {
     let wanted: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).map(folded).collect();
     if wanted.is_empty() {
         return Some(0);
@@ -416,40 +475,29 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
         return None;
     }
 
-    const NEVER: i32 = i32::MIN / 2;
     let letters: Vec<char> = text.chars().collect();
-    // Of a path, where its name starts.
-    let name = letters.iter().rposition(|c| matches!(c, '/' | '\\')).map_or(usize::MAX, |at| at + 1);
-    let worth = |at: usize| {
-        let c = letters[at];
-        let starts_word = match at.checked_sub(1).map(|before| letters[before]) {
-            None => true,
-            Some(before) => {
-                matches!(before, ' ' | '_' | ':' | '/' | '\\' | '-' | '.' | '(')
-                    || before.is_lowercase() && c.is_uppercase()
-            }
-        };
-        1 + if starts_word { 6 } else { 0 } + if at >= name { 2 } else { 0 }
-    };
+    let name = name_at(&letters);
     // The best score with the letters so far laid out and the last of them at
     // each place.
     let mut ending: Vec<i32> = letters
         .iter()
         .enumerate()
-        .map(|(at, c)| if folded(*c) == wanted[0] { worth(at) } else { NEVER })
+        .map(|(at, c)| if folded(*c) == wanted[0] { worth(&letters, name, at) } else { NEVER })
         .collect();
+    each(&ending);
     for want in &wanted[1..] {
         // The best that ended before `at`, and what ended right before it.
         let (mut best, mut beside) = (NEVER, NEVER);
         for (at, slot) in ending.iter_mut().enumerate() {
             let was = *slot;
             *slot = match folded(letters[at]) == *want {
-                true => (best.max(beside + 8) + worth(at)).max(NEVER),
+                true => (best.max(beside + BESIDE) + worth(&letters, name, at)).max(NEVER),
                 false => NEVER,
             };
             best = best.max(was);
             beside = was;
         }
+        each(&ending);
     }
     let score = ending.into_iter().max().filter(|score| *score > NEVER / 2)?;
     // A short name matched by the same query is the better answer: "Cut" over
@@ -464,11 +512,20 @@ fn folded(c: char) -> char {
     }
 }
 
+/// Rows with their captions as [`letters`] counts them: a disk may keep the
+/// accents of a name apart from its letters.
+fn written(mut rows: Vec<Row>) -> Vec<Row> {
+    for row in rows.iter_mut().filter(|row| !row.caption.is_ascii()) {
+        row.caption = composed(&row.caption).into_owned();
+    }
+    rows
+}
+
 impl Palette {
     /// The one door: whatever a palette is made of, its matches are worked out
     /// here, so a palette that exists has a list that agrees with it.
     fn new(kind: Kind, rows: Vec<Row>, query: String, selected: usize, preview: Option<String>) -> Palette {
-        let mut palette = Palette { files: None, kind, rows, query, selected, preview, matches: Vec::new() };
+        let mut palette = Palette { files: None, kind, rows: written(rows), query, selected, preview, matches: Vec::new() };
         palette.rescore();
         palette
     }
@@ -529,7 +586,7 @@ impl Palette {
     /// New rows under the same query: an answer arriving for what was typed.
     /// The pick stays where it was, as far as the new list reaches.
     pub fn set_rows(&mut self, rows: Vec<Row>) {
-        self.rows = rows;
+        self.rows = written(rows);
         self.rescore();
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
     }
@@ -540,11 +597,21 @@ impl Palette {
     ///
     /// Bounded by the rows this palette was opened with, and run when they or
     /// the query change: not per frame.
-    fn rescore(&mut self) {
-        let query = match self.kind {
+    /// What of the query the rows are matched with.
+    fn wanted(&self) -> &str {
+        match self.kind {
             Kind::Anything { .. } => crate::state::anything::split(&self.query).0,
             _ => self.query.as_str(),
-        };
+        }
+    }
+
+    /// The letters of a row's caption that what was typed matched, by character.
+    pub fn matched(&self, row: &Row) -> Vec<usize> {
+        letters(self.wanted(), &row.caption)
+    }
+
+    fn rescore(&mut self) {
+        let query = self.wanted();
         self.matches = self
             .rows
             .iter()
@@ -942,15 +1009,12 @@ impl Palette {
         Palette::new(Kind::Line, Vec::new(), String::new(), 0, None)
     }
 
-    /// A field for a git operation to be finished in, seeded with whatever it
-    /// suggests — a rename starts holding the path it is renaming, because
-    /// moving a file is editing its path rather than typing it out again.
+    /// A field for a git operation to be finished in.
     pub fn git_text(
         op: crate::git::Op,
         paths: Vec<std::path::PathBuf>,
-        seed: String,
     ) -> Palette {
-        Palette::new(Kind::GitText { op, paths }, Vec::new(), seed, 0, None)
+        Palette::new(Kind::GitText { op, paths }, Vec::new(), String::new(), 0, None)
     }
 
     /// The branches a repository has, as the operation waiting on one of them
@@ -1015,6 +1079,41 @@ mod tests {
         assert!(of("ap", "openAnyPath") > of("ap", "wrapper"));
         assert_eq!(score("ba", "ab"), None);
         assert_eq!(score("", "ab"), Some(0));
+    }
+
+    /// The letters said to match are the ones the score was given for.
+    #[test]
+    fn the_letters_shown_are_the_ones_scored() {
+        assert_eq!(letters("main", "m/a/i/main.rs"), [6, 7, 8, 9]);
+        assert_eq!(letters("sav as", "Save As…"), [0, 1, 2, 5, 6]);
+        assert_eq!(letters("sb", "src/side_bar.rs"), [4, 9]);
+        assert_eq!(letters("ÉT", "été"), [0, 1]);
+        assert_eq!(letters("", "ab"), [0; 0]);
+        assert_eq!(letters("ba", "ab"), [0; 0]);
+        for (caption, _) in Command::catalogue() {
+            for query in ["a", "se", "tog", "git c", "lnse"] {
+                let found = letters(query, &caption);
+                let read: String = found.iter().filter_map(|at| caption.chars().nth(*at)).map(folded).collect();
+                let asked = if score(query, &caption).is_some() { query.replace(' ', "") } else { String::new() };
+                assert_eq!(read, asked, "{query} in {caption}");
+                assert!(found.is_sorted_by(|a, b| a < b));
+            }
+        }
+    }
+
+    /// Of a name whose accents are apart from their letters, as Macs keep them,
+    /// what is marked is what was typed and no letter beside it.
+    #[test]
+    fn the_letters_of_a_name_are_marked_however_its_accents_are_kept() {
+        let rows = || vec![Row::plain("cafe\u{301} \u{1112}\u{1161}\u{11ab}b.txt".into(), Value::Font(String::new()))];
+        let mut late = Palette::new(Kind::Command, Vec::new(), "\u{e9}b".into(), 0, None);
+        late.set_rows(rows());
+        for palette in [Palette::new(Kind::Command, rows(), "e\u{301}b".into(), 0, None), late] {
+            assert_eq!(palette.matches().len(), 1);
+            let row = &palette.rows()[0];
+            let marked: String = palette.matched(row).into_iter().map(|at| row.caption.chars().nth(at).unwrap()).collect();
+            assert_eq!(marked, "\u{e9}b");
+        }
     }
 
     /// The list a palette draws is worked out where its rows and its query are

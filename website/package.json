@@ -1,0 +1,13 @@
+{
+  "name": "murci-website",
+  "private": true,
+  "description": "https://murci.quack.uy, as it is in public/",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
+  }
+}

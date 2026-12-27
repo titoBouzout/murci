@@ -759,6 +759,12 @@ pub enum LspReply {
 /// What a hover offers to ask next about its word, in the order drawn.
 pub const ASKED_NEXT: [Ask; 4] = [Ask::Definition, Ask::TypeDefinition, Ask::Implementation, Ask::References];
 
+/// What a menu has a row for, if the server of the file answers it.
+pub const IN_MENUS: [Ask; 16] = [
+    Ask::Definition, Ask::Declaration, Ask::TypeDefinition, Ask::Implementation, Ask::References, Ask::Callers, Ask::Callees, Ask::Supertypes,
+    Ask::Subtypes, Ask::Naming, Ask::Actions, Ask::Lenses, Ask::OrganizeImports, Ask::AddImports, Ask::FixAll, Ask::Format,
+];
+
 /// What a server can be asked without anybody having asked for it by name, so
 /// that a question it does not answer is never put. Read off what it says it
 /// can do, and said again when that changes.
@@ -784,6 +790,8 @@ pub struct Abilities {
     pub colors: bool,
     /// Which of [`ASKED_NEXT`] it answers.
     pub next: Vec<Ask>,
+    /// Which of [`IN_MENUS`] it says it does not answer.
+    pub declines: Vec<Ask>,
     /// Whether it can be asked about files nobody has open.
     pub check: bool,
 }
@@ -1408,7 +1416,7 @@ mod tests {
     /// One install of a shared server is every language's that it answers.
     #[test]
     fn an_install_is_every_language_the_server_answers_for() {
-        let plan = install_plans(Language::JavaScript).into_iter().next().expect("installable");
+        let plan = install_plans(Language::JavaScript, &Default::default()).into_iter().next().expect("installable");
         let languages = plan.languages();
         for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
             assert!(languages.contains(&language), "{language:?}");
@@ -1543,6 +1551,22 @@ mod tests {
         let next = |caps: Value| parse::abilities_of(&caps).next;
         assert_eq!(next(json!({ "hoverProvider": true })), []);
         assert_eq!(next(json!({ "definitionProvider": true, "typeDefinitionProvider": false, "referencesProvider": {} })), [Ask::Definition, Ask::References]);
+    }
+
+    /// A menu leaves out what a server says no to, or never says yes to where
+    /// too few do for silence to mean anything else.
+    #[test]
+    fn a_menu_knows_what_a_server_does_not_answer() {
+        let declines = |caps: Value| parse::abilities_of(&caps).declines;
+        let said = declines(json!({
+            "referencesProvider": false, "renameProvider": { "prepareProvider": false }, "codeActionProvider": { "codeActionKinds": ["source.fixAll"] },
+        }));
+        for kind in [Ask::References, Ask::Callers, Ask::Lenses, Ask::OrganizeImports] {
+            assert!(said.contains(&kind), "{kind:?}");
+        }
+        for kind in [Ask::Definition, Ask::Naming, Ask::Actions, Ask::FixAll] {
+            assert!(!said.contains(&kind), "{kind:?}");
+        }
     }
 
     /// An offer that is only a command of some other editor's is left out; one
@@ -2948,7 +2972,7 @@ while True:
         }
         let root_text = root.to_string_lossy().into_owned();
 
-        for plan in Language::ALL.iter().flat_map(|language| install_plans(*language)) {
+        for plan in Language::ALL.iter().flat_map(|language| install_plans(*language, &Default::default())) {
             assert_eq!(plan.root, root);
             // rustup is the one documented exception: a toolchain component
             // belongs to the toolchain, and rustup is already per-user.

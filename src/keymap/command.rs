@@ -182,6 +182,8 @@ pub enum Command {
     /// no repository has heard of, and belongs where the two of them were
     /// picked.
     Compare,
+    /// The same for one that is picked or open, asking for the other.
+    CompareWith,
     /// Show the target in the desktop's file manager.
     Reveal,
     /// Show the target folder — or the folder a target file is in — in the
@@ -831,7 +833,7 @@ impl Command {
             ("Open With…".into(), Command::OpenWith),
             ("Open in Browser".into(), Command::OpenInBrowser),
             ("Run Tool…".into(), Command::RunTool { name: None }),
-            ("Compare".into(), Command::Compare),
+            ("Compare With…".into(), Command::CompareWith),
             ("Compare With Saved".into(), Command::CompareWithDisk),
             ("Open Log".into(), Command::ShowLog),
             ("Stop the Latest Task".into(), Command::StopTask),
@@ -1615,6 +1617,7 @@ impl Command {
                 },
             },
             "compare_files" | "compare" | "diff_files" => Command::Compare,
+            "compare_with" => Command::CompareWith,
             "reveal" => Command::Reveal,
             "add_folder_here" => Command::AddFolderHere,
             "promote" | "add_folder_to_sidebar" => Command::Promote,
@@ -2249,8 +2252,13 @@ impl Command {
             }
         };
 
+        // Right-clicked in text that has no file yet, where nothing of git's or a
+        // server's is about it: what needs no file is in the palette.
+        let is_in_untitled = matches!(target, Target::Char { view, .. } if state.doc_of(*view).is_some_and(|doc| doc.is_untitled()));
+
         Some(match self {
             Command::None => return None,
+            Command::ShowProblems | Command::Git(_) if is_in_untitled => return None,
 
             Command::NewFile => Action::NewFile,
             Command::OpenFile => Action::OpenFileDialog,
@@ -2319,6 +2327,7 @@ impl Command {
                     confirmed: false,
                 }
             }
+            Command::CompareWith => Action::CompareWith(paths()),
             Command::Reveal => Action::RevealInFileManager(some_paths()?),
             Command::AddFolderHere => Action::AddTreeRoot(dir()?),
             // Promoting is for a folder that is not one already, unpromoting
@@ -2500,6 +2509,7 @@ impl Command {
             Command::FindFilesNamed => Action::FindFilesNamed {
                 scopes: match target {
                     Target::Paths(paths) => paths.clone(),
+                    Target::Selection => state.tree().targets(),
                     _ => Vec::new(),
                 },
             },
@@ -3191,6 +3201,9 @@ impl Command {
                 // repository, and asking another question from one is asking
                 // about that repository rather than about nothing.
                 let paths = match some_paths() {
+                    // A clone goes into a folder that was pointed at, and is
+                    // asked for one otherwise: beside the open file is a guess.
+                    _ if matches!(op, crate::git::Op::Clone(_)) && !matches!(target, Target::Paths(_) | Target::Row(_) | Target::Selection) => Vec::new(),
                     Some(paths) => paths,
                     None => vec![view
                         .or(tab)

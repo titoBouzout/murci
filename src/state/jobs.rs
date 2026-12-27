@@ -278,7 +278,7 @@ impl AppState {
             return;
         }
         let offered = |plan: &crate::workers::lsp::Plan| Some(plan.command.as_str()) == offer;
-        match crate::workers::lsp::install_plans(language).into_iter().find(offered) {
+        match crate::workers::lsp::install_plans(language, &self.external).into_iter().find(offered) {
             Some(plan) => self.start_install(language, plan, w),
             None => self.show_servers(language, None, w),
         }
@@ -303,7 +303,7 @@ impl AppState {
             .filter(|((served, _), status)| plan.languages().contains(served) && matches!(status, LspStatus::Starting(_) | LspStatus::Running(_)))
             .map(|(key, _)| key.clone())
             .collect();
-        crate::workers::install::run(&w.actions, &w.lsp, language, plan, running);
+        crate::workers::install::run(&w.actions, &w.fs, &w.lsp, language, plan, running);
     }
 
     /// A tab saying which servers there are for a language and the command that
@@ -315,7 +315,7 @@ impl AppState {
             self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
-        let plans = crate::workers::lsp::install_plans(language);
+        let plans = crate::workers::lsp::install_plans(language, &self.external);
         let served = self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::Running(_)));
         let title = match served {
             true => format!("Language servers for {}", language.name()),
@@ -336,6 +336,7 @@ impl AppState {
         part(Language::Markdown, &format!("# {title}\n\n"));
         if let Some((install, why)) = &failed {
             part(Language::Markdown, &format!("Installing {} failed: {why}\n\n", install.plan.command));
+            part(Language::Markdown, "What is downloaded, and from where, is under External Downloads in the settings.\n\n");
         }
         let variable = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
         let told = crate::workers::lsp::override_of(language);
@@ -423,7 +424,7 @@ impl AppState {
         let offer = plan.is_some() && !running && outcome != Some(true);
         let mut buttons = Vec::new();
         // Which server to install, when there is more than one to pick from.
-        let choices = crate::workers::lsp::install_plans(language);
+        let choices = crate::workers::lsp::install_plans(language, &self.external);
         if offer && choices.len() > 1 {
             for (index, choice) in choices.iter().enumerate() {
                 let picked = plan.as_ref().is_some_and(|plan| plan.command == choice.command);
@@ -470,7 +471,7 @@ impl AppState {
         if self.installing(language) {
             return;
         }
-        let Some(plan) = crate::workers::lsp::install_plans(language).into_iter().nth(index) else {
+        let Some(plan) = crate::workers::lsp::install_plans(language, &self.external).into_iter().nth(index) else {
             return;
         };
         let shelf = self.install_shelf(language, Some(plan), None);
@@ -641,7 +642,7 @@ impl AppState {
         let shelf = self.syntaxes_shelf(None);
         self.open_job_tab(document, shelf, w);
         self.set_status("updating syntax definitions");
-        crate::workers::syntaxes::run(&w.actions, dir, self.settings().syntax_source.clone());
+        crate::workers::syntaxes::run(&w.actions, &w.fs, dir, self.external.said("syntaxes").unwrap_or_default());
     }
 
     /// What the syntax shelf says while it runs, and after it has.
@@ -715,7 +716,7 @@ impl AppState {
             return;
         }
         self.set_status("downloading LanguageTool, and the Java it runs on");
-        crate::workers::languagetool::install::run(&w.actions, &w.prose);
+        crate::workers::languagetool::install::run(&w.actions, &w.fs, &w.prose, &self.external);
     }
 
     /// Whether this document would be checked if LanguageTool were installed,
@@ -740,7 +741,7 @@ impl AppState {
             }
             (true, _) => "installed LanguageTool".to_string(),
             (false, true) => "stopped installing LanguageTool".to_string(),
-            (false, false) => format!("LanguageTool was not installed: {detail}"),
+            (false, false) => format!("LanguageTool was not installed: {detail} (its address is under External Downloads in the settings)"),
         });
         if !ok {
             return;

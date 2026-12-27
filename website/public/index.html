@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Murci: a native code editor</title>
+<meta name="description" content="A fast, native code editor for Linux, macOS and Windows. Several carets, language servers and search results you can edit, with no browser inside.">
+<link rel="canonical" href="https://murci.quack.uy/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Murci: a native code editor">
+<meta property="og:description" content="A fast, native code editor for Linux, macOS and Windows. Several carets, language servers and search results you can edit, with no browser inside.">
+<meta property="og:url" content="https://murci.quack.uy/">
+<meta property="og:image" content="https://murci.quack.uy/images/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/murci.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/typing.js" defer></script>
+</head>
+<body>
+<header class="bar">
+  <nav class="wide" aria-label="Main">
+    <a class="home" href="/"><img src="/murci.svg" alt="" width="30" height="30">Murci</a>
+    <a class="extra" href="/#features">Features</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/titoBouzout/murci">GitHub</a>
+    <a href="/#download">Download</a>
+  </nav>
+</header>
+<main>
+  <section class="hero wide">
+    <div>
+      <h1>Type once. Change it everywhere.</h1>
+      <p>Murci is a code editor for Linux, macOS and Windows. It is a native program written in Rust, not a web page in a window, and it does work only for what is on your screen.</p>
+      <div class="buttons">
+        <a class="button main" href="#download">Download Murci</a>
+        <a class="button" href="/docs">Read the docs</a>
+      </div>
+    </div>
+    <pre class="typing" aria-label="A name being typed at three carets at once"><code><span class="key">let mut</span> <span class="name">windows</span> = <span class="type">Vec</span>::<span class="call">new</span>();
+<span class="key">for</span> time <span class="key">in</span> day.<span class="call">step_by</span>(<span class="value">10</span>) {
+    <span class="key">if</span> harbor.<span class="call">is_deep_enough</span>(time) {
+        <span class="name">windows</span>.<span class="call">push</span>(time);
+    }
+}
+<span class="name">windows</span></code></pre>
+  </section>
+
+  <div class="wide">
+    <figure class="shot">
+      <a href="/images/several-carets.webp"><img src="/images/several-carets.webp" srcset="/images/several-carets-small.webp 1280w, /images/several-carets.webp 2560w" sizes="(max-width: 76rem) 100vw, 76rem" width="2560" height="1560" alt="Murci with a Rust file open and the same word selected in four places, each with its own caret" fetchpriority="high"></a>
+      <figcaption>One word, every place it is used. Editing commands work on every caret, not only typing.</figcaption>
+    </figure>
+  </div>
+
+  <div id="features">
+  <section class="story wide">
+    <div>
+      <h2>Search results you can edit</h2>
+      <p>Find in files opens its results in a tab, and the lines there are the lines of your files. Edit them in place, with several carets if you like, and the files change with them.</p>
+    </div>
+    <figure class="shot">
+      <a href="/images/find-in-files.webp"><img src="/images/find-in-files.webp" srcset="/images/find-in-files-small.webp 1040w, /images/find-in-files.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Find in files showing 44 matches in 8 files, as text that can be edited" loading="lazy"></a>
+    </figure>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>One file is one file</h2>
+      <p>Open it in two tabs or two windows, each scrolled to its own place. What you type in one is in the other, with one undo history and nothing to reconcile.</p>
+    </div>
+    <figure class="shot">
+      <a href="/images/two-windows.webp"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" loading="lazy"></a>
+    </figure>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Git, without leaving</h2>
+      <p>See status, differences and history in tabs, and run everyday Git from a menu. It uses the Git you already have.</p>
+    </div>
+    <figure class="shot">
+      <a href="/images/git-diff.webp"><img src="/images/git-diff.webp" srcset="/images/git-diff-small.webp 1040w, /images/git-diff.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A git diff in a Murci tab, with added lines in green and a removed one in red" loading="lazy"></a>
+    </figure>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Looks the way you like</h2>
+      <p>Dozens of color schemes come with it, dark and light. Add your own <code>.tmTheme</code>, <code>.sublime-color-scheme</code> or <code>.sublime-syntax</code>: drop the file in a folder and it is there.</p>
+    </div>
+    <figure class="shot">
+      <a href="/images/light-theme.webp"><img src="/images/light-theme.webp" srcset="/images/light-theme-small.webp 1040w, /images/light-theme.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A Rust file in Murci’s light theme" loading="lazy"></a>
+    </figure>
+  </section>
+
+  </div>
+
+  <div class="band">
+    <section class="part wide">
+      <h2>And the rest of what you need</h2>
+      <dl class="list">
+        <div><dt>Language servers</dt><dd>Completion, hovers, problems as you type, renames and go to definition. Murci offers to install most of them for you.</dd></div>
+        <div><dt>Popups inside popups</dt><dd>Point at a word in a language server’s answer and it is asked about too, as deep as you want to go.</dd></div>
+        <div><dt>Millions of files, at once</dt><dd>A folder is read when you open it, and only the rows on screen are drawn. A huge project opens like a small one.</dd></div>
+        <div><dt>Find anything by name</dt><dd><kbd>Ctrl+P</kbd> goes to a file. <kbd>Ctrl+Shift+P</kbd> is every command there is, with its key beside it.</dd></div>
+        <div><dt>Everything is a command</dt><dd>Anything the editor can do can have a key, a mouse button or a place in a menu.</dd></div>
+        <div><dt>Your unsaved text comes back</dt><dd>Close Murci with work in progress, and it is there when you start again.</dd></div>
+        <div><dt>Spelling and grammar</dt><dd>In text, Markdown and the comments of the languages you choose, checked by LanguageTool on your own computer.</dd></div>
+        <div><dt>Settings on one page</dt><dd>Every setting is there. Behind it are plain text files, for those who would rather edit those.</dd></div>
+      </dl>
+    </section>
+  </div>
+
+  <section class="part wide">
+    <h2>Private and free</h2>
+    <p>Murci has no account, no advertising and no telemetry. Your files stay on your computer. It is free software under the GNU General Public License, version 3 or later, and <a href="https://github.com/titoBouzout/murci">the source is on GitHub</a>. A <a href="https://github.com/titoBouzout/murci/blob/master/LICENSE.md">commercial license</a> is there for uses those terms do not suit.</p>
+  </section>
+
+  <div class="band" id="download">
+    <section class="part wide">
+      <h2>Download</h2>
+      <div class="table">
+        <table>
+          <thead><tr><th>System</th><th>How to get it</th></tr></thead>
+          <tbody>
+            <tr><td>Windows</td><td><a href="https://github.com/titoBouzout/murci/releases/latest/download/murci-windows-x86_64.zip">Download the zip</a>, for x86-64</td></tr>
+            <tr><td>Arch Linux</td><td><a href="/docs#arch-linux">With <code>pacman</code></a></td></tr>
+            <tr><td>Fedora, Red Hat 10</td><td><a href="/docs#fedora">With <code>dnf</code></a></td></tr>
+            <tr><td>Ubuntu 22.04, Debian 12 and later</td><td><a href="/docs#ubuntu">With <code>apt</code></a>, from Murci 1.0.1</td></tr>
+            <tr><td>Any other Linux</td><td><a href="https://github.com/titoBouzout/murci/releases/latest/download/murci-linux-x86_64.tar.gz">Download the tar.gz</a>, for x86-64</td></tr>
+            <tr><td>macOS</td><td><a href="/docs#homebrew">With Homebrew</a>, from Murci 1.0.1, or <a href="/docs#source">from source</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>A download has no installer: unpack it in a folder you can write to and start <code>murci</code> in it. The builds are not signed, so Windows warns that it does not know who made them: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+      <p>Murci is used on Linux every day. On macOS and Windows it is newer, so if something is wrong there, please <a href="https://github.com/titoBouzout/murci/issues">say so</a>.</p>
+    </section>
+  </div>
+
+  <section class="part wide">
+    <h2>Why a bat?</h2>
+    <p>Murci is short for <i lang="es">murciélago</i>, the Spanish word for bat. It is named in memory of my cat Murci.</p>
+  </section>
+</main>
+<footer>
+  <div class="wide">
+    <nav aria-label="More">
+      <a href="/docs">Docs</a>
+      <a href="https://github.com/titoBouzout/murci">Source</a>
+      <a href="https://github.com/titoBouzout/murci/releases">Releases</a>
+      <a href="https://github.com/titoBouzout/murci/issues">Say what is wrong</a>
+      <a href="https://github.com/titoBouzout/murci/blob/master/LICENSE.md">License</a>
+      <a href="/privacy">Privacy</a>
+    </nav>
+    <p>Copyright © 2026 Tito Bouzout. Sublime Text and LanguageTool belong to their owners, who have nothing to do with Murci.</p>
+  </div>
+</footer>
+</body>
+</html>

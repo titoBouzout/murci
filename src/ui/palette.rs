@@ -307,13 +307,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         }
                         job.wrap = egui::text::TextWrapping::truncate_at_width((end - left.x).max(0.0));
                         let galley = ui.painter().layout_job(job);
-                        crate::ui::ink::caption_galley(
-                            ui.painter(),
-                            left,
-                            galley,
-                            &font,
-                            text,
-                        );
+                        crate::ui::ink::caption_marked(ui.painter(), left, galley, &palette.matched(row), &font, text, theme.text);
                         // Picked with the pointer, which is the same answer
                         // Enter gives — and puts the list away the same way.
                         if response.clicked() {

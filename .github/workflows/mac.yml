@@ -50,9 +50,7 @@ jobs:
       - if: '!cancelled()'
         run: make dialogs
       - if: '!cancelled()'
-        run: make servers
-      - if: '!cancelled()'
-        run: make languagetool
+        run: make downloads
 
   # The editor itself, its windows, and what Finder and the Dock do with it.
   desktop:

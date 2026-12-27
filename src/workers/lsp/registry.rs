@@ -6,6 +6,7 @@ use std::path::Path;
 use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
+use crate::user::external::External;
 use crate::user::lsp::NativeTypescript;
 use crate::workers::program::{executable_in, on_path, whole, words, ENDINGS};
 
@@ -53,8 +54,8 @@ pub enum Found {
 
 /// One command of an install, with the environment it needs.
 ///
-/// `{root}` in either stands for the editor's own server directory, and is the
-/// only reason any of this is a template: every install writes *there*, never
+/// `{root}` in either stands for the editor's own server directory, and what is
+/// downloaded is a name of `external.json` in braces: every install writes *there*, never
 /// into a system prefix, so none of it needs root and all of it is undone by
 /// deleting one folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,30 +89,17 @@ pub struct Release {
     /// on the `PATH` of a server: a folder found there by a server's name is
     /// an error, where nothing found is one to install.
     pub folder: &'static str,
-    /// Where in that the executable is.
+    /// Where in that the executable is. A `*` is any one folder: some are named
+    /// by their version.
     pub bin: &'static str,
 }
 
 /// The `pip` in the virtualenv, by where each platform has it.
 const PIP: &str = if cfg!(windows) { "{root}/venv/Scripts/pip" } else { "{root}/venv/bin/pip" };
 
-/// The servers of VS Code itself, which Microsoft does not publish apart from
-/// it: its own compiled files, with a few fixes for other editors. One person's
-/// package, so exactly the release that was read; read the next one before moving.
-const VSCODE_SERVERS: &str = "@t1ckbase/vscode-langservers-extracted@2.0.6";
-
-/// What the installs that download a release spell as `{name}`, `{root}` apart.
-/// Those whose files are named by their version have it here.
-const RELEASES: &[(&str, &str)] = &[
-    ("{clangd}", "23.1.0"),
-    ("{clangd-for}", CLANGD_FOR),
-    ("{luals}", "3.19.4"),
-    ("{luals-for}", LUALS_FOR),
-    ("{marksman-for}", MARKSMAN_FOR),
-    // The last that runs on Java 21; those after it want 25.
-    ("{jdtls}", "1.61.0"),
-    ("{jdtls-build}", "202609031315"),
-];
+/// What `{platform}` is in the address of each download that has one.
+const PLATFORMS: &[(&str, &str)] =
+    &[("clangd", CLANGD_FOR), ("lua_language_server", LUALS_FOR), ("marksman", MARKSMAN_FOR)];
 
 const ARM: bool = cfg!(target_arch = "aarch64");
 const INTEL: bool = cfg!(target_arch = "x86_64");
@@ -153,22 +141,24 @@ const MARKSMAN_FOR: &str = if LINUX && INTEL {
     ""
 };
 
-const CLANGD_URL: &str = "https://github.com/clangd/clangd/releases/download/{clangd}/clangd-{clangd-for}-{clangd}.zip";
-const MARKSMAN_URL: &str = "https://github.com/artempyanykh/marksman/releases/latest/download/{marksman-for}";
-
-const CLANGD: Release = Release { folder: "releases/clangd", bin: "clangd_{clangd}/bin" };
+const CLANGD: Release = Release { folder: "releases/clangd", bin: "*/bin" };
 const LUALS: Release = Release { folder: "releases/lua-language-server", bin: "bin" };
 const MARKSMAN: Release = Release { folder: "releases/marksman", bin: "" };
 const JDTLS: Release = Release { folder: "releases/jdtls", bin: "bin" };
 
 /// Where the servers that are downloaded have their executable, under the
-/// folder of servers.
-pub fn release_bin_dirs() -> impl Iterator<Item = PathBuf> {
-    [CLANGD, LUALS, MARKSMAN, JDTLS].into_iter().map(|release| Path::new(release.folder).join(fill_in(release.bin)))
-}
-
-fn fill_in(text: &str) -> String {
-    RELEASES.iter().fold(text.to_string(), |text, (name, value)| text.replace(name, value))
+/// folder of servers. Asks the disk.
+pub fn release_bin_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for release in [CLANGD, LUALS, MARKSMAN, JDTLS] {
+        let folder = root.join(release.folder);
+        match release.bin.strip_prefix("*/") {
+            // One that is not there is a server that is not installed.
+            Some(bin) => dirs.extend(std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path().join(bin))),
+            None => dirs.push(folder.join(release.bin)),
+        }
+    }
+    dirs
 }
 
 /// Every server we know how to speak to for a language, best first.
@@ -233,12 +223,12 @@ pub fn candidates(language: Language) -> &'static [Known] {
             "needs rustup, and installs into its toolchain, not here; a Rust from your distribution has its own package of it"
         )],
         Language::Python => &[
-            row!("pyright-langserver", &["--stdio"], npm!("pyright"), "needs npm"),
-            row!("basedpyright-langserver", &["--stdio"], pip!("basedpyright"), "needs python3"),
-            row!("ty", &["server"], pip!("ty"), "very fast, by the authors of ruff; needs python3"),
-            row!("pyrefly", &["lsp"], pip!("pyrefly"), "very fast, by Meta; shows only the surest errors until a project configures it; needs python3"),
-            row!("pylsp", &[], pip!("python-lsp-server"), "needs python3"),
-            row!("jedi-language-server", &[], pip!("jedi-language-server"), "needs python3"),
+            row!("pyright-langserver", &["--stdio"], npm!("{pyright}"), "needs npm"),
+            row!("basedpyright-langserver", &["--stdio"], pip!("{basedpyright}"), "needs python3"),
+            row!("ty", &["server"], pip!("{ty}"), "very fast, by the authors of ruff; needs python3"),
+            row!("pyrefly", &["lsp"], pip!("{pyrefly}"), "very fast, by Meta; shows only the surest errors until a project configures it; needs python3"),
+            row!("pylsp", &[], pip!("{pylsp}"), "needs python3"),
+            row!("jedi-language-server", &[], pip!("{jedi_language_server}"), "needs python3"),
         ],
         // One server for the whole JavaScript family; the `languageId` we send
         // is what tells it which dialect a file is.
@@ -246,50 +236,48 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "typescript-language-server",
                 &["--stdio"],
-                // Pinned: from 7 on `typescript` has no `lib/tsserver.js`, and
-                // without one every hover comes back `null`.
-                npm!("typescript-language-server", "typescript@6"),
+                npm!("{typescript_language_server}", "{typescript}"),
                 "needs npm"
             ),
             // First instead where it is asked for: see [`launches`].
             Known {
                 command: "tsc",
                 args: &["--lsp", "--stdio"],
-                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "typescript@^7.1"])],
+                install: &[step!(&["npm", "install", "--prefix", "{root}/typescript", "{native_typescript_server}"])],
                 env: &[],
                 hint: "TypeScript's own server, from 7.1 on; needs npm",
                 found: Found::Typescript,
                 release: None,
             },
-            row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
+            row!("vtsls", &["--stdio"], npm!("{vtsls}"), "needs npm"),
             row!("deno", &["lsp"], &[], "install Deno from deno.land"),
         ],
         Language::Json => &[
             row!(
                 "vscode-json-language-server",
                 &["--stdio"],
-                npm!(VSCODE_SERVERS),
+                npm!("{vscode_servers}"),
                 "needs npm"
             ),
         ],
         Language::Html => &[row!(
             "vscode-html-language-server",
             &["--stdio"],
-            npm!(VSCODE_SERVERS),
+            npm!("{vscode_servers}"),
             "needs npm"
         )],
         Language::Css => &[row!(
             "vscode-css-language-server",
             &["--stdio"],
-            npm!(VSCODE_SERVERS),
+            npm!("{vscode_servers}"),
             "needs npm"
         )],
         Language::Toml => &[
-            row!("tombi", &["lsp"], npm!("tombi"), "needs npm"),
+            row!("tombi", &["lsp"], npm!("{tombi}"), "needs npm"),
             row!(
                 "taplo",
                 &["lsp", "stdio"],
-                &[step!(&["cargo", "install", "--root", "{root}", "taplo-cli", "--locked"])],
+                &[step!(&["cargo", "install", "--root", "{root}", "{taplo}", "--locked"])],
                 "needs cargo, and builds from source"
             ),
         ],
@@ -302,12 +290,12 @@ pub fn candidates(language: Language) -> &'static [Known] {
                     &[]
                 } else if LINUX {
                     &[
-                        fetch!(CLANGD_URL, "download"),
+                        fetch!("{clangd}", "download"),
                         step!(&["unzip", "-q", "download"]),
                     ]
                 } else {
                     &[
-                        fetch!(CLANGD_URL, "download"),
+                        fetch!("{clangd}", "download"),
                         step!(&["tar", "-xf", "download"]),
                     ]
                 },
@@ -325,7 +313,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             "gopls",
             &[],
             &[step!(
-                &["go", "install", "golang.org/x/tools/gopls@latest"],
+                &["go", "install", "{gopls}"],
                 &[("GOBIN", "{root}/bin")]
             )],
             "needs go"
@@ -341,7 +329,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                     // First, so that without one nothing is downloaded.
                     step!(&["java", "-version"]),
                     fetch!(
-                        "https://download.eclipse.org/jdtls/milestones/{jdtls}/jdt-language-server-{jdtls}-{jdtls-build}.tar.gz",
+                        "{jdtls}",
                         "download"
                     ),
                     step!(&["tar", "-xf", "download"]),
@@ -355,7 +343,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 "csharp-ls",
                 &[],
                 // `install` leaves an older one that is there as it is.
-                &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "csharp-ls"])],
+                &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "{csharp_ls}"])],
                 "needs the dotnet SDK"
             ),
             row!("omnisharp", &["-lsp"], &[], "install OmniSharp"),
@@ -364,21 +352,21 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "ruby-lsp",
                 &[],
-                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "ruby-lsp"])],
+                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "{ruby_lsp}"])],
                 &[("GEM_HOME", "{root}/gems"), ("GEM_PATH", "{root}/gems")],
                 "needs gem"
             ),
             row!(
                 "solargraph",
                 &["stdio"],
-                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "solargraph"])],
+                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "{solargraph}"])],
                 &[("GEM_HOME", "{root}/gems"), ("GEM_PATH", "{root}/gems")],
                 "needs gem"
             ),
             row!("srb", &["typecheck", "--lsp"], &[], "needs sorbet"),
         ],
         Language::Php => &[
-            row!("intelephense", &["--stdio"], npm!("intelephense"), "needs npm"),
+            row!("intelephense", &["--stdio"], npm!("{intelephense}"), "needs npm"),
             row!(
                 "phpactor",
                 &["language-server"],
@@ -395,7 +383,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             } else {
                 &[
                     fetch!(
-                        "https://github.com/LuaLS/lua-language-server/releases/download/{luals}/lua-language-server-{luals}-{luals-for}",
+                        "{lua_language_server}",
                         "download"
                     ),
                     step!(&["tar", "-xf", "download"]),
@@ -406,13 +394,13 @@ pub fn candidates(language: Language) -> &'static [Known] {
         Language::Bash => &[row!(
             "bash-language-server",
             &["start"],
-            npm!("bash-language-server"),
+            npm!("{bash_language_server}"),
             "needs npm; finds problems where shellcheck is installed"
         )],
         Language::Yaml => &[row!(
             "yaml-language-server",
             &["--stdio"],
-            npm!("yaml-language-server"),
+            npm!("{yaml_language_server}"),
             "needs npm"
         )],
         Language::Markdown => const { &[release!(
@@ -422,9 +410,9 @@ pub fn candidates(language: Language) -> &'static [Known] {
             if MARKSMAN_FOR.is_empty() {
                 &[]
             } else if cfg!(windows) {
-                &[fetch!(MARKSMAN_URL, "marksman.exe")]
+                &[fetch!("{marksman}", "marksman.exe")]
             } else {
-                &[fetch!(MARKSMAN_URL, "marksman"), step!(&["chmod", "+x", "marksman"])]
+                &[fetch!("{marksman}", "marksman"), step!(&["chmod", "+x", "marksman"])]
             },
             if MARKSMAN_FOR.is_empty() { "download marksman from its releases page" } else { "needs curl" }
         )] },
@@ -432,12 +420,24 @@ pub fn candidates(language: Language) -> &'static [Known] {
     }
 }
 
-/// `{root}` -> the editor's own server directory, and the [`RELEASES`].
+/// `{root}` -> the editor's own server directory.
 pub(super) fn expand(text: &str) -> String {
-    let text = fill_in(text);
     match crate::user::servers_dir() {
         Some(root) => text.replace("{root}", &root.to_string_lossy()),
-        None => text,
+        None => text.to_string(),
+    }
+}
+
+/// A word of an install: one that is a name of `external.json` in braces is
+/// what that says, for this machine.
+pub(super) fn expand_word(word: &str, external: &External) -> String {
+    let name = word.strip_prefix('{').and_then(|word| word.strip_suffix('}'));
+    let Some((name, said)) = name.and_then(|name| Some((name, external.said(name)?))) else {
+        return expand(word);
+    };
+    match PLATFORMS.iter().find(|(of, _)| *of == name) {
+        Some((_, platform)) => said.replace("{platform}", platform),
+        None => said,
     }
 }
 

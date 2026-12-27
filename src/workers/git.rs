@@ -35,6 +35,7 @@ use crossbeam_channel::Sender;
 use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
 use crate::state::encoding::Enc;
+use crate::workers::fs::Quiet;
 use crate::workers::program;
 
 /// How much of one run's output is kept. A megabyte is around fifteen thousand
@@ -47,11 +48,12 @@ const MAX_BYTES: usize = 1 << 20;
 /// Fire and forget, like every other worker here: the replies carry the request
 /// id it was asked under, and the state layer drops the ones whose tab has gone.
 /// `cancel` is the UI thread's one way in — set it, and this stops.
-pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
+pub fn run(actions: &Sender<Action>, quiet: Quiet, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
     let actions = actions.clone();
     std::thread::Builder::new()
         .name("git".into())
         .spawn(move || {
+            let _quiet = quiet.wait();
             let budget = Arc::new(AtomicUsize::new(MAX_BYTES));
             let mut outcome = Outcome::Done;
             for step in &plan.steps {
@@ -155,6 +157,52 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
             });
         })
         .expect("spawn git-branches thread");
+}
+
+/// How the files a menu was opened on stand, all of their repositories as one:
+/// clean where each is, and so with the rest. Nothing is said when git cannot
+/// tell, or is stopped.
+pub fn standing(actions: &Sender<Action>, request: u64, repos: Vec<crate::git::Repo>, cancel: Arc<AtomicBool>) {
+    let actions = actions.clone();
+    std::thread::Builder::new()
+        .name("git-standing".into())
+        .spawn(move || {
+            let _task = crate::state::progress::Work::new("Asking git for the menu").passing().stopped_at(&cancel).start(&actions);
+            let each: Option<Vec<_>> = repos.iter().map(|repo| stands(repo, &cancel)).collect();
+            let Some(each) = each else { return };
+            let standing = crate::git::Standing {
+                is_clean: each.iter().all(|one| one.is_clean),
+                is_untracked: each.iter().all(|one| one.is_untracked),
+                is_unborn: each.iter().all(|one| one.is_unborn),
+            };
+            let _ = actions.send(Action::MenuStanding { request, standing });
+        })
+        .expect("spawn git-standing thread");
+}
+
+fn stands(repo: &crate::git::Repo, cancel: &AtomicBool) -> Option<crate::git::Standing> {
+    let ask = |args: &[&str]| -> Option<String> {
+        let mut git = command(&repo.root).ok()?;
+        git.env("GIT_LITERAL_PATHSPECS", "1").args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = program::Running::start(&mut git).ok()?;
+        let mut out = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            out.read_to_end(&mut said).map(|_| said)
+        });
+        let ended = program::wait(&mut child, cancel).ok()?;
+        // Not waited for once stopped: something it started may hold the pipe.
+        if cancel.load(Ordering::Relaxed) || !ended.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&reader.join().ok()?.ok()?).into_owned())
+    };
+    let mut args = vec!["status", "--porcelain", "-z", "--branch", "--untracked-files=normal", "--"];
+    args.extend(repo.rel.iter().map(String::as_str));
+    let mut standing = crate::git::parse_standing(repo, &ask(&args)?);
+    // A merge is finished by a commit, whether or not it changed anything.
+    standing.is_clean = standing.is_clean && ask(&["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).is_none();
+    Some(standing)
 }
 
 /// `git`, as it is always run: nothing here may wait on a person, take a lock
@@ -490,6 +538,23 @@ mod tests {
         assert_eq!(staged(&root.join("crlf.txt"), None).unwrap(), "one\r\ntwo\r\n");
         assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252.into())).unwrap(), "caf\u{e9}\n");
         assert!(staged(&root.join("absent.txt"), None).is_err());
+    }
+
+    /// Whatever it is called: a Mac's git writes accents another way than its disk.
+    #[test]
+    fn a_new_file_of_any_name_is_not_gits() {
+        let root = crate::testing::temp_path("murci-stands");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| assert!(command(&root).unwrap().args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        for name in ["plain.txt", "e\u{301}.txt", "\u{e9}t\u{e9}.txt", "a b.txt", "\u{1112}\u{1161}\u{11ab}.txt"] {
+            std::fs::write(root.join(name), "").unwrap();
+            let repo = crate::git::Repo { root: root.clone(), rel: vec![name.into()] };
+            let stands = |repo| stands(repo, &AtomicBool::new(false)).expect("git says");
+            assert_eq!(stands(&repo), crate::git::Standing { is_clean: false, is_untracked: true, is_unborn: true }, "{name}");
+            git(&["add", name]);
+            assert_eq!(stands(&repo), crate::git::Standing { is_clean: false, is_untracked: false, is_unborn: true }, "{name}");
+        }
     }
 
     /// However git is set to print, a patch says which file it is about.

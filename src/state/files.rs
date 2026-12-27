@@ -1074,7 +1074,7 @@ impl AppState {
                     return;
                 };
                 for path in paths {
-                    crate::workers::os::run_tool(&w.actions, tool.clone(), path);
+                    crate::workers::os::run_tool(&w.actions, w.fs.quiet(), tool.clone(), path);
                 }
     }
 
@@ -1083,11 +1083,7 @@ impl AppState {
                 let tx = w.actions.clone();
                 let start = self.cwd();
                 ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_file() {
+                    if let Some(path) = super::sidebar::dialog_in(start).pick_file() {
                         let _ = tx.send(Action::OpenPath(path));
                     }
                 });

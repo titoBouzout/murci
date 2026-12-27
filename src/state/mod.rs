@@ -3,6 +3,7 @@ mod file_search;
 mod files;
 mod jobs;
 mod language;
+pub mod menu;
 mod navigation;
 mod preferences;
 mod project_search;
@@ -50,7 +51,7 @@ use ropey::Rope;
 use slotmap::SlotMap;
 
 use crate::keymap::{Keymaps, Layer};
-use crate::keymap::command::Command;
+use crate::keymap::command::{Command, Target};
 use crate::syntax::{Language, Segment};
 use crate::syntax::markdown::as_written;
 use crate::state::popup::PickTarget;
@@ -294,6 +295,8 @@ struct PendingAsk {
     /// What a Go To Anything `@` typed, for the symbol list to open on.
     narrowed: Option<String>,
     footing: Footing,
+    /// For what a server is asked to do, which may be to write files itself.
+    quiet: Option<crate::workers::fs::Quiet>,
 }
 
 impl PendingAsk {
@@ -312,6 +315,7 @@ impl PendingAsk {
             hovered: None,
             narrowed: None,
             footing: Footing::Alone,
+            quiet: None,
         }
     }
 }
@@ -716,6 +720,8 @@ pub struct AppState {
     /// what it said when it started, keyed like `lsp`. Read on exactly one
     /// thing: whether the character just typed is worth a round trip.
     pub able: HashMap<(Language, Root), std::sync::Arc<crate::workers::lsp::Abilities>>,
+    /// What was found out for the context menu that is up, or was last.
+    pub menu: Option<menu::MenuAbout>,
     /// Which project the open files are in, as the disk says it: by path and
     /// language, so a file with another name or read as another language is one
     /// not asked about yet.
@@ -821,6 +827,8 @@ pub struct AppState {
     /// worker takes a copy, so a file edited mid-walk is the next question's
     /// answer rather than this one's.
     pub find_settings: std::sync::Arc<crate::user::find::Find>,
+    /// Where servers and tools are downloaded from: `settings/external.json`.
+    pub external: std::sync::Arc<crate::user::external::External>,
     /// How a file is laid out on the way to disk, and by what:
     /// `settings/format.json`. Program-wide like the three above — it is about
     /// the tool the *project* is kept with, and every window that has that
@@ -1341,6 +1349,7 @@ impl Default for AppState {
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
+            external: Default::default(),
             format_settings: std::sync::Arc::new(crate::user::format::Format::default()),
             find_mode: shelf::Match::Plain,
             find_case: false,
@@ -1395,6 +1404,7 @@ impl Default for AppState {
             carrying: None,
             close_after_save: HashMap::new(),
             able: HashMap::new(),
+            menu: None,
             server_questions: std::collections::VecDeque::new(),
             asks: HashMap::new(),
             chases: HashMap::new(),
@@ -2631,13 +2641,16 @@ impl AppState {
 
     /// Whether a language server could be asked about what this view shows: a
     /// file in a language that has one, or composed text, whose words may
-    /// link to a file that does. What hides the server's commands from a
+    /// link to a file that does. A buffer not saved yet is neither. What hides the server's commands from a
     /// menu over a file no server reads.
     pub fn could_ask_server(&self, view: TabId) -> bool {
         self.views
             .get(&view)
             .and_then(|v| self.docs.get(v.doc))
-            .is_some_and(|d| d.path.is_none() || crate::workers::lsp::serves(d.language))
+            .is_some_and(|d| match d.path {
+                Some(_) => crate::workers::lsp::serves(d.language),
+                None => d.read_only || d.linked.is_some(),
+            })
     }
 
     /// Which server a server command from this view means, as a language and
@@ -2942,11 +2955,7 @@ impl AppState {
             Action::SetModifiers(modifiers) => self.modifiers = modifiers,
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
-                // Resolved *after* the palette is down: a command asks what is
-                // focused, and until this moment the answer was the palette.
-                if let Some(action) = command.to_action(self) {
-                    self.apply(action, w);
-                }
+                self.run_command(&command, &Target::None, w);
             }
             Action::OpenUserFile(name) => self.open_user_file(name, w),
             Action::OpenUserFolder => self.open_user_folder(w),
@@ -3611,6 +3620,11 @@ impl AppState {
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
+            Action::MenuOpened { target, is_about_git } => self.menu_opened(target, is_about_git, w),
+            Action::MenuAsksGit => self.menu_asks_git(w),
+            Action::MenuRepos { request, repos } => self.menu_repos(request, repos),
+            Action::MenuStanding { request, standing } => self.menu_standing(request, standing),
+            Action::CompareWith(paths) => self.compare_with(paths, w),
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)
             }
@@ -6701,6 +6715,7 @@ enum Held {
     Lsp(std::sync::Arc<crate::user::lsp::Lsp>),
     Git(std::sync::Arc<crate::user::git::Git>),
     Find(std::sync::Arc<crate::user::find::Find>),
+    External(std::sync::Arc<crate::user::external::External>),
     Format(std::sync::Arc<crate::user::format::Format>),
     Folders(Vec<PathBuf>),
     /// Keymaps and menus: nothing but their files changes them.
