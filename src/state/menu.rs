@@ -218,8 +218,12 @@ mod tests {
         state.menu_opened(text.clone(), true, &w);
         assert_eq!(offers(&state, Command::Reload, &tab), Offer::Never);
         assert_eq!(offers(&state, Command::Format, &text), Offer::Never);
-        for command in [Command::Goto { kind: Ask::Definition }, Command::RenameSymbol, Command::CodeActions, Command::Git(Op::Add), Command::Reveal, Command::CompareWithDisk] {
+        for command in [Command::Goto { kind: Ask::Definition }, Command::RenameSymbol, Command::CodeActions, Command::Git(Op::Add), Command::Git(Op::Clone(String::new())), Command::ShowProblems, Command::Reveal, Command::CompareWithDisk] {
             assert!(command.to_action_for(&state, &text).is_none(), "{command:?}");
+        }
+        // By name they are about no file, and stay.
+        for command in [Command::Git(Op::Clone(String::new())), Command::ShowProblems] {
+            assert!(command.to_action(&state).is_some(), "{command:?}");
         }
         for command in [Command::Save, Command::SaveAs, Command::CloseTab] {
             assert_eq!(offers(&state, command, &tab), Offer::Yes);

@@ -1426,6 +1426,12 @@ impl Document {
         Some((carets, edits))
     }
 
+    /// Text the user is writing that was never saved: no file, and not an answer
+    /// of git's, a server's or a search's.
+    pub fn is_untitled(&self) -> bool {
+        self.path.is_none() && !self.read_only && self.linked.is_none() && self.git.is_none() && self.server_log.is_none()
+    }
+
     pub fn title(&self) -> String {
         self.path
             .as_ref()

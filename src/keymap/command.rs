@@ -2252,8 +2252,13 @@ impl Command {
             }
         };
 
+        // Right-clicked in text that has no file yet, where nothing of git's or a
+        // server's is about it: what needs no file is in the palette.
+        let is_in_untitled = matches!(target, Target::Char { view, .. } if state.doc_of(*view).is_some_and(|doc| doc.is_untitled()));
+
         Some(match self {
             Command::None => return None,
+            Command::ShowProblems | Command::Git(_) if is_in_untitled => return None,
 
             Command::NewFile => Action::NewFile,
             Command::OpenFile => Action::OpenFileDialog,
