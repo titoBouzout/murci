@@ -254,6 +254,10 @@ Menus carry captions only, never chords. A caption of exactly `{action}` asks
 `Command::caption_for`. Never call an `Action` constructor from a menu when a
 command resolves to it. Commands on something pointed at read `Target` and fall
 back to what is active.
+**A row that can do nothing says so**: `AppState::offers` greys what has nothing to
+do now and leaves out what never will. It is asked each frame, so it reads only
+what is in hand; what the disk knows is asked once when the menu opens
+(`src/state/menu.rs`), and is every row's answer.
 
 ## The progress rule: whatever takes time is in the indicator
 

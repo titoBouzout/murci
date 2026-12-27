@@ -3,6 +3,7 @@ mod file_search;
 mod files;
 mod jobs;
 mod language;
+pub mod menu;
 mod navigation;
 mod preferences;
 mod project_search;
@@ -723,6 +724,8 @@ pub struct AppState {
     /// what it said when it started, keyed like `lsp`. Read on exactly one
     /// thing: whether the character just typed is worth a round trip.
     pub able: HashMap<(Language, Root), std::sync::Arc<crate::workers::lsp::Abilities>>,
+    /// What was found out for the context menu that is up, or was last.
+    pub menu: Option<menu::MenuAbout>,
     /// Which project the open files are in, as the disk says it: by path and
     /// language, so a file with another name or read as another language is one
     /// not asked about yet.
@@ -1405,6 +1408,7 @@ impl Default for AppState {
             carrying: None,
             close_after_save: HashMap::new(),
             able: HashMap::new(),
+            menu: None,
             server_questions: std::collections::VecDeque::new(),
             asks: HashMap::new(),
             chases: HashMap::new(),
@@ -3617,6 +3621,10 @@ impl AppState {
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
+            Action::MenuOpened { target, is_about_git } => self.menu_opened(target, is_about_git, w),
+            Action::MenuAsksGit => self.menu_asks_git(w),
+            Action::MenuRepos { request, repos } => self.menu_repos(request, repos),
+            Action::MenuStanding { request, standing } => self.menu_standing(request, standing),
             Action::CompareWith(paths) => self.compare_with(paths, w),
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)

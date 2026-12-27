@@ -1286,6 +1286,13 @@ pub enum Action {
     /// and it exists only while that list is on screen.
     SkipScopeTerm { term: String },
     // ---- git ---------------------------------------------------------------
+    /// A context menu came up, on this.
+    MenuOpened { target: crate::keymap::command::Target, is_about_git: bool },
+    /// A row of it is drawn that turns on what git says of the files.
+    MenuAsksGit,
+    /// The repositories of what a menu was opened on, and how it stands in them.
+    MenuRepos { request: u64, repos: Vec<crate::git::Repo> },
+    MenuStanding { request: u64, standing: crate::git::Standing },
     /// Compare these two, asking for whichever is missing.
     CompareWith(Vec<PathBuf>),
     /// Do something to the repositories the selection touches. `confirmed`

@@ -189,6 +189,33 @@ pub fn pair(paths: &[PathBuf]) -> Option<Repo> {
     Some(Repo { root, rel })
 }
 
+/// How some files stand in their repositories, as far as a menu turns on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Nothing about them is to be committed.
+    pub is_clean: bool,
+    /// Git has none of them.
+    pub is_untracked: bool,
+    /// There is no commit yet.
+    pub is_unborn: bool,
+}
+
+/// Read `git status --porcelain --branch` of the files of `repo`.
+pub fn parse_standing(repo: &Repo, text: &str) -> Standing {
+    let is_code = |c: Option<char>| c.is_some_and(|c| " MADRCUT?".contains(c));
+    let entries = || text.lines().filter(|line| {
+        let mut chars = line.chars();
+        is_code(chars.next()) && is_code(chars.next()) && chars.next() == Some(' ')
+    });
+    // A folder git knows nothing in is listed as one, and stands for all of it.
+    let is_new = |rel: &str| entries().filter_map(|line| line.strip_prefix("?? ")).any(|new| Path::new(rel).starts_with(new));
+    Standing {
+        is_clean: entries().next().is_none(),
+        is_untracked: !repo.rel.is_empty() && repo.rel.iter().all(|rel| is_new(rel)),
+        is_unborn: text.starts_with("## No commits yet on "),
+    }
+}
+
 /// Everything the Git menu can ask for.
 ///
 /// The ones carrying a `String` carry what the user has not typed yet: empty
@@ -532,6 +559,21 @@ impl Op {
     /// failed" on the status line every time a comparison found something.
     pub fn ok_exit(&self, code: Option<i32>) -> bool {
         matches!(self, Op::Compare) && code == Some(1)
+    }
+
+    /// Whether it can do nothing for how the files stand, so that a menu asks.
+    pub fn turns_on_standing(&self) -> bool {
+        !self.has_work(&Standing { is_clean: true, is_untracked: true, is_unborn: true })
+    }
+
+    /// Whether there is anything for it to do to files that stand like this.
+    pub fn has_work(&self, standing: &Standing) -> bool {
+        match self {
+            Op::Add | Op::Commit { .. } | Op::Diff { .. } | Op::Revert => !standing.is_clean,
+            Op::CommitAmend | Op::CommitUndo | Op::Log { .. } | Op::LogPatch => !standing.is_unborn,
+            Op::Move(_) | Op::Remove => !standing.is_untracked,
+            _ => true,
+        }
     }
 
     /// What is still missing, if anything. Asked again after every answer, so
@@ -1639,6 +1681,24 @@ mod tests {
             // order is worth keeping.
             assert!(separators > 10, "{id:?} has {separators} separators");
         }
+    }
+
+    #[test]
+    fn a_menu_reads_how_files_stand() {
+        let repo = |rel: &[&str]| Repo { root: "/r".into(), rel: rel.iter().map(|rel| rel.to_string()).collect() };
+        let clean = parse_standing(&repo(&["a"]), "## main...origin/main\n");
+        assert_eq!(clean, Standing { is_clean: true, ..Default::default() });
+        assert!(!Op::Add.has_work(&clean) && !Op::Revert.has_work(&clean) && Op::Remove.has_work(&clean) && Op::Pull.has_work(&clean));
+
+        let new = parse_standing(&repo(&["new/a"]), "## No commits yet on main\n?? new/\n");
+        assert_eq!(new, Standing { is_clean: false, is_untracked: true, is_unborn: true });
+        assert!(Op::Add.has_work(&new) && !Op::Move(String::new()).has_work(&new) && !Op::CommitUndo.has_work(&new));
+
+        // One of the two is git's, and so may be what else is in a folder.
+        assert!(!parse_standing(&repo(&["new/a", "b"]), "## main\n?? new/\n M b\n").is_untracked);
+        assert!(!parse_standing(&repo(&["dir"]), "## main\n?? dir/new\n").is_untracked);
+        assert!(!parse_standing(&repo(&[]), "## main\n?? new\n").is_untracked);
+        assert!(Op::Commit { message: String::new(), add: true }.turns_on_standing() && !Op::Status.turns_on_standing());
     }
 
     /// Every operation has a name, and the name round-trips: that is what the

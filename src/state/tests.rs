@@ -17916,6 +17916,39 @@ fn main(el: DOMElement)
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// The whole road a menu takes: the repository off this thread, then git, and
+    /// the rows with nothing to do are greyed.
+    #[test]
+    fn a_menu_learns_how_its_files_stand() {
+        use crate::keymap::command::{Command, Target};
+        use crate::state::menu::Offer;
+        let Some(root) = a_repository("menu") else { return };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let target = Target::Paths(vec![root.join("a.txt")]);
+        let offers = |state: &mut AppState, op: crate::git::Op| {
+            let action = Command::Git(op).to_action_for(state, &target).unwrap();
+            state.apply(Action::MenuOpened { target: target.clone(), is_about_git: true }, &w);
+            assert!(pump(state, &w, &rx, |state| state.menu_wants_git(&action)));
+            state.apply(Action::MenuAsksGit, &w);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let action = rx.recv_deadline(deadline).expect("git's answer");
+                let is_it = matches!(action, Action::MenuStanding { .. });
+                state.apply(action, &w);
+                if is_it {
+                    break;
+                }
+            }
+            state.offers(&action, state.menu.as_ref())
+        };
+        assert_eq!(offers(&mut state, crate::git::Op::Add), Offer::NotNow, "it is as it was committed");
+        assert_eq!(offers(&mut state, crate::git::Op::CommitUndo), Offer::Yes);
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        assert_eq!(offers(&mut state, crate::git::Op::Add), Offer::Yes);
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// A git tab comes back after a restart as the *command* it was, run
     /// again — what it said stopped being true when the editor closed, and
     /// what it ran can say it again. A tab holding what a write said does not

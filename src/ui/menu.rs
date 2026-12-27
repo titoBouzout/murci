@@ -76,6 +76,18 @@ pub fn item(
     caption: &str,
     chord: Option<crate::keymap::Shortcut>,
 ) -> egui::Response {
+    item_if(state, ui, true, mark, caption, chord)
+}
+
+/// The same row, greyed and deaf where there is nothing for it to do now.
+pub fn item_if(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    is_enabled: bool,
+    mark: Mark,
+    caption: &str,
+    chord: Option<crate::keymap::Shortcut>,
+) -> egui::Response {
     let mut atoms = egui::Atoms::new(label(ui, caption));
     if let Some((glyph, on)) = mark.glyph() {
         // The one in force is in the accent, the rest in the dim: a menu is
@@ -85,7 +97,7 @@ pub fn item(
         let font = egui::TextStyle::Button.resolve(ui.style());
         atoms.push_left(super::ink::atom(glyph, font, color));
     }
-    let response = ui.add(egui::Button::new(atoms));
+    let response = ui.add_enabled(is_enabled, egui::Button::new(atoms));
     if let Some(chord) = chord {
         super::tooltip::beside(state, &response, chord.text(ui.ctx()));
     }

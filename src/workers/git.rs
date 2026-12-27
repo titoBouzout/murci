@@ -162,6 +162,52 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
         .expect("spawn git-branches thread");
 }
 
+/// How the files a menu was opened on stand, all of their repositories as one:
+/// clean where each is, and so with the rest. Nothing is said when git cannot
+/// tell, or is stopped.
+pub fn standing(actions: &Sender<Action>, request: u64, repos: Vec<crate::git::Repo>, cancel: Arc<AtomicBool>) {
+    let actions = actions.clone();
+    std::thread::Builder::new()
+        .name("git-standing".into())
+        .spawn(move || {
+            let _task = crate::state::progress::Work::new("Asking git for the menu").passing().stopped_at(&cancel).start(&actions);
+            let each: Option<Vec<_>> = repos.iter().map(|repo| stands(repo, &cancel)).collect();
+            let Some(each) = each else { return };
+            let standing = crate::git::Standing {
+                is_clean: each.iter().all(|one| one.is_clean),
+                is_untracked: each.iter().all(|one| one.is_untracked),
+                is_unborn: each.iter().all(|one| one.is_unborn),
+            };
+            let _ = actions.send(Action::MenuStanding { request, standing });
+        })
+        .expect("spawn git-standing thread");
+}
+
+fn stands(repo: &crate::git::Repo, cancel: &AtomicBool) -> Option<crate::git::Standing> {
+    let ask = |args: &[&str]| -> Option<String> {
+        let mut git = command(&repo.root);
+        git.env("GIT_LITERAL_PATHSPECS", "1").args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = program::Running::start(&mut git).ok()?;
+        let mut out = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            out.read_to_end(&mut said).map(|_| said)
+        });
+        let ended = program::wait(&mut child, cancel).ok()?;
+        // Not waited for once stopped: something it started may hold the pipe.
+        if cancel.load(Ordering::Relaxed) || !ended.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&reader.join().ok()?.ok()?).into_owned())
+    };
+    let mut args = vec!["status", "--porcelain", "--branch", "--untracked-files=normal", "--"];
+    args.extend(repo.rel.iter().map(String::as_str));
+    let mut standing = crate::git::parse_standing(repo, &ask(&args)?);
+    // A merge is finished by a commit, whether or not it changed anything.
+    standing.is_clean = standing.is_clean && ask(&["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).is_none();
+    Some(standing)
+}
+
 /// `git`, as it is always run: nothing here may wait on a person, take a lock
 /// it does not need, or write a name with an accent in it as a string of
 /// escapes, which is a name nothing could be opened by. Nor may the user's own
