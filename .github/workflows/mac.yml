@@ -90,6 +90,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: |
+          python3 tools/trace.py
           make app
-          for n in $(seq 25); do for one in "resized by" "keys of a text"; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "$one" || failed=1; done; done
+          for n in 1 2 3; do yes > /dev/null & done
+          for n in $(seq 10); do for one in "resized by" "keys of a text" "Korean" "resized by"; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "$one" || failed=1; done; done
           [ -z "$failed" ]
