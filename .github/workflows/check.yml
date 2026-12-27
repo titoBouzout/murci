@@ -159,7 +159,7 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     # Holds the key, for `v…` tags only.
-    environment: pacman
+    environment: packages
     permissions:
       contents: write
     concurrency: pacman
@@ -177,9 +177,9 @@ jobs:
           docker run --rm -v "$PWD:/murci" -w /murci archlinux:base-devel
           distribution/pacman/build.sh "${GITHUB_REF_NAME#v}" files/murci-linux-x86_64.tar.gz out
       - run: sudo chown -R "$USER" out
-      - run: distribution/pacman/sign.sh out/*.pkg.tar.zst out/murci.db out/murci.files
+      - run: distribution/sign.sh out/*.pkg.tar.zst out/murci.db out/murci.files
         env:
-          PACMAN_KEY: ${{ secrets.PACMAN_KEY }}
+          PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
       - run: |
           gh release upload "$GITHUB_REF_NAME" out/PKGBUILD --clobber
           if ! gh release view pacman > /dev/null 2>&1; then
@@ -189,3 +189,49 @@ jobs:
           # The package before the index that names it.
           gh release upload pacman out/*.pkg.tar.zst out/*.pkg.tar.zst.sig --clobber
           gh release upload pacman out/murci.db out/murci.db.sig out/murci.files out/murci.files.sig --clobber
+
+  # And the one `dnf`, `yum` and `zypper` do. The package is signed inside, so
+  # the index is made of what is signed already.
+  rpm:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: packages
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: murci-linux
+          path: files
+      - run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
+      - run: distribution/rpm/build.sh "${GITHUB_REF_NAME#v}" files/murci-linux-x86_64.tar.gz out
+      - env:
+          PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
+        run: |
+          distribution/sign.sh out/*.rpm
+          distribution/rpm/index.sh out "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/" pages/rpm
+          distribution/sign.sh pages/rpm/repodata/repomd.xml
+      # The package before the index that names it.
+      - run: gh release upload "$GITHUB_REF_NAME" out/*.rpm --clobber
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages
+
+  pages:
+    needs: rpm
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -288,6 +288,14 @@ Murci is an editor and will not have a debugger, nor anything that only means
 something with one: breakpoints, debug lenses, inline values, the debug adapter
 protocol. Do not suggest or start one.
 
+## The version rule: only the last number moves
+
+A release is the one before it with the last number one higher: `1.0.0`, `1.0.1`,
+… `1.0.9`, `1.0.10`, … `1.0.100`. **Never raise the first two, never go back to
+zero and never skip one**, whatever the release holds: the last number is the
+count of releases made. A tag is never moved or used again; what is wrong in a
+release is put right in the next. How one is made is in `distribution/README.md`.
+
 ## The licence rule: a dependency that is not permissive cannot come in
 
 Murci is GPL-3.0-or-later **and** sold commercially (`LICENSE.md`); both depend
@@ -368,7 +376,7 @@ assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
   desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe and those of Murci.app
-distribution/   a folder for each way of publishing (`pacman/`, `store/`), and README.md, which says how each is done
+distribution/   a folder for each way of publishing (`pacman/`, `rpm/`, `npm/`, `store/`), the key and the script that sign them, and README.md, which says how each is done
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md
