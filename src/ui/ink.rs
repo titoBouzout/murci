@@ -67,6 +67,40 @@ pub fn caption_galley(painter: &Painter, at: Pos2, galley: Arc<Galley>, font: &F
     rect
 }
 
+/// How far to the right the same glyphs are drawn again to be bold: a bold face
+/// would be wider, and what is beside them would move.
+pub const BOLD: f32 = 0.4;
+
+/// A line laid out, with these of its characters in `color`, and those alone:
+/// what is drawn over it, `BOLD` to the right, to thicken them.
+pub fn marked(galley: &Galley, letters: &[usize], color: Color32) -> (Arc<Galley>, Arc<Galley>) {
+    let (mut line, mut alone) = (galley.clone(), galley.clone());
+    // What a line too long ends in stands where its own characters were.
+    let text: Vec<char> = galley.job.text.chars().collect();
+    let mut first = 0;
+    for (row, over) in line.rows.iter_mut().zip(&mut alone.rows) {
+        let (row, over) = (Arc::make_mut(&mut row.row), Arc::make_mut(&mut over.row));
+        let end = row.visuals.glyph_vertex_range.end;
+        for (at, glyph) in row.glyphs.iter().enumerate() {
+            let from = glyph.first_vertex as usize;
+            let to = row.glyphs.get(at + 1).map_or(end, |next| next.first_vertex as usize);
+            let is_marked = letters.binary_search(&(first + at)).is_ok() && text.get(first + at) == Some(&glyph.chr);
+            for vertex in from..to {
+                match is_marked {
+                    true if glyph.is_color => {}
+                    true => {
+                        row.visuals.mesh.vertices[vertex].color = color;
+                        over.visuals.mesh.vertices[vertex].color = color;
+                    }
+                    false => over.visuals.mesh.vertices[vertex].color = Color32::TRANSPARENT,
+                }
+            }
+        }
+        first += row.glyphs.len();
+    }
+    (Arc::new(line), Arc::new(alone))
+}
+
 /// Where a line laid out in `font` is drawn for its capitals to be centred on `at.y`.
 pub fn seat(painter: &Painter, at: Pos2, galley: &Galley, font: &FontId) -> Pos2 {
     Pos2::new(at.x, settle(painter, at.y - galley.size().y * 0.5 + cap_drop(painter, font)))
@@ -127,6 +161,38 @@ mod tests {
         let allowed = if odd { 0.5 } else { 0.0 };
         let off = (a.center().y - b.center().y).abs();
         assert!((off - allowed).abs() < 0.05, "{what}: {off} pixels apart, {a:?} {b:?}");
+    }
+
+    /// Only the letters asked for are marked, none of them moves, and what a cut
+    /// line ends in is not one of them.
+    #[test]
+    fn marked_letters_stay_where_they_were() {
+        let ctx = egui::Context::default();
+        crate::testing::frame(&ctx, Default::default(), |ui| {
+            let lay = |width: f32| {
+                let mut job = egui::text::LayoutJob::simple_singleline("Save As".into(), FontId::proportional(14.0), Color32::GRAY);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                ui.painter().layout_job(job)
+            };
+            let colored = |galley: &Galley, color: Color32| -> Vec<usize> {
+                let row = &galley.rows[0].row;
+                let of = |glyph: &egui::epaint::text::Glyph| row.visuals.mesh.vertices.get(glyph.first_vertex as usize).map(|vertex| vertex.color);
+                row.glyphs.iter().enumerate().filter(|(_, glyph)| glyph.chr != ' ' && of(glyph) == Some(color)).map(|(at, _)| at).collect()
+            };
+            let plain = lay(f32::INFINITY);
+            let (line, alone) = marked(&plain, &[0, 5, 6], Color32::WHITE);
+            assert_eq!(colored(&line, Color32::WHITE), [0, 5, 6]);
+            assert_eq!(colored(&line, Color32::GRAY), [1, 2, 3]);
+            assert_eq!(colored(&alone, Color32::WHITE), [0, 5, 6]);
+            assert_eq!(colored(&alone, Color32::TRANSPARENT), [1, 2, 3]);
+            assert_eq!(line.rows[0].glyphs.iter().map(|glyph| glyph.pos).collect::<Vec<_>>(), plain.rows[0].glyphs.iter().map(|glyph| glyph.pos).collect::<Vec<_>>());
+
+            let cut = lay(plain.size().x * 0.6);
+            let last = cut.rows[0].glyphs.len() - 1;
+            assert!(last < 6 && cut.rows[0].glyphs[last].chr == '…');
+            let every: Vec<usize> = (0..7).collect();
+            assert!(!colored(&marked(&cut, &every, Color32::WHITE).0, Color32::WHITE).contains(&last));
+        });
     }
 
     const SCALES: [f32; 8] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.2, 2.75, 3.0];

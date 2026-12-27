@@ -3985,9 +3985,8 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     runs
 }
 
-/// Glyphs in a font style: italic as egui slants it, bold as the same glyphs a
-/// hair to the right (a bold face would change the advance, and every column
-/// here is measured in characters), glow as a faint halo.
+/// Glyphs in a font style: italic as egui slants it, bold as the same glyphs
+/// drawn again (`ink::BOLD`), glow as a faint halo.
 fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &FontId, color: Color32, style: Font) {
     let draw = |at: Pos2, color: Color32| {
         if style.italic {
@@ -4010,7 +4009,7 @@ fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &F
     }
     draw(at, color);
     if style.bold {
-        draw(at + Vec2::new(0.4, 0.0), color);
+        draw(at + Vec2::new(crate::ui::ink::BOLD, 0.0), color);
     }
 }
 
