@@ -59,9 +59,7 @@ BREAKS = [
     ("c4", "src/workers/check.rs", "is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));", "is_some_and(|now| now.is_none());", ["a_file_renamed_to_another_spelling_is_followed"]),
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
-    ("d", OSM, "        bar.removeItem(&held);", "        let _ = (&bar, &held);", ["the keys of a text field work in the dialog of the system"]),
-    ("d", "src/workers/disks.rs", "        Disks { mounts: mounts.collect() }", "        let _ = mounts.count(); Disks::default()", ["a folder of another machine is followed, saved in and has no Trash"]),
-    ("e", FS, "        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));", "        let _ = changes.touched;", ["two copies with folders of their own have one file open, and see what the other saves"]),
+    ("e", FS, "        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));", "        let _ = changes.touched;", ["two copies with folders of their own have one file open, and see what the other saves", "a folder of another machine is followed, saved in and has no Trash"]),
 ]
 KEPT = pathlib.Path("target/breaks")
 

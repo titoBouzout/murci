@@ -525,8 +525,10 @@ def dock():
     start(app=True)
     click(text())
     press("text:kept")
+    murci.said("4 B")
     dock_quit()
     ended()
+    assert "kept" in (USER / "session/session.json").read_text(), f"the session has {(USER / 'session/session.json').read_text()}"
     same((PROJECT / "two.txt").read_text(), "", "the file, which was not saved")
     launch("two.txt", app=True)
     saved("kept\n")
@@ -954,7 +956,8 @@ def no_tools():
         subprocess.run(["/usr/bin/git", "--version"], capture_output=True, timeout=30)
         until(offers, "what git itself offers", 20)
     finally:
-        subprocess.run(["pkill", "-f", "Install Command Line Developer Tools"], capture_output=True)
+        subprocess.run(["pkill", "-9", "-f", "Install Command Line Developer Tools"], capture_output=True)
+        until(lambda: not offers(), "the offer to go")
         for at in held:
             as_root("mv", f"{at}.away", str(at))
         shutil.rmtree(PROJECT / ".git", ignore_errors=True)
