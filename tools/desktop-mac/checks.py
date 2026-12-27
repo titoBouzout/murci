@@ -645,7 +645,8 @@ def shapes():
     left, top, wide, high = box()
     hand("mouse", f"to:{left + wide - 2},{top + 300}", "down", f"to:{left + wide + 98},{top + 300}", "wait:200", "up")
     until(lambda: is_near(box(), [left, top, wide + 100, high]), lambda: f"it to be 100 wider than {[left, top, wide, high]}, and it is {box()}")
-    hand("mouse", bar(), "down", f"to:{left + 430},{top + 65}", "wait:200", "up")
+    # Past where a drag begins, and on once the system has it.
+    hand("mouse", bar(), "down", f"to:{left + 342},{top + 21}", "wait:500", f"to:{left + 430},{top + 65}", "wait:200", "up")
     until(lambda: is_near(box(), [left + 100, top + 50, wide + 100, high]), lambda: f"it to be moved, and it is {box()}")
     was = box()
     press("ctrl+cmd+f")

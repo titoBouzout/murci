@@ -16,36 +16,56 @@ def fresh():
     start()
 
 
-def composed():
+KOREAN, JAPANESE = "com.apple.inputmethod.Korean.2SetKorean", "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"
+slow = lambda keys, ms: [word for key in keys for word in (key, f"wait:{ms}")]
+WORDS = (
+    ("korean", KOREAN, ["d", "k", "s", "s", "u", "d", "space", "d", "k", "s", "s", "u", "d", "space"]),
+    ("japanese", JAPANESE, [*slow("nihongo", 200), "wait:500", "space", "wait:800", "enter"]),
+)
+
+
+def in_textedit():
     before = hand("layout")
-    print("press and hold:", subprocess.run(["defaults", "read", "-g", "ApplePressAndHoldEnabled"], capture_output=True, text=True))
-    korean, japanese = ["d", "k", "s", "s", "u", "d"], ["n", "i", "h", "o", "n", "g", "o"]
-    slow = lambda keys, ms: [word for key in keys for word in (key, f"wait:{ms}")]
-    for name, method, keys in (
-        ("fast", "com.apple.inputmethod.Korean.2SetKorean", [*korean, "space"]),
-        ("fast, twice", "com.apple.inputmethod.Korean.2SetKorean", [*korean, "space", *korean, "space"]),
-        ("slow, twice", "com.apple.inputmethod.Korean.2SetKorean", [*slow(korean, 300), "space", *slow(korean, 300), "space"]),
-        ("after a while", "com.apple.inputmethod.Korean.2SetKorean", ["wait:5000", *korean, "space"]),
-        ("japanese", "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", [*slow(japanese, 200), "wait:500", "space", "wait:800", "enter"]),
-        ("japanese, twice", "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", [*slow(japanese, 200), "enter", *slow(japanese, 200), "wait:500", "space", "wait:800", "enter"]),
-    ):
-        fresh()
-        click(text())
+    for name, method, keys in WORDS:
+        subprocess.run(["killall", "-9", "TextEdit"], capture_output=True)
+        time.sleep(1)
+        script('tell application "TextEdit"', "activate", "make new document", "end tell")
+        time.sleep(2)
         hand("layout", method)
         script('tell application "Finder" to activate')
         time.sleep(1)
-        to_front()
+        script('tell application "TextEdit" to activate')
         time.sleep(1)
         press(*keys)
         time.sleep(0.5)
+        print("TextEdit", name, repr(script('tell application "TextEdit" to get text of front document')), flush=True)
         hand("layout", before)
-        press("cmd+s")
-        time.sleep(1.5)
-        print(name, repr((PROJECT / "two.txt").read_text(encoding="utf8")), flush=True)
+    subprocess.run(["killall", "-9", "TextEdit"], capture_output=True)
+
+
+def in_murci():
+    before = hand("layout")
+    for is_switched in (True, False):
+        for name, method, keys in WORDS:
+            fresh()
+            click(text())
+            hand("layout", method)
+            if is_switched:
+                script('tell application "Finder" to activate')
+                time.sleep(1)
+                to_front()
+            time.sleep(1)
+            print("--", name, is_switched, flush=True)
+            press(*keys)
+            time.sleep(0.5)
+            hand("layout", before)
+            press("cmd+s")
+            time.sleep(1.5)
+            print("murci", name, is_switched, repr((PROJECT / "two.txt").read_text(encoding="utf8")), flush=True)
 
 
 Path("target/desktop-mac").mkdir(parents=True, exist_ok=True)
-for one in (composed,):
+for one in (in_textedit, in_murci):
     print("==", one.__name__, flush=True)
     try:
         one()

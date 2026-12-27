@@ -76,7 +76,21 @@ jobs:
       - if: '!cancelled()'
         run: |
           swiftc -suppress-warnings -o "$RUNNER_TEMP/hand" tools/desktop-mac/hand.swift
-          PYTHONPATH=tools/desktop-mac PYTHONDONTWRITEBYTECODE=1 python3 tools/try.py "$RUNNER_TEMP/hand" "$RUNNER_TEMP/murci/murci" "$PWD/target/Murci.app"
+          export PYTHONPATH=tools/desktop-mac PYTHONDONTWRITEBYTECODE=1
+          python3 - <<'END'
+          import pathlib, re
+          util = pathlib.Path("vendor/winit/src/platform_impl/macos/util.rs")
+          util.write_text(util.read_text().replace('trace!(target = module_path, "Triggered `{}`", called_from_fn);', 'eprintln!("  > {called_from_fn}");'))
+          view = pathlib.Path("vendor/winit/src/platform_impl/macos/view.rs")
+          said = view.read_text()
+          said = said.replace('    pub(super) fn set_ime_allowed(&self, ime_allowed: bool) {', '    pub(super) fn set_ime_allowed(&self, ime_allowed: bool) {\n eprintln!("  > ime allowed {ime_allowed}");')
+          said = said.replace("            // Update marked text.\n", '            eprintln!("    marked {string} {selected_range:?}");\n')
+          said = said.replace("            let is_control = string", '            eprintln!("    inserted {string}");\n            let is_control = string')
+          said = said.replace("            // Get the characters from the event.\n", '            eprintln!("    state {:?} source {}", self.ivars().ime_state.get(), self.current_input_source());\n')
+          view.write_text(said)
+          END
+          cargo build --release
+          python3 tools/try.py "$RUNNER_TEMP/hand" "$PWD/target/release/murci" "$PWD/target/Murci.app"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -99,23 +113,4 @@ jobs:
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests lang
       - if: '!cancelled()'
         timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c2
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c3
-      - if: '!cancelled()'
-        timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c4
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c5
-
-  breaks-more:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c1

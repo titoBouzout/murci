@@ -28,8 +28,8 @@ BREAKS = [
     ("a", "src/workers/delete.rs", '    on_root.strip_prefix("/private")', '    on_root.strip_prefix("/none")', ["a_macs_folders_are_protected_by_each_of_their_names"]),
     ("a", FS, "        crate::disk::copy_attributes(&std::fs::File::open(from)?, &std::fs::File::open(to)?, libc::COPYFILE_ACL)?;", "", ["a_copy_keeps_the_tags_and_the_dates"]),
     ("a", OSM, "    match said.status.success() {", "    match said.status.success() || true {", ["what_nothing_opens_is_said"]),
-    ("a", OSM, "    if files_on(board).is_some_and(|(cut, ours)| cut && ", "    if files_on(board).is_some_and(|(cut, ours)| !cut && ", ["a_cut_is_spent_by_pasting_it"]),
-    ("a", OSM, "url.filePathURL()?.path()", "url.path()", ["what_others_put_there_is_read"]),
+    ("lang", OSM, "    if files_on(board).is_some_and(|(cut, ours)| cut && ", "    if files_on(board).is_some_and(|(cut, ours)| !cut && ", ["a_cut_is_spent_by_pasting_it"]),
+    ("a", OSM, "url.filePathURL()?.path()", "url.absoluteString()", ["what_others_put_there_is_read"]),
     ("a", OSM, "            if cut {\n                is_put", "            if !cut {\n                is_put", ["files_go_there_and_back"]),
     ("a", "src/workers/program.rs", 'b"libxcselect"', 'b"libSystem"', ["what_only_offers_apples_tools_is_told_from_a_program"]),
     ("a", "src/workers/disks.rs", "disk.f_flags & libc::MNT_LOCAL as u32 == 0", "disk.f_flags & libc::MNT_LOCAL as u32 == u32::MAX", ["a_mac_says_which_disks_are_its_own"]),
@@ -47,7 +47,8 @@ BREAKS = [
     ("c1", D, "    drop(open);\n    let beside", "    drop(open);\n    std::fs::File::create(&target)?;\n    let beside", ["a_disk_taken_out_in_the_middle_of_a_save_has_the_old_text"]),
     ("c2", "src/workers/delete.rs", "    in_the_trash(path).map_err(|why| match why {", "    in_the_trash(path).or(Ok(())).map_err(|why: trash::Error| match why {", ["on_a_disk_that_is_only_read_nothing_is_lost"]),
     ("c3", FS, "            delete::any(from)\n", "            Ok(())\n", ["what_is_copied_arrives_on_every_kind_of_disk"]),
-    ("c4", D, "= std::fs::canonicalize(path)?;", "= path.metadata().map(|_| path.to_path_buf())?;", ["a_file_is_one_whatever_its_capitals_and_accents", "a_file_renamed_to_another_spelling_is_followed"]),
+    ("c4", D, "= std::fs::canonicalize(path)?;", "= path.metadata().map(|_| path.to_path_buf())?;", ["a_file_is_one_whatever_its_capitals_and_accents"]),
+    ("c4", FS, "    let _ = actions.send(Action::PathMoved { from: from.to_path_buf(), to: to.to_path_buf() });\n", "", ["a_file_renamed_to_another_spelling_is_followed"]),
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
     ("d", OSM, "NSArray::from_retained_slice(&urls)", "NSArray::from_retained_slice(&urls[..1])", ["Cmd+click takes one more row, and Reveal shows them all in Finder"]),
@@ -101,7 +102,7 @@ def main():
         if how == "tests":
             # To a file: what a broken test leaves running would hold a pipe open.
             with open(KEPT / "said", "w+") as out:
-                tests = subprocess.Popen(["cargo", "test", "--no-fail-fast", "--", "--include-ignored", "--test-threads=1", *meant], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+                tests = subprocess.Popen(["cargo", "test", "--no-fail-fast", "--", "--include-ignored", "--test-threads=1", *meant], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True, env={name: value for name, value in os.environ.items() if name != "LC_CTYPE"})
                 try:
                     tests.wait(400)
                 except subprocess.TimeoutExpired:
