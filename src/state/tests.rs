@@ -16592,6 +16592,23 @@ fn main(el: DOMElement)
         );
     }
 
+    /// Git's own rename asks with the dialog the sidebar's does, and not a field.
+    #[test]
+    fn renaming_with_git_asks_the_desktop() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let run = |state: &mut AppState, rel: Vec<String>| {
+            let repo = crate::git::Repo { root: "/repo".into(), rel };
+            state.git_run_in(crate::git::Op::Move(String::new()), vec!["/repo/a".into()], vec![repo], false, None, &w);
+            assert!(state.win().palette.is_none());
+        };
+        let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+        run(&mut state, vec!["a".into()]);
+        assert!(dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked);
+        run(&mut state, Vec::new());
+        assert!(state.win().status.contains("the repository itself"));
+    }
+
     /// Nowhere to search is a question, not a refusal: the folder picker goes
     /// up, and the search runs once a folder lands. The held action travels
     /// with the dialog, so a cancelled pick leaves nothing behind to fire.

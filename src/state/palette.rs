@@ -940,15 +940,12 @@ impl Palette {
         Palette::new(Kind::Line, Vec::new(), String::new(), 0, None)
     }
 
-    /// A field for a git operation to be finished in, seeded with whatever it
-    /// suggests — a rename starts holding the path it is renaming, because
-    /// moving a file is editing its path rather than typing it out again.
+    /// A field for a git operation to be finished in.
     pub fn git_text(
         op: crate::git::Op,
         paths: Vec<std::path::PathBuf>,
-        seed: String,
     ) -> Palette {
-        Palette::new(Kind::GitText { op, paths }, Vec::new(), seed, 0, None)
+        Palette::new(Kind::GitText { op, paths }, Vec::new(), String::new(), 0, None)
     }
 
     /// The branches a repository has, as the operation waiting on one of them

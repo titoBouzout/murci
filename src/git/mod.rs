@@ -255,6 +255,8 @@ pub enum Op {
 pub enum Need {
     /// Something to type, and what the field should say it wants.
     Text(&'static str),
+    /// A new place for what is picked, which is the desktop's to ask.
+    Place,
     /// A commit message — which is not a field.
     ///
     /// A message is a subject, a blank line and prose; this repository's own
@@ -546,7 +548,7 @@ impl Op {
                 Some(Need::Text("the URL for origin"))
             }
             Op::Move(to) if to.is_empty() => {
-                Some(Need::Text("where to move it, inside the repository"))
+                Some(Need::Place)
             }
             Op::BranchNew { name, .. } if name.is_empty() => {
                 Some(Need::Text("what to call the new branch"))
@@ -561,15 +563,6 @@ impl Op {
                 Some(Need::Branch { remotes: false })
             }
             _ => None,
-        }
-    }
-
-    /// What the field starts out holding. Only the move has one: renaming
-    /// something is editing its path, not typing it out again.
-    pub fn seed(&self, repo: &Repo) -> String {
-        match self {
-            Op::Move(to) if to.is_empty() => repo.rel.first().cloned().unwrap_or_default(),
-            _ => String::new(),
         }
     }
 
@@ -624,7 +617,6 @@ impl Op {
             Op::Checkout { repo, .. } => Op::Checkout { to: text, repo: *repo },
             Op::Clone(_) => Op::Clone(text),
             Op::RemoteAdd(_) => Op::RemoteAdd(text),
-            Op::Move(_) => Op::Move(text),
             Op::BranchNew { name, base } => match name.is_empty() {
                 // A name typed by a person is a name; what it becomes is a
                 // name plus the day and five characters nothing else will have,

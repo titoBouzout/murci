@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Ask the desktop where what is at `path` goes, and by what name, offering the
+/// one `suggested` makes of its own. Being told the same place is no answer.
+pub(super) fn ask_for_place(
+    w: &Workers,
+    path: PathBuf,
+    verb: &str,
+    suggested: impl Fn(&str) -> String,
+    then: impl FnOnce(PathBuf, PathBuf) -> Action + Send + 'static,
+) {
+    let tx = w.actions.clone();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut dialog = rfd::FileDialog::new().set_title(format!("{verb} {name}")).set_file_name(suggested(&name));
+    if let Some(dir) = path.parent() {
+        dialog = dialog.set_directory(dir);
+    }
+    ask_the_desktop(&w.actions, move || {
+        // Not the name itself made real: it may differ from the one there is
+        // only in its capitals.
+        if let Some(to) = dialog.save_file().map(|to| crate::disk::real_folder(&to))
+            && to != path {
+                let _ = tx.send(then(path, to));
+            }
+    });
+}
+
 impl AppState {
     pub(super) fn remember_folder(&mut self, folder: PathBuf, w: &Workers) {
                 // Already in the list is the common case — every folder opened
@@ -359,51 +384,11 @@ impl AppState {
     }
 
     pub(super) fn rename_path(&mut self, path: PathBuf, w: &Workers) {
-                let tx = w.actions.clone();
-                let dir = path.parent().map(|p| p.to_path_buf());
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(format!("Rename {name}"))
-                        .set_file_name(&name);
-                    if let Some(dir) = dir {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    // Not the name itself made real: it may differ from the one
-                    // there is only in its capitals.
-                    if let Some(to) = dialog.save_file().map(|to| crate::disk::real_folder(&to))
-                        && to != path {
-                            let _ = tx.send(Action::MovePath { from: path, to });
-                        }
-                });
+        ask_for_place(w, path, "Rename", str::to_string, |from, to| Action::MovePath { from, to });
     }
 
     pub(super) fn duplicate_path(&mut self, path: PathBuf, w: &Workers) {
-                let tx = w.actions.clone();
-                let dir = path.parent().map(|p| p.to_path_buf());
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                // Copies want a name of their own, so this asks for one the
-                // same way a rename does — off the UI thread.
-                ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(format!("Duplicate {name}"))
-                        .set_file_name(suggest_copy_name(&name));
-                    if let Some(dir) = dir {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    // Not the name itself made real: it may differ from the one
-                    // there is only in its capitals.
-                    if let Some(to) = dialog.save_file().map(|to| crate::disk::real_folder(&to))
-                        && to != path {
-                            let _ = tx.send(Action::CopyPathTo { from: path, to });
-                        }
-                });
+        ask_for_place(w, path, "Duplicate", suggest_copy_name, |from, to| Action::CopyPathTo { from, to });
     }
 
     pub(super) fn delete_paths(&mut self, paths: Vec<PathBuf>) {

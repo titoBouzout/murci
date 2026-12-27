@@ -771,7 +771,7 @@ impl AppState {
                     // answer. Opening either from nothing is a field belonging
                     // to no operation, which can only sit there.
                     palette::Kind::GitText { op, paths } => {
-                        palette::Palette::git_text(op, paths, String::new())
+                        palette::Palette::git_text(op, paths)
                     }
                     palette::Kind::GitBranch => palette::Palette::git_branches(
                         crate::git::Op::Status,

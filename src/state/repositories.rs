@@ -9,6 +9,14 @@ fn complaint(text: &str) -> &str {
     lines.clone().find(says_why).or_else(|| lines.next_back()).unwrap_or_default()
 }
 
+/// Where a move goes as git is told it, from the root of its repository. The
+/// desktop answers with real names, and `root` may be a link to one. A place
+/// outside is told whole, for git to refuse.
+fn moved_to(root: &Path, to: &Path) -> String {
+    let inside = to.strip_prefix(root).ok().or_else(|| to.strip_prefix(crate::disk::real(root).ok()?).ok());
+    inside.unwrap_or(to).to_string_lossy().into_owned()
+}
+
 impl AppState {
     /// Ask which branch a file's repository is on.
     ///
@@ -120,9 +128,19 @@ impl AppState {
         if let Some(need) = op.missing() {
             match need {
                 crate::git::Need::Text(_) => {
-                    let seed = op.seed(first);
-                    self.win_mut().palette = Some(palette::Palette::git_text(op, paths, seed));
+                    self.win_mut().palette = Some(palette::Palette::git_text(op, paths));
                 }
+                crate::git::Need::Place => match first.rel.first() {
+                    Some(rel) => {
+                        let root = first.root.clone();
+                        super::sidebar::ask_for_place(w, root.join(rel), "Rename", str::to_string, move |_, to| Action::GitRun {
+                            op: crate::git::Op::Move(moved_to(&root, &to)),
+                            paths,
+                            confirmed: true,
+                        });
+                    }
+                    None => self.set_status("the repository itself is not git's to rename"),
+                },
                 // A message is written, not typed into a box: a buffer, with
                 // the instructions at the top of it, and Save is the commit.
                 crate::git::Need::Message => self.git_message_buffer(op, paths, &repos, w),
