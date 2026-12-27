@@ -22,7 +22,7 @@ if [ "$(id -u)" = 0 ]; then
   chown -R nobody "$work"
   as=(runuser -u nobody --)
 fi
-(cd "$work" && "${as[@]}" env HOME="$work" PACKAGER='titoBouzout <titoBouzout@users.noreply.github.com>' PKGDEST="$work" PKGEXT=.pkg.tar.zst makepkg --nodeps)
+(cd "$work" && "${as[@]}" env HOME="$work" PACKAGER='Tito Bouzout <tito.bouzout@gmail.com>' PKGDEST="$work" PKGEXT=.pkg.tar.zst makepkg --nodeps)
 
 cp "$work"/*.pkg.tar.zst "$work/PKGBUILD" "$out/"
 cd "$out"

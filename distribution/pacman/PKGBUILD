@@ -1,3 +1,5 @@
+# Maintainer: Tito Bouzout <tito.bouzout@gmail.com>
+
 # Murci as Arch Linux installs it: the build every release has, put where the
 # system keeps programs. `build.sh` fills in what is between @.
 pkgname=murci
@@ -5,7 +7,7 @@ pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Native code editor with Sublime syntax highlighting and language servers'
 arch=('x86_64')
-url='https://github.com/titoBouzout/murci'
+url='https://murci.quack.uy'
 license=('GPL-3.0-or-later')
 # Most are loaded while it runs, so nothing in the binary names them.
 depends=('glibc' 'libgcc' 'libglvnd' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'fontconfig' 'hicolor-icon-theme')
@@ -15,7 +17,7 @@ optdepends=(
   'polkit: saving a file only the administrator may write'
 )
 options=('!strip' '!debug')
-source=("murci-$pkgver.tar.gz::$url/releases/download/v$pkgver/murci-linux-x86_64.tar.gz")
+source=("murci-$pkgver.tar.gz::https://github.com/titoBouzout/murci/releases/download/v$pkgver/murci-linux-x86_64.tar.gz")
 sha256sums=('@SHA256@')
 
 package() {

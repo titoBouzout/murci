@@ -1,0 +1,13 @@
+{
+  "name": "murci",
+  "version": "0.0.1",
+  "description": "Murci, a native code editor",
+  "homepage": "https://murci.quack.uy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/titoBouzout/murci.git",
+    "directory": "distribution/npm"
+  },
+  "author": "Tito Bouzout <tito.bouzout@gmail.com>",
+  "license": "GPL-3.0-or-later"
+}

@@ -1,6 +1,9 @@
 [package]
 name = "murci"
-version = "0.1.0"
+version = "1.0.0"
+authors = ["Tito Bouzout <tito.bouzout@gmail.com>"]
+homepage = "https://murci.quack.uy"
+repository = "https://github.com/titoBouzout/murci"
 edition = "2024"
 description = "A native code editor with a pluggable sidebar, tabs, Sublime-syntax highlighting and LSP"
 license = "GPL-3.0-or-later"

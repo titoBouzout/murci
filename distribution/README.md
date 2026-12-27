@@ -2,6 +2,18 @@
 
 How Murci gets to people by other ways than a download, a folder for each.
 
+## A version
+
+The last number of `version` in `Cargo.toml` goes up by one, `cargo check` writes
+it in `Cargo.lock` too, and once that commit is pushed and has passed, its tag is:
+
+```sh
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+`check.yml` does the rest: the release with its downloads, and what is below
+that is not by hand.
+
 ## `pacman/`: Arch Linux
 
 A repository of our own, in the files of the release named `pacman`. Pushing a
@@ -14,7 +26,7 @@ What a user does, once:
 ```sh
 curl -O https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/pacman/murci.asc
 sudo pacman-key --add murci.asc
-sudo pacman-key --lsign-key 52DA29D4D598C174F76D8DA8FA3E12F9C6988E31
+sudo pacman-key --lsign-key 8ECA009674B652C4B70A63BA529C7373D3D805B2
 ```
 
 and at the end of `/etc/pacman.conf`:
@@ -47,6 +59,11 @@ podman run --rm -v "$PWD:/murci:z" -w /murci archlinux:base-devel \
 
 The `PKGBUILD` of each version is a file of its release too: `makepkg -si`
 beside it installs that version without the repository.
+
+## `npm/`
+
+Only to hold the name, with nothing in it. npm refuses `murci` as too similar to
+another package, so nothing is published.
 
 ## `store/`: Microsoft Store
 
