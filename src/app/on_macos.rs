@@ -108,6 +108,42 @@ mod tests {
         assert!(files.rlim_cur >= files.rlim_max.min(10240), "{}", files.rlim_cur);
     }
 
+    /// With whatever is in it, and ended by its button.
+    #[test]
+    #[ignore = "opens a window; run with `make dialogs`"]
+    fn what_kept_a_window_from_opening_is_said() {
+        let (title, text) = ("Murci \"quoted\" & said", "No window: 'why' \\ \u{fc}\n\nand more");
+        let shown = std::thread::spawn(|| say(title, text));
+        let script = [
+            "tell application \"System Events\"",
+            "repeat with one in (every process whose name is \"osascript\")",
+            "if (count of windows of one) > 0 then",
+            "set said to \"\"",
+            "repeat with part in (entire contents of window 1 of one)",
+            "if class of part is static text then set said to said & (value of part) & linefeed",
+            "end repeat",
+            "click (first item of (every UI element of (entire contents of window 1 of one) whose class is button))",
+            "return said",
+            "end if",
+            "end repeat",
+            "end tell",
+            "return \"\"",
+        ];
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let said = loop {
+            let mut asked = crate::workers::program::quiet("osascript");
+            let out = asked.args(script.iter().flat_map(|line| ["-e", line])).output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !said.is_empty() {
+                break said;
+            }
+            assert!(std::time::Instant::now() < end, "no message: {}", String::from_utf8_lossy(&out.stderr));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        };
+        assert!(said.contains(title) && said.contains(text), "{said}");
+        shown.join().unwrap();
+    }
+
     /// A key held down repeats, and a file is not opened twice.
     #[test]
     fn what_an_editor_does_not_want_is_off() {

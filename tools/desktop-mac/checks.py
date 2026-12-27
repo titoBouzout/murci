@@ -1,0 +1,826 @@
+"""What Murci and a Mac's desktop do together. Run on that desktop, by `run.sh`.
+
+Each check starts with a Murci and a project of its own, and is told by what is
+in the folders, on the clipboard and in the windows; never by a picture.
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+HAND, MURCI, APP = sys.argv[1:4]
+ONLY = sys.argv[4] if len(sys.argv) > 4 else ""
+# Short, for the socket Murcis meet through; and by the name the disk has for it.
+PLACE = Path("/private/tmp/murci-desktop")
+PROJECT, DROP, USER, RUN = PLACE / "project", PLACE / "drop", PLACE / "user", PLACE / "run"
+ODD = "a, b ünï中.txt"
+# The folder of a project and what is in it, folders first, as the sidebar lists them.
+ROWS = ["project", "inside", ODD, "three.txt", "two.txt"]
+WIDTH, HEIGHT, LEFT, TOP = 700, 560, 0, 60
+# Longer than the session keeps, so that quitting has to ask.
+TOO_LONG = 5 * 1024 * 1024
+
+CHECKS = {}
+
+
+def check(name):
+    def named(run):
+        CHECKS[name] = run
+        return run
+
+    return named
+
+
+# ---- telling
+
+
+def until(ask, what, seconds=12):
+    end = time.monotonic() + seconds
+    while True:
+        answer = ask()
+        if answer:
+            return answer
+        if time.monotonic() > end:
+            raise AssertionError(f"waited {seconds} s for {what() if callable(what) else what}")
+        time.sleep(0.15)
+
+
+def same(now, meant, what):
+    assert now == meant, f"{what}: {now!r}, and not {meant!r}"
+
+
+def hand(*steps):
+    done = subprocess.run([HAND, *map(str, steps)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, f"hand {steps}: {done.stderr.strip()}"
+    return json.loads(done.stdout) if done.stdout.strip() else None
+
+
+def script(*lines, args=(), seconds=30):
+    words = [word for line in lines for word in ("-e", line)]
+    done = subprocess.run(["osascript", *words, *map(str, args)], capture_output=True, text=True, timeout=seconds)
+    assert done.returncode == 0, f"osascript {lines}: {done.stderr.strip()}"
+    return done.stdout.rstrip("\n")
+
+
+def clipboard():
+    return subprocess.run(["pbpaste"], capture_output=True, text=True, env={**os.environ, "LC_CTYPE": "UTF-8"}).stdout
+
+
+def clear_clipboard(text="before"):
+    subprocess.run(["pbcopy"], input=text, text=True, check=True, env={**os.environ, "LC_CTYPE": "UTF-8"})
+
+
+def holds(folder, names):
+    meant = sorted(names)
+    until(lambda: sorted(os.listdir(folder)) == meant, lambda: f"{meant} in {folder}, which has {sorted(os.listdir(folder))}")
+
+
+# ---- Murci
+
+
+class Murci:
+    """One that is running: the program itself, or the application by its pid."""
+
+    def __init__(self, pid, child=None):
+        self.pid, self.child = pid, child
+
+    def is_running(self):
+        if self.child:
+            return self.child.poll() is None
+        return subprocess.run(["kill", "-0", str(self.pid)], capture_output=True).returncode == 0
+
+    def windows(self):
+        """Those a person would call one, the frontmost first."""
+        return [one for one in hand("windows") if one["pid"] == self.pid and one["layer"] == 0 and one["box"][2] > 300]
+
+    def window(self, title=""):
+        return next((one for one in self.windows() if one["name"].startswith(title)), None)
+
+    def titled(self, title, seconds=12):
+        return until(lambda: self.window(title + " "), lambda: f"a window of '{title}', and there is {[one['name'] for one in self.windows()]}", seconds)
+
+    def named(self):
+        return hand("named", self.pid)
+
+    def says(self, start):
+        return any(said.startswith(start) for one in self.named() for said in one["says"])
+
+    def said(self, start, seconds=12):
+        until(lambda: self.says(start), lambda: f"'{start}' on the window, which says {self.words()}", seconds)
+
+    def words(self):
+        return [said[:200] for one in self.named() for said in one["says"]]
+
+
+murci = None
+
+
+def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, geometry=None, app=False, env=None, session=None, files=()):
+    stop()
+    shutil.rmtree(USER, ignore_errors=True)
+    for folder in ("session", "theme", "shortcuts", "settings"):
+        (USER / folder).mkdir(parents=True)
+    # Tall rows and even tabs, for where they are to follow from these alone.
+    write(USER / "theme/theme.json", {"row_height": 30, "tab_min_width": 120, "tab_max_width": 120})
+    write(USER / "shortcuts/keymap-tree.json", [
+        {"keys": "f6", "command": "os_open"},
+        {"keys": "f7", "command": "git_status"},
+        {"keys": "f8", "command": "reveal"},
+        {"keys": "f9", "command": "run_tool", "args": {"name": "Mark"}},
+    ])
+    write(USER / "settings/settings.json", settings or {})
+    if session is None:
+        session = {
+            "tree_roots": [str(root)],
+            "open": [[str(root), str(root)]],
+            "active": 0,
+            "tabs": [{"path": str(Path(root) / tab)} for tab in tabs],
+            "geometry": geometry or {"x": LEFT, "y": TOP, "w": WIDTH, "h": HEIGHT, "maximized": False},
+        }
+    write(USER / "session/session.json", session)
+    launch(tabs[0], app, env, files)
+
+
+def write(path, what):
+    path.write_text(what if isinstance(what, str) else json.dumps(what, ensure_ascii=False), encoding="utf8")
+
+
+def ours(more=None):
+    return {"MURCI_USER_DIR": str(USER), "MURCI_IPC_DIR": str(RUN), **(more or {})}
+
+
+def launch(title, app=False, env=None, files=()):
+    global murci
+    if app:
+        open_app(files, env, new=True)
+        murci = Murci(until(lambda: apps(), "the application to run", 40)[0])
+    else:
+        child = subprocess.Popen([MURCI, *map(str, files)], cwd=PLACE, env={**os.environ, **ours(env)}, stdin=subprocess.DEVNULL)
+        murci = Murci(child.pid, child)
+    window = murci.titled(title, 60) if title else until(murci.window, "a window", 60)
+    to_front()
+    return window
+
+
+def open_app(files=(), env=None, new=False):
+    said = [word for name, value in ours(env).items() for word in ("--env", f"{name}={value}")]
+    done = subprocess.run(["open", *(["-n"] if new else []), "-a", APP, *said, *map(str, files)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, f"open: {done.stderr.strip()}"
+
+
+def apps():
+    found = subprocess.run(["pgrep", "-f", f"^{re.escape(APP)}/Contents/MacOS/murci"], capture_output=True, text=True).stdout
+    return [int(pid) for pid in found.split()]
+
+
+def to_front():
+    until(lambda: script(f'tell application "System Events" to set frontmost of (first process whose unix id is {murci.pid}) to true') == "", "Murci to come forward")
+    until(lambda: script(f'tell application "System Events" to get frontmost of (first process whose unix id is {murci.pid})') == "true", "Murci to be in front")
+    time.sleep(0.4)
+
+
+def stop():
+    global murci
+    pids = apps() + ([murci.pid] if murci and murci.is_running() else [])
+    for pid in pids:
+        subprocess.run(["kill", "-9", str(pid)], capture_output=True)
+    if murci and murci.child:
+        murci.child.wait()
+    until(lambda: not apps(), "the application to end")
+    murci = None
+
+
+def ended(seconds=12):
+    until(lambda: not murci.is_running(), lambda: f"Murci to end, which says {murci.words()}", seconds)
+
+
+# Where things are in the window, in the theme's points, from its corner.
+def spot(x, y):
+    left, top, *_ = murci.windows()[0]["box"]
+    return f"to:{left + x},{top + y}"
+
+
+def text():
+    return spot(200, 400)
+
+
+def row(name, rows=None):
+    return spot(murci.windows()[0]["box"][2] - 160, 49 + 33 * (rows or ROWS).index(name))
+
+
+def tab(n):
+    return spot(60 + 120 * n, 15)
+
+
+def bar():
+    return spot(330, 15)
+
+
+def middle(box):
+    return f"to:{box[0] + box[2] / 2},{box[1] + box[3] / 2}"
+
+
+def click(where):
+    hand("mouse", where, "click")
+    time.sleep(0.2)
+
+
+def pick(name, rows=None):
+    click(row(name, rows))
+
+
+def press(*steps):
+    hand("keys", *steps)
+    time.sleep(0.2)
+
+
+def button(caption):
+    """A button of ours by what is on it: egui tells whoever reads the screen."""
+    def there():
+        return next((one for one in murci.named() if caption in one["says"] and one["box"][2] > 0), None)
+
+    return until(there, lambda: f"a button that says '{caption}', where there is {murci.words()}")
+
+
+def answer(caption):
+    box = button(caption)["box"]
+    time.sleep(0.3)
+    click(middle(button(caption)["box"] or box))
+
+
+def saved(meant, name="two.txt"):
+    file = PROJECT / name
+    press("cmd+s")
+    until(lambda: file.read_text(encoding="utf8") == meant, lambda: f"{meant!r} in {name}, which has {file.read_text(encoding='utf8')[:300]!r}")
+
+
+# ---- Finder
+
+
+def finder(folder):
+    """Finder on a folder of ours, beside Murci."""
+    script(
+        "on run argv",
+        'tell application "Finder"',
+        "activate",
+        "close every window",
+        "open (POSIX file (item 1 of argv) as alias)",
+        "delay 1",
+        "set current view of front window to icon view",
+        "set toolbar visible of front window to false",
+        f"set bounds of front window to {{{WIDTH + 20}, {TOP}, 1015, 560}}",
+        "end tell",
+        "end run",
+        args=[folder],
+    )
+    time.sleep(0.5)
+
+
+def finder_pick(path):
+    script("on run argv", 'tell application "Finder"', "activate", "select (POSIX file (item 1 of argv) as alias)", "end tell", "end run", args=[path])
+    time.sleep(0.5)
+
+
+def finder_picked():
+    lines = ['set said to ""', 'tell application "Finder"', "repeat with one in (get selection)", "set said to said & POSIX path of (one as alias) & linefeed", "end repeat", "end tell", "said"]
+    return sorted(script(*lines).splitlines())
+
+
+def finder_item(name):
+    """Where Finder draws one."""
+    pid = int(subprocess.run(["pgrep", "-x", "Finder"], capture_output=True, text=True).stdout.split()[0])
+
+    def there():
+        found = [one["box"] for one in hand("named", pid) if name in one["says"] and one["role"] in ("AXImage", "AXTextField", "AXStaticText", "AXIcon")]
+        return next((box for box in found if box[0] >= WIDTH and box[2] > 0), None)
+
+    return until(there, f"{name} in Finder's window")
+
+
+# ---- the checks
+
+
+@check("text is typed and saved, and a key held down repeats")
+def typed():
+    click(text())
+    press("text:héllo", "keep:e*8")
+    saved("hélloeeeeeeee\n")
+    press("cmd+z", "cmd+shift+z", "cmd+a", "cmd+c")
+    until(lambda: clipboard().rstrip("\n") == "hélloeeeeeeee", lambda: f"the text on the clipboard, which has {clipboard()!r}")
+    clear_clipboard("of another")
+    press("cmd+a", "cmd+v")
+    saved("of another\n")
+
+
+@check("Option writes what each layout has there")
+def layouts():
+    before = hand("layout")
+    click(text())
+    written = ""
+    try:
+        for layout, keys, says in [
+            ("US", ["alt+2", "alt+e", "e", "alt+n", "n"], "™éñ"),
+            ("Spanish-ISO", ["alt+2", "alt+3"], "@#"),
+            ("German", ["alt+l", "alt+5", "alt+8"], "@[{"),
+            ("French", ["q", "[", "e", "alt+5"], "aê{"),
+        ]:
+            hand("layout", f"com.apple.keylayout.{layout}")
+            time.sleep(0.8)
+            press("wait:100", *keys)
+            written += says
+    finally:
+        hand("layout", before)
+    time.sleep(0.5)
+    saved(written + "\n")
+
+
+@check("Korean and Japanese are composed")
+def composed():
+    before = hand("layout")
+    try:
+        for method, keys, says in [
+            ("com.apple.inputmethod.Korean.2SetKorean", ["d", "k", "s", "s", "u", "d", "enter"], "안녕"),
+            ("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese", ["n", "i", "h", "o", "n", "g", "o", "wait:500", "space", "wait:500", "enter"], "日本語"),
+        ]:
+            start()
+            click(text())
+            hand("layout", method)
+            time.sleep(2)
+            press(*keys)
+            # The key that ends a word may be the method's alone, or a line too.
+            time.sleep(0.5)
+            hand("layout", before)
+            press("cmd+s")
+            until(lambda: (PROJECT / "two.txt").read_text(encoding="utf8").rstrip("\n") == says, lambda: f"{says}, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
+            write(PROJECT / "two.txt", "")
+    finally:
+        hand("layout", before)
+
+
+@check("Ctrl+click opens the menu, on a row and in the text")
+def right_click():
+    clear_clipboard()
+    hand("mouse", row("three.txt"), "hold:ctrl", "click", "free:ctrl")
+    answer("Copy Name")
+    until(lambda: clipboard() == "three.txt", lambda: f"the name on the clipboard, which has {clipboard()!r}")
+    # What was held is not left so: this one is an ordinary click again.
+    click(tab(1))
+    murci.titled("three.txt")
+    hand("mouse", text(), "hold:ctrl", "click", "free:ctrl")
+    button("Paste")
+    press("escape")
+    hand("mouse", row("two.txt"), "right")
+    button("Copy Name")
+
+
+@check("Cmd+click takes one more row, and Reveal shows them all in Finder")
+def reveal():
+    pick(ODD)
+    hand("mouse", row("three.txt"), "hold:cmd", "click", "free:cmd")
+    press("f8")
+    meant = sorted(str(PROJECT / name) for name in (ODD, "three.txt"))
+    until(lambda: finder_picked() == meant, lambda: f"{meant} selected in Finder, which has {finder_picked()}", 20)
+
+
+@check("a file is opened with its application, and one that has none says so")
+def opened():
+    strange = "z.murci-no-such-kind"
+    (PROJECT / strange).write_bytes(b"\x00\x9f\x92\x96")
+    rows = [*ROWS, strange]
+    time.sleep(1)
+    before = {one["id"] for one in hand("windows")}
+    pick(ODD)
+    press("f6")
+
+    def there():
+        return next((one for one in hand("windows") if one["id"] not in before and one["pid"] != murci.pid and one["layer"] == 0 and one["name"].startswith("a, b")), None)
+
+    other = until(there, "another program's window of the file", 40)
+    subprocess.run(["kill", "-9", str(other["pid"])])
+    to_front()
+    pick(strange, rows)
+    press("f6")
+    murci.said("error: open: ", 20)
+    (PROJECT / strange).unlink()
+
+
+@check("a terminal is opened on a folder, and one that is not there says so")
+def terminal():
+    pick("inside")
+    press("f6")
+
+    def shells():
+        said = subprocess.run(["lsof", "-a", "-u", str(os.getuid()), "-d", "cwd", "-Fpcn"], capture_output=True, text=True).stdout
+        return re.findall(r"^p\d+\nc(.*)\n(?:f.*\n)?n" + re.escape(str(PROJECT / "inside")) + "$", said, re.M)
+
+    try:
+        until(shells, "a shell in the folder", 40)
+    finally:
+        subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
+    start(env={"TERMINAL": "No Such Terminal"})
+    pick("inside")
+    press("f6")
+    murci.said("error: open terminal: ", 20)
+
+
+@check("what is copied in Finder is pasted here, and the other way")
+def files():
+    write(DROP / "new.txt", "there")
+    finder(DROP)
+    finder_pick(DROP / "new.txt")
+    press("cmd+c")
+    until(lambda: "new.txt" in clipboard(), "the file on the clipboard")
+    to_front()
+    pick("inside")
+    press("cmd+v")
+    answer("Copy")
+    holds(PROJECT / "inside", ["new.txt"])
+    start()
+    pick(ODD)
+    press("cmd+c")
+    until(lambda: ODD in clipboard(), lambda: f"the row on the clipboard, which has {clipboard()!r}")
+    finder(DROP)
+    press("cmd+v")
+    holds(DROP, ["new.txt", ODD])
+
+
+@check("a file dropped from Finder is opened")
+def dropped():
+    write(DROP / "new.txt", "there")
+    finder(DROP)
+    hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", text(), "wait:300", text(), "wait:300", "up")
+    murci.titled("new.txt")
+    holds(DROP, ["new.txt"])
+
+
+@check("a tab dragged out is a window of its own, and closing it leaves the first")
+def torn():
+    hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
+    until(lambda: len(murci.windows()) == 2, "a second window")
+    until(lambda: {one["name"].split(" ")[0] for one in murci.windows()} == {"two.txt", "three.txt"}, "a file in each")
+    front = murci.windows()[0]["name"].split(" ")[0]
+    # Cmd+` is the system's own, and goes round the windows of a program.
+    press("cmd+`")
+    until(lambda: murci.windows()[0]["name"].split(" ")[0] != front, "the other window in front")
+    press("cmd+alt+w")
+    until(lambda: len(murci.windows()) == 1, "one window")
+    same(murci.windows()[0]["name"].split(" ")[0], front, "the window left")
+    click(text())
+    press("text:x")
+    saved("x\n", front)
+
+
+@check("the keys of a text field work in the dialog of the system")
+def dialog():
+    clear_clipboard()
+    click(text())
+    press("text:typed", "cmd+shift+alt+s", "wait:2500", "cmd+a", "text:panel name.txt", "cmd+a", "cmd+c")
+    until(lambda: clipboard() == "panel name.txt", lambda: f"the name on the clipboard, which has {clipboard()!r}")
+    press("cmd+x", "wait:200", "cmd+v", "wait:200", "enter")
+    until((PROJECT / "panel name.txt").exists, lambda: f"the file, and there is {os.listdir(PROJECT)}")
+    same((PROJECT / "panel name.txt").read_text(), "typed\n", "what was saved")
+    # Its menu went with it: the editor has these keys again.
+    murci.titled("panel")
+    press("cmd+a", "cmd+c")
+    until(lambda: clipboard().rstrip("\n") == "typed", lambda: f"the text on the clipboard, which has {clipboard()!r}")
+
+
+@check("the application is quit by its menu in the Dock, and asks when text would be lost")
+def dock():
+    start(app=True)
+    click(text())
+    press("text:kept")
+    dock_quit()
+    ended()
+    same((PROJECT / "two.txt").read_text(), "", "the file, which was not saved")
+    launch("two.txt", app=True)
+    saved("kept\n")
+    write(PROJECT / "two.txt", "y" * TOO_LONG + "\n")
+    start(app=True)
+    click(text())
+    press("text:mine")
+    dock_quit()
+    button("Quit")
+    press("escape")
+    time.sleep(1)
+    same(murci.is_running(), True, "whether it goes on after Escape")
+    press("cmd+q")
+    answer("Quit")
+    ended()
+
+
+def dock_quit():
+    script(
+        'tell application "System Events" to tell process "Dock"',
+        'set one to first UI element of list 1 whose name is "Murci"',
+        'perform action "AXShowMenu" of one',
+        "delay 1",
+        'click menu item "Quit" of menu 1 of one',
+        "end tell",
+    )
+
+
+@check("the end of the session is not held up by a question")
+def session_ends():
+    write(PROJECT / "two.txt", "y" * TOO_LONG + "\n")
+    start()
+    click(text())
+    press("text:mine")
+    hand("quit", murci.pid, "logo")
+    ended()
+    same("two.txt" in (USER / "session/session.json").read_text(), True, "whether the session was written")
+
+
+@check("a window left off every screen comes into sight")
+def off_screen():
+    start(geometry={"x": 9000, "y": 7000, "w": WIDTH, "h": HEIGHT, "maximized": False})
+    _, _, wide, high = hand("screen")[0]
+
+    def in_sight():
+        left, top, w, h = murci.windows()[0]["box"]
+        return 0 <= left < wide - 100 and 0 <= top < high - 100
+
+    until(in_sight, lambda: f"it to be on the screen of {wide}x{high}, and it is at {murci.windows()[0]['box']}")
+
+
+@check("a setting that needs another start keeps what was typed")
+def restarted():
+    click(text())
+    press("text:typed")
+    pid = murci.pid
+    write(USER / "settings/settings.json", {"window_decorations": True})
+    until(lambda: any(one["kind"] == "AXCloseButton" for one in murci.named()), "a window with a title bar", 40)
+    murci.titled("two.txt", 30)
+    same(murci.pid, pid, "the process")
+    same(len(murci.windows()), 1, "the number of windows")
+    to_front()
+    click(spot(200, 430))
+    press("cmd+down", "text: more")
+    saved("typed more\n")
+
+
+@check("what goes wrong with nobody reading is in log.txt")
+def logged():
+    start(app=True, session="{ this is no session", tabs=("",), files=[PROJECT / "two.txt"])
+    log = USER / "log.txt"
+    until(lambda: log.exists() and "session: " in log.read_text(), lambda: f"the session's error in log.txt, which {'has ' + repr(log.read_text()) if log.exists() else 'is not there'}")
+
+
+@check("Finder gives files to the application, closed and running")
+def application():
+    start(app=True, session={}, tabs=(ODD,), files=[PROJECT / ODD])
+    open_app([PROJECT / "three.txt"])
+    murci.titled("three.txt")
+    same(len(apps()), 1, "the number of Murcis")
+    # A launch from a terminal goes to the same one.
+    again("two.txt")
+    # And a folder, which is one more to work in.
+    open_app([DROP])
+    time.sleep(2)
+    to_front()
+    press("cmd+q")
+    ended()
+    same(str(DROP) in (USER / "session/session.json").read_text(), True, "whether the folder was taken")
+
+
+def again(name):
+    """Another launch, which hands its file over and ends."""
+    done = subprocess.run([MURCI, str(PROJECT / name)], env={**os.environ, **ours()}, timeout=20)
+    same(done.returncode, 0, "what the second launch ended with")
+    murci.titled(name)
+
+
+def tools(shell_path):
+    """What a user's shell adds to PATH, and a tool of theirs that is there."""
+    bin, home = PLACE / "bin", PLACE / "home"
+    for folder in (bin, home):
+        folder.mkdir(exist_ok=True)
+    write(bin / "murci-mark", '#!/bin/sh\nlocale charmap > "$1.marked"\n')
+    (bin / "murci-mark").chmod(0o755)
+    write(home / ".zprofile", f"export PATH={shell_path.format(bin=bin)}\n")
+    return {"SHELL": "/bin/zsh", "ZDOTDIR": str(home)}
+
+
+@check("started from Finder it has the PATH of the login shell")
+def login():
+    env = tools("{bin}:$PATH")
+    start(app=True, env=env, settings={"tools": [{"name": "Mark", "argv": ["murci-mark", "{path}"]}]})
+    pick("three.txt")
+    press("f9")
+    marked = PROJECT / "three.txt.marked"
+    until(lambda: marked.exists() and marked.read_text(), lambda: f"what the tool makes, and Murci says {murci.words()}")
+    same(marked.read_text(), "UTF-8\n", "what a tool takes text for")
+    marked.unlink()
+
+
+@check("the window is resized by its edges, moved by its bar, and fills the screen and back")
+def shapes():
+    def box():
+        return murci.windows()[0]["box"]
+
+    def is_near(now, meant):
+        return all(abs(one - other) <= 16 for one, other in zip(now, meant))
+
+    left, top, wide, high = box()
+    hand("mouse", f"to:{left + wide - 2},{top + 300}", "down", f"to:{left + wide + 98},{top + 300}", "wait:200", "up")
+    until(lambda: is_near(box(), [left, top, wide + 100, high]), lambda: f"it to be 100 wider than {[left, top, wide, high]}, and it is {box()}")
+    hand("mouse", bar(), "down", f"to:{left + 430},{top + 65}", "wait:200", "up")
+    until(lambda: is_near(box(), [left + 100, top + 50, wide + 100, high]), lambda: f"it to be moved, and it is {box()}")
+    was = box()
+    press("ctrl+cmd+f")
+    screen = hand("screen")[0]
+    until(lambda: box()[2] == screen[2] and box()[3] >= screen[3] - 40, lambda: f"it to fill {screen}, and it is {box()}")
+    time.sleep(1.5)
+    press("text:full")
+    press("ctrl+cmd+f")
+    until(lambda: is_near(box(), was), lambda: f"it to be back at {was}, and it is {box()}")
+    time.sleep(1.5)
+    saved("full\n")
+
+
+@check("minimized and hidden, it comes back")
+def away():
+    def is_shown():
+        return bool(murci.windows()) and murci.windows()[0]["shown"]
+
+    press("cmd+m")
+    until(lambda: not is_shown(), "it to be minimized")
+    again("three.txt")
+    until(is_shown, "it to come back for a file")
+    to_front()
+    press("cmd+h")
+    until(lambda: not is_shown(), "it to be hidden")
+    to_front()
+    until(is_shown, "it to be back")
+
+
+@check("a row deleted is in the Trash")
+def trashed():
+    name = f"murci {os.getpid()}.txt"
+    write(PROJECT / name, "text")
+    time.sleep(1)
+    pick(name, ["project", "inside", ODD, name, "three.txt", "two.txt"])
+    press("cmd+backspace")
+    answer("Move to Trash")
+    holds(PROJECT, ROWS[1:])
+    kept = Path.home() / ".Trash" / name
+    until(kept.exists, "the file in the Trash")
+    kept.unlink()
+
+
+def as_root(*command, given=None):
+    done = subprocess.run(["sudo", "-n", *command], input=given, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, f"sudo {command}: {done.stderr.strip()}"
+    return done.stdout
+
+
+@check("what only an administrator may write is written by one, or it is said")
+def administrator():
+    right = "system.privilege.admin"
+    before = as_root("security", "authorizationdb", "read", right)
+    file = PROJECT / "two.txt"
+    try:
+        as_root("chown", "root", str(file))
+        as_root("chmod", "644", str(file))
+        click(text())
+        press("text:x", "cmd+s")
+        answer("Cancel")
+        same(file.read_text(), "", "the file")
+        # Without a person to type a password, it is the system that says no and yes.
+        as_root("security", "authorizationdb", "write", right, "deny")
+        press("cmd+s")
+        answer("Save as Administrator")
+        murci.said("error: ", 30)
+        same(file.read_text(), "", "the file")
+        as_root("security", "authorizationdb", "write", right, "allow")
+        press("cmd+s")
+        answer("Save as Administrator")
+        until(lambda: file.read_text() == "x\n", lambda: f"the text, and Murci says {murci.words()}", 30)
+        same((file.stat().st_uid, file.stat().st_mode & 0o777), (0, 0o644), "whose it is")
+    finally:
+        as_root("security", "authorizationdb", "write", right, given=before)
+        as_root("chown", str(os.getuid()), str(file))
+
+
+@check("a folder of another machine is followed, saved in and has no Trash")
+def share():
+    # This one, over the network it has with itself; and not under /Volumes.
+    shared, at = Path("/private/tmp/murci-shared"), PLACE / "nas"
+    exports = Path("/etc/exports")
+    before = exports.read_text() if exports.exists() else None
+    shutil.rmtree(shared, ignore_errors=True)
+    shutil.copytree(PROJECT, shared / "project")
+    at.mkdir(exist_ok=True)
+    try:
+        as_root("tee", str(exports), given=f"{shared} -mapall={os.getuid()}:{os.getgid()} 127.0.0.1\n")
+        as_root("nfsd", "start")
+        until(lambda: str(shared) in subprocess.run(["showmount", "-e", "127.0.0.1"], capture_output=True, text=True).stdout, "the folder to be shared", 20)
+        as_root("mount", "-t", "nfs", "-o", "resvport,nolocks", f"127.0.0.1:{shared}", str(at))
+        there = shared / "project"
+        start(root=at / "project")
+        click(text())
+        press("text:x", "cmd+s")
+        until(lambda: (there / "two.txt").read_text() == "x\n", lambda: f"the text, and Murci says {murci.words()}", 30)
+        # By the other machine, which this one is told nothing of.
+        write(there / "two.txt", "of the other\n")
+        (there / "three.txt").unlink()
+        # A minute is what it may remember of a file.
+        time.sleep(1)
+        until(lambda: copied() == "of the other", "the text of the other machine", 90)
+        pick(ODD)
+        press("cmd+backspace")
+        answer("Move to Trash")
+        answer("Delete Permanently")
+        until(lambda: sorted(os.listdir(there)) == ["inside", "two.txt"], lambda: f"it to be gone, and there is {os.listdir(there)}")
+    finally:
+        stop()
+        subprocess.run(["sudo", "-n", "umount", "-f", str(at)], capture_output=True)
+        subprocess.run(["sudo", "-n", "nfsd", "stop"], capture_output=True)
+        as_root("tee", str(exports), given=before) if before is not None else as_root("rm", "-f", str(exports))
+
+
+def copied():
+    clear_clipboard()
+    click(text())
+    press("cmd+a", "cmd+c")
+    time.sleep(0.5)
+    return clipboard().rstrip("\n")
+
+
+# Last: what it takes away, other checks may need.
+@check("without Apple's tools nothing offers to install them")
+def no_tools():
+    def offers():
+        return subprocess.run(["pgrep", "-f", "Install Command Line Developer Tools"], capture_output=True).returncode == 0
+
+    subprocess.run(["git", "init", "-q", str(PROJECT)], check=True)
+    subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
+    env = tools("/usr/bin:/bin")
+    held = [Path(at) for at in ("/var/db/xcode_select_link", "/Applications/Xcode.app", "/Library/Developer/CommandLineTools") if os.path.lexists(at)]
+    try:
+        for at in held:
+            as_root("mv", str(at), f"{at}.away")
+        same(subprocess.run(["xcode-select", "-p"], capture_output=True).returncode != 0, True, "whether the tools are gone")
+        start(app=True, env=env)
+        click(text())
+        press("text:x")
+        saved("x\n")
+        pick("three.txt", ["project", ".git", *ROWS[1:]])
+        press("f7")
+        time.sleep(3)
+        same(offers(), False, "whether it was offered")
+        same(murci.is_running(), True, "whether Murci runs")
+        # That it would have been noticed: git itself does offer them.
+        subprocess.run(["/usr/bin/git", "--version"], capture_output=True, timeout=30)
+        until(offers, "what git itself offers", 20)
+    finally:
+        subprocess.run(["pkill", "-f", "Install Command Line Developer Tools"], capture_output=True)
+        for at in held:
+            as_root("mv", f"{at}.away", str(at))
+        shutil.rmtree(PROJECT / ".git", ignore_errors=True)
+
+
+def main():
+    run = failed = 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    for name, does in CHECKS.items():
+        if ONLY.lower() not in name.lower():
+            continue
+        run += 1
+        begun = time.monotonic()
+        try:
+            for folder in (PROJECT, DROP):
+                shutil.rmtree(folder, ignore_errors=True)
+            (PROJECT / "inside").mkdir(parents=True)
+            DROP.mkdir()
+            for file in ROWS[2:]:
+                write(PROJECT / file, "")
+            start()
+            does()
+            print(f"ok     {name} ({time.monotonic() - begun:.0f} s)", flush=True)
+        except Exception as why:
+            failed += 1
+            line = next((at.lineno for at in reversed(traceback.extract_tb(why.__traceback__)) if at.name == does.__name__), 0)
+            print(f"FAILED {name}: {type(why).__name__}: {why} (line {line})", flush=True)
+            picture(name)
+    stop()
+    subprocess.run(["killall", "Finder"], capture_output=True)
+    print(f"{run - failed} of {run} right." if run else f"No check is called '{ONLY}'.")
+    return 0 if run and not failed else 1
+
+
+def picture(name):
+    """For whoever reads why it failed; `mac.yml` keeps them."""
+    folder = Path("target/desktop-mac")
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["screencapture", "-x", str(folder / (re.sub(r"\W+", "-", name) + ".png"))], capture_output=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

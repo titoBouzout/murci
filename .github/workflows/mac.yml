@@ -5,10 +5,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      probe:
-        description: Also install from source, and say what this Mac's desktop allows
-        type: boolean
 
 permissions:
   contents: read
@@ -52,13 +48,19 @@ jobs:
       - if: '!cancelled()'
         run: make mac
       - if: '!cancelled()'
+        run: make dialogs
+      - if: '!cancelled()'
         run: make servers
       - if: '!cancelled()'
         run: make languagetool
 
-  probe:
-    if: inputs.probe
+  # The editor itself, its windows, and what Finder and the Dock do with it.
+  desktop:
     runs-on: macos-latest
+    env:
+      # Sooner built, and as fast as a window drawn without a graphics card can be.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -68,12 +70,42 @@ jobs:
       # As README.md has it, from a clean copy.
       - run: ./install.sh INSTALL_DIR="$RUNNER_TEMP/murci"
       - run: make app
-      - run: tools/mac-probe/probe.sh "$RUNNER_TEMP/murci/murci" "$PWD/target/Murci.app"
-      # For numbers to compare with: a runner is too noisy to hold anything to them.
-      - if: '!cancelled()'
-        run: make bench bench-frame bench-search
-      - if: '!cancelled()'
+      - run: plutil -lint target/Murci.app/Contents/Info.plist && codesign --verify --strict target/Murci.app
+      - run: make desktop-mac INSTALL_DIR="$RUNNER_TEMP/murci"
+      - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: probe
-          path: target/probe
+          name: desktop
+          path: target/desktop-mac
+          if-no-files-found: ignore
+
+  # Temporary: every new test is seen to fail with what it covers broken.
+  breaks:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [a, b, c, lang]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests ${{ matrix.set }}
+
+  desktop-breaks:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [d, e]
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 tools/breaks.py apply ${{ matrix.set }}
+      - run: make app
+      - run: python3 tools/breaks.py restore ${{ matrix.set }}
+      - run: python3 tools/breaks.py desktop ${{ matrix.set }} "$PWD/target/release/murci" "$PWD/target/Murci.app"

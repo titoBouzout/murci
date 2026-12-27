@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows x11 administrator app mac servers languagetool open-with bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test desktop-windows x11 administrator app mac servers languagetool dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -141,13 +141,15 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 	sed "s|@VERSION@|$$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)|" assets/desktop/Info.plist > $(APP)/Contents/Info.plist
 	@if [ "$$(uname -s)" = "Darwin" ]; then codesign --force --sign - $(APP); fi
 
-open-with: app ## Finder's Open With, the Dock and the dialogs' menu, on a Mac — opens a window; close other Murcis first
-	$(BUDGET) $(CLIPBOARD_BUDGET) "open-with" $(CARGO) test -- --ignored --test-threads=1 finder_opens_files the_edit_menu_is
+dialogs: ## on a Mac, the menu a file dialog needs and the message there is without a window — opens one
+	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 the_edit_menu_is what_kept_a_window
 
-# Disks of other kinds are made and mounted out of sight, and what is deleted is
-# looked for in the Trash and taken out of it again.
+desktop-mac: ## Murci on a Mac's desktop, only on GitHub's — ONLY=drag narrows it; after `make install app`
+	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-mac" tools/desktop-mac/run.sh "$(INSTALL_DIR)/$(BIN)" "$(CURDIR)/$(APP)" "$(ONLY)"
+
 mac: ## what only a Mac has: its Trash, and disks of other kinds
 	$(BUDGET) $(CLIPBOARD_BUDGET) "mac" $(CARGO) test -- --ignored --test-threads=1 --nocapture on_a_mac
+	env -u LANG -u LC_ALL -u LC_CTYPE $(BUDGET) $(CLIPBOARD_BUDGET) "mac" $(CARGO) test -- a_program_is_told_that
 
 # In a folder of their own, so that what is installed here is left alone.
 servers: ## installs a server of each kind from the network and talks to it

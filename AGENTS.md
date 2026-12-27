@@ -175,7 +175,7 @@ Never take a screenshot, synthesise input (`xdotool`, `ydotool`, `wtype`,
 the tests and reading the code; reason about layout at the widget, in a
 comment. Report what you could not check ("built, installed, not looked at").
 `make run` is fine when the user asks for it.
-`make desktop-windows` moves a mouse and types, on another machine and never here.
+`make desktop-windows` and `make desktop-mac` move a mouse and type, on another machine and never here.
 
 ## The tenth hard rule: Enter never destroys anything
 
@@ -305,7 +305,7 @@ holder.
 3. **`make check` is the gate**: clippy over every target (no new warnings),
    `make test`, and the syntax tests when relevant. **No test may touch the
    clipboard** outside `make clipboard`, **nor ask the user for anything** (a password)
-   outside `make administrator`, **nor open a window** outside `make open-with`; such tests are `#[ignore]`d.
+   outside `make administrator`, **nor open a window** outside `make dialogs`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
    files on the clipboard, Super, a Mac's Control-click, saying a copy failed, which window of the system a viewport is, where a key was struck), `vendor/winit` (Wayland `wl_data_device` both
    ways, `xdg-session-management-v1`, the activation token, the files Finder opens the program with) and
@@ -333,7 +333,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), mac-probe/ (what a Mac of GitHub's allows: `mac.yml`, by hand), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
