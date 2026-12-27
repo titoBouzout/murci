@@ -44,7 +44,7 @@ BREAKS = [
     ("b", "src/state/files.rs", "is_back = std::mem::take(&mut doc.gone) && disk.is_some() && doc.disk == disk;", "is_back = std::mem::take(&mut doc.gone) && disk.is_none();", ["a_disk_taken_out_takes_no_text_with_it"]),
     ("b", FS, ".write(true).create_new(true).open(path)", ".write(true).create(true).truncate(true).open(path)", ["a_name_taken_in_other_letters_is_taken"]),
 
-    ("c1", D, "    drop(open);\n    let beside", "    if true { return through(&std::fs::File::create(&target)?, &write); }\n    drop(open);\n    let beside", ["a_disk_taken_out_in_the_middle_of_a_save_has_the_old_text"]),
+    ("c1", D, "    drop(open);\n    let beside", "    drop(open);\n    std::fs::File::create(&target)?;\n    let beside", ["a_disk_taken_out_in_the_middle_of_a_save_has_the_old_text"]),
     ("c2", "src/workers/delete.rs", "    in_the_trash(path).map_err(|why| match why {", "    in_the_trash(path).or(Ok(())).map_err(|why: trash::Error| match why {", ["on_a_disk_that_is_only_read_nothing_is_lost"]),
     ("c3", FS, "            delete::any(from)\n", "            Ok(())\n", ["what_is_copied_arrives_on_every_kind_of_disk"]),
     ("c4", D, "= std::fs::canonicalize(path)?;", "= path.metadata().map(|_| path.to_path_buf())?;", ["a_file_is_one_whatever_its_capitals_and_accents", "a_file_renamed_to_another_spelling_is_followed"]),

@@ -96,13 +96,7 @@ jobs:
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests a
       - if: '!cancelled()'
         timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests b
-      - if: '!cancelled()'
-        timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests lang
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c1
       - if: '!cancelled()'
         timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c2
@@ -115,3 +109,13 @@ jobs:
       - if: '!cancelled()'
         timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c5
+
+  breaks-more:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c1

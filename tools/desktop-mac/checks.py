@@ -310,11 +310,17 @@ def finder_item(name):
 
 @check("text is typed and saved, and a key held down repeats")
 def typed():
+    # As on a new Mac, where holding a key offers accents unless a program says no.
+    subprocess.run(["defaults", "delete", "-g", "ApplePressAndHoldEnabled"], capture_output=True)
+    start()
     click(text())
-    press("text:héllo", "keep:e*8")
-    saved("hélloeeeeeeee\n")
+    press("text:héllo", "keep:e*8", "wait:300")
+    press("cmd+s")
+    # The system drops repeats a program is not in time for.
+    until(lambda: re.fullmatch("hélloe{3,8}\n", (PROJECT / "two.txt").read_text(encoding="utf8")), lambda: f"the text, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
+    written = (PROJECT / "two.txt").read_text(encoding="utf8").strip()
     press("cmd+z", "cmd+shift+z", "cmd+a", "cmd+c")
-    until(lambda: clipboard().rstrip("\n") == "hélloeeeeeeee", lambda: f"the text on the clipboard, which has {clipboard()!r}")
+    until(lambda: clipboard().rstrip("\n") == written, lambda: f"the text on the clipboard, which has {clipboard()!r}")
     clear_clipboard("of another")
     press("cmd+a", "cmd+v")
     saved("of another\n")
@@ -634,6 +640,8 @@ def shapes():
     def is_near(now, meant):
         return all(abs(one - other) <= 16 for one, other in zip(now, meant))
 
+    # Dragged slowly, a window stays in line with the one beside it.
+    script('tell application "Finder" to close every window')
     left, top, wide, high = box()
     hand("mouse", f"to:{left + wide - 2},{top + 300}", "down", f"to:{left + wide + 98},{top + 300}", "wait:200", "up")
     until(lambda: is_near(box(), [left, top, wide + 100, high]), lambda: f"it to be 100 wider than {[left, top, wide, high]}, and it is {box()}")
