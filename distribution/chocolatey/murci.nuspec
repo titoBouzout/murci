@@ -5,7 +5,7 @@
     <version>@VERSION@</version>
     <title>Murci</title>
     <authors>Tito Bouzout</authors>
-    <owners>titoBouzout</owners>
+    <owners>titob</owners>
     <projectUrl>https://murci.quack.uy</projectUrl>
     <projectSourceUrl>https://github.com/titoBouzout/murci</projectSourceUrl>
     <packageSourceUrl>https://github.com/titoBouzout/murci/tree/master/distribution/chocolatey</packageSourceUrl>
