@@ -661,10 +661,84 @@ def away():
     again("three.txt")
     until(is_shown, "it to come back for a file")
     to_front()
+    was = murci.windows()[0]["box"]
     press("cmd+h")
     until(lambda: not is_shown(), "it to be hidden")
+    again("two.txt")
+    until(is_shown, "it to come back for a file")
+    same(murci.windows()[0]["box"], was, "where it is")
+
+
+@check("with one window minimized the other goes on, and the first comes back where it was")
+def one_away():
+    hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
+    until(lambda: len(murci.windows()) == 2, "a second window")
+
+    def first():
+        return murci.window("two.txt")
+
+    was = first()["box"]
+    script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of (first window whose name starts with "two.txt") to true')
+    until(lambda: not first()["shown"], "the first to be minimized")
     to_front()
-    until(is_shown, "it to be back")
+    until(lambda: murci.windows()[0]["name"].startswith("three.txt"), "the second in front")
+    click(text())
+    press("text:x")
+    saved("x\n", "three.txt")
+    script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of (first window whose name starts with "two.txt") to false')
+    until(lambda: first()["shown"], "the first to be back")
+    time.sleep(1)
+    same(first()["box"], was, "where it is")
+
+
+@check("it wears the light or the dark look, as the system does")
+def looks():
+    def dark(is_dark=None):
+        said = "get dark mode" if is_dark is None else f"set dark mode to {str(is_dark).lower()}"
+        return script(f'tell application "System Events" to tell appearance preferences to {said}') == "true"
+
+    def light():
+        """How light the page is, of 255."""
+        left, top, *_ = murci.windows()[0]["box"]
+        shot = PLACE / "page.bmp"
+        subprocess.run(["screencapture", "-x", "-t", "bmp", f"-R{left + 200},{top + 400},8,8", str(shot)], check=True)
+        pixels = shot.read_bytes()[-128:]
+        return sum(pixels) / len(pixels)
+
+    before = dark()
+    start(settings={"appearance": "system"})
+    try:
+        for is_dark in (True, False, True):
+            dark(is_dark)
+            until(lambda: (light() < 128) == is_dark, lambda: f"the {'dark' if is_dark else 'light'} look, and the page is {light()}")
+    finally:
+        dark(before)
+
+
+@check("on a disk that is only read it keeps its files in the home folder")
+def read_only():
+    home, image, at = PLACE / "home", PLACE / "murci.dmg", PLACE / "image"
+    shutil.rmtree(home, ignore_errors=True)
+    home.mkdir()
+    subprocess.run(["hdiutil", "create", "-quiet", "-ov", "-format", "UDRO", "-srcfolder", APP, "-volname", "Murci", str(image)], check=True, timeout=120)
+    stop()
+    subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(at), str(image)], check=True, timeout=60)
+    try:
+        inside = at / "Murci.app/Contents/MacOS/murci"
+        if not inside.exists():
+            inside = at / "Contents/MacOS/murci"
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("MURCI_", "XDG_"))}
+        child = subprocess.Popen([str(inside), str(PROJECT / "two.txt")], cwd=at, env={**env, "HOME": str(home)}, stdin=subprocess.DEVNULL)
+        global murci
+        murci = Murci(child.pid, child)
+        murci.titled("two.txt", 60)
+        to_front()
+        press("cmd+q")
+        ended()
+        until((home / ".config/murci/session/session.json").exists, lambda: f"the session, and there is {[str(one) for one in home.rglob('*')][:20]}")
+    finally:
+        stop()
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", str(at)], check=True, timeout=60)
 
 
 @check("what is typed right before the window goes is written down")

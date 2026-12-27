@@ -668,7 +668,8 @@ fn bring_into_sight(ctx: &egui::Context, viewport: egui::ViewportId) {
         let on = i.viewport();
         on.outer_rect.is_some() && on.monitor_size.is_none() && !on.minimized.unwrap_or(false)
     });
-    if is_lost {
+    // Nor is a window of a hidden application on any screen.
+    if is_lost && !on_macos::is_hidden() {
         // Under the menu bar of the first screen.
         ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(egui::pos2(40.0, 40.0)));
     }
@@ -1252,6 +1253,9 @@ impl eframe::App for App {
         winit::platform::wayland::set_activation_token(activation);
         if let Some(id) = state.should_raise.take() {
             let viewport = viewport_of(state, id);
+            // Of a hidden application no window can be focused either.
+            #[cfg(target_os = "macos")]
+            on_macos::unhide();
             // Un-minimize first: a window nobody can see cannot usefully be
             // focused, and on X11, Windows and macOS this is the half that
             // brings it back onto the screen.

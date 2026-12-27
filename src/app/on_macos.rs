@@ -6,6 +6,8 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use crossbeam_channel::Sender;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
 use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSString, NSUserDefaults};
 
 use crate::launch::{Launch, Named};
@@ -51,6 +53,17 @@ pub fn say(title: &str, text: &str) {
     command.args(script.iter().flat_map(|line| ["-e", line])).args([title, text]);
     if let Err(why) = command.status() {
         eprintln!("osascript: {why}");
+    }
+}
+
+/// Whether the user hid the application, with ⌘H or from the Dock.
+pub fn is_hidden() -> bool {
+    MainThreadMarker::new().is_some_and(|main| NSApplication::sharedApplication(main).isHidden())
+}
+
+pub fn unhide() {
+    if let Some(main) = MainThreadMarker::new().filter(|_| is_hidden()) {
+        NSApplication::sharedApplication(main).unhide(None);
     }
 }
 

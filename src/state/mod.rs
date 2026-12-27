@@ -111,23 +111,19 @@ use filetree::Place;
 /// far.
 fn ask_the_desktop(actions: &crossbeam_channel::Sender<Action>, dialog: impl FnOnce() + Send + 'static) {
     #[cfg(test)]
-    {
-        let _ = actions;
-        drop(dialog);
-        dialogs_asked().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dialogs_asked().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if cfg!(test) {
+        return;
     }
-    #[cfg(not(test))]
-    {
-        let _actions = actions.clone();
-        std::thread::spawn(move || {
-            #[cfg(target_os = "linux")]
-            crate::workers::os::dialogs::show(&_actions, dialog);
-            #[cfg(target_os = "macos")]
-            crate::workers::os::macos::show(dialog);
-            #[cfg(windows)]
-            dialog();
-        });
-    }
+    let _actions = actions.clone();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        crate::workers::os::dialogs::show(&_actions, dialog);
+        #[cfg(target_os = "macos")]
+        crate::workers::os::macos::show(dialog);
+        #[cfg(windows)]
+        dialog();
+    });
 }
 
 /// How many native dialogs the tests have asked for. See `ask_the_desktop`.
