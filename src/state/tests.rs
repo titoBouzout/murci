@@ -12384,8 +12384,7 @@ fn main(el: DOMElement)
     fn results_over(open_text: &str, closed_text: &str) -> (AppState, Workers, crossbeam_channel::Receiver<Action>, TabId, TabId, PathBuf, PathBuf) {
         let (w, rx) = Workers::new();
         let mut state = AppState::default();
-        let root = crate::testing::temp_root().join(format!("te-linked-{}-{}", std::process::id(), closed_text.len()));
-        let _ = crate::workers::delete::dir_all(&root);
+        let root = crate::testing::temp_path("te-linked");
         std::fs::create_dir_all(&root).unwrap();
         let open = root.join("open.rs");
         let closed = root.join("closed.rs");

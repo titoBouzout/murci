@@ -699,11 +699,16 @@ def away():
     again("three.txt")
     until(is_shown, "it to come back for a file")
     to_front()
+    # Away from where one that was lost is put.
+    script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set position of (first window whose name starts with "three.txt") to {{90, 120}}')
+    until(lambda: murci.windows()[0]["box"][:2] == [90, 120], lambda: f"it to be moved, and it is {murci.windows()[0]['box']}")
+    time.sleep(1)
     was = murci.windows()[0]["box"]
     press("cmd+h")
     until(lambda: not is_shown(), "it to be hidden")
     again("two.txt")
     until(is_shown, "it to come back for a file")
+    time.sleep(1)
     same(murci.windows()[0]["box"], was, "where it is")
 
 
