@@ -425,6 +425,30 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
     }
 }
 
+/// Preferences and unsaved work, written down once they stop changing.
+fn write_what_paused(ctx: &egui::Context, state: &mut AppState, workers: &Workers) {
+        // Still moving? Come back when the write would be due, or a zoom that
+        // ends the frame it started in is never written at all.
+        if let Some(left) = state.sync_settings(workers) {
+            ctx.request_repaint_after(left);
+        }
+        // Work that is nowhere but in memory, written down as it pauses.
+        match state.journal_due() {
+            Ok(session) => {
+                let tx = workers.actions.clone();
+                let session = named(*session);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
+                    if let Err(err) = session.journal() {
+                        task.fail(format!("session: {err}"));
+                    }
+                    let _ = tx.send(Action::Journaled);
+                });
+            }
+            Err(Some(left)) => ctx.request_repaint_after(left),
+            Err(None) => {}
+        }
+}
+
 /// Dress egui's own frames — menus, tooltips, the shadow under a popup — in
 /// the editor's colours.
 ///
@@ -731,12 +755,25 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Before each frame, and in place of one while nothing of the window shows.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         if on_windows::is_ending() {
             self.write_everything();
         }
+        if ctx.input(|i| i.viewport().visible()) != Some(false) {
+            return;
+        }
+        write_what_paused(ctx, &mut self.state, &self.workers);
+        // A file handed over or a quit would wait there until the window is back.
+        if !self.inbox.is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         let App {
             state,
             workers,
@@ -1059,26 +1096,7 @@ impl eframe::App for App {
         // the file disagreed for the whole session, so anything that re-read
         // `settings.json` in between put the file's answer back over the
         // user's. See the sixth rule in AGENTS.md.
-        // Still moving? Come back when the write would be due, or a zoom that
-        // ends the frame it started in is never written at all.
-        if let Some(left) = state.sync_settings(workers) {
-            ctx.request_repaint_after(left);
-        }
-        // Work that is nowhere but in memory, written down as it pauses.
-        match state.journal_due() {
-            Ok(session) => {
-                let tx = workers.actions.clone();
-                let session = named(*session);
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
-                    if let Err(err) = session.journal() {
-                        task.fail(format!("session: {err}"));
-                    }
-                    let _ = tx.send(Action::Journaled);
-                });
-            }
-            Err(Some(left)) => ctx.request_repaint_after(left),
-            Err(None) => {}
-        }
+        write_what_paused(&ctx, state, workers);
         // A scheme asked for since the last frame, read off this thread.
         state.sync_scheme(workers);
         state.sync_icon(workers);

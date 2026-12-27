@@ -97,7 +97,7 @@ class Murci:
 
     def windows(self):
         """Those a person would call one, the frontmost first."""
-        return [one for one in hand("windows") if one["pid"] == self.pid and one["layer"] == 0 and one["box"][2] > 300]
+        return [one for one in hand("windows") if one["pid"] == self.pid and one["layer"] == 0 and one["name"]]
 
     def window(self, title=""):
         return next((one for one in self.windows() if one["name"].startswith(title)), None)
@@ -337,7 +337,8 @@ def layouts():
     finally:
         hand("layout", before)
     time.sleep(0.5)
-    saved(written + "\n")
+    # A bracket is closed as it is typed.
+    saved(written + "}}]\n")
 
 
 @check("Korean and Japanese are composed")
@@ -660,6 +661,28 @@ def away():
     until(is_shown, "it to be back")
 
 
+@check("what is typed right before the window goes is written down")
+def journaled():
+    click(text())
+    press("text:only here", "cmd+m")
+    until(lambda: not murci.windows()[0]["shown"], "it to be minimized")
+    session = USER / "session/session.json"
+    until(lambda: "only here" in session.read_text(), "the text in the session", 25)
+
+
+@check("minimized, it is quit and asks what it has to")
+def quit_away():
+    write(PROJECT / "two.txt", "y" * TOO_LONG + "\n")
+    start(app=True)
+    click(text())
+    press("text:mine", "cmd+m")
+    until(lambda: not murci.windows()[0]["shown"], "it to be minimized")
+    dock_quit()
+    until(lambda: murci.windows()[0]["shown"], "it to come back and ask")
+    answer("Quit")
+    ended()
+
+
 @check("a row deleted is in the Trash")
 def trashed():
     name = f"murci {os.getpid()}.txt"
@@ -737,7 +760,7 @@ def share():
         press("cmd+backspace")
         answer("Move to Trash")
         answer("Delete Permanently")
-        until(lambda: sorted(os.listdir(there)) == ["inside", "two.txt"], lambda: f"it to be gone, and there is {os.listdir(there)}")
+        until(lambda: sorted(os.listdir(there)) == ["inside", "two.txt"], lambda: f"it to be gone, and there is {os.listdir(there)}, and Murci says {murci.words()}")
     finally:
         stop()
         subprocess.run(["sudo", "-n", "umount", "-f", str(at)], capture_output=True)
@@ -762,11 +785,12 @@ def no_tools():
     subprocess.run(["git", "init", "-q", str(PROJECT)], check=True)
     subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
     env = tools("/usr/bin:/bin")
-    held = [Path(at) for at in ("/var/db/xcode_select_link", "/Applications/Xcode.app", "/Library/Developer/CommandLineTools") if os.path.lexists(at)]
+    held = [Path(at) for at in ("/var/db/xcode_select_link", "/Library/Developer/CommandLineTools", *Path("/Applications").glob("Xcode*.app")) if os.path.lexists(at)]
     try:
         for at in held:
             as_root("mv", str(at), f"{at}.away")
-        same(subprocess.run(["xcode-select", "-p"], capture_output=True).returncode != 0, True, "whether the tools are gone")
+        left = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True)
+        assert left.returncode, f"the tools are not gone: {left.stdout}"
         start(app=True, env=env)
         click(text())
         press("text:x")

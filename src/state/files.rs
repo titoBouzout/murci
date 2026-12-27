@@ -359,6 +359,8 @@ impl AppState {
             )
             .about(lost),
         );
+        // Asked from the Dock or the task bar, the window may be minimized.
+        self.should_raise = Some(self.window);
     }
 
     /// Whether a write of this file is on its way to the disk.
