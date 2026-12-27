@@ -294,7 +294,8 @@ A release is the one before it with the last number one higher: `1.0.0`, `1.0.1`
 … `1.0.9`, `1.0.10`, … `1.0.100`. **Never raise the first two, never go back to
 zero and never skip one**, whatever the release holds: the last number is the
 count of releases made. A tag is never moved or used again; what is wrong in a
-release is put right in the next. How one is made is in `distribution/README.md`.
+release is put right in the next. **Only a `v…` tag publishes**: a push to master is
+tested and built, and given to nobody. How one is made is in `distribution/README.md`.
 
 ## The licence rule: a dependency that is not permissive cannot come in
 
@@ -348,7 +349,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), release-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
@@ -376,7 +377,7 @@ assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
   desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe and those of Murci.app
-distribution/   a folder for each way of publishing (`pacman/`, `rpm/`, `npm/`, `store/`), the key and the script that sign them, and README.md, which says how each is done
+distribution/   a folder for each way of publishing (`pacman/`, `rpm/`, `apt/`, `homebrew/`, `winget/`, `chocolatey/`, `npm/`, `store/`), the key and the script that sign them, and README.md, which says how each is done
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md

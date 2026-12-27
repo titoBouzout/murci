@@ -1,7 +1,7 @@
 # Maintainer: Tito Bouzout <tito.bouzout@gmail.com>
 
 # Murci as Arch Linux installs it: the build every release has, put where the
-# system keeps programs. `build.sh` fills in what is between @.
+# system keeps programs. `fill.sh` fills in what is between @.
 pkgname=murci
 pkgver=@VERSION@
 pkgrel=1
@@ -18,7 +18,7 @@ optdepends=(
 )
 options=('!strip' '!debug')
 source=("murci-$pkgver.tar.gz::https://github.com/titoBouzout/murci/releases/download/v$pkgver/murci-linux-x86_64.tar.gz")
-sha256sums=('@SHA256@')
+sha256sums=('@LINUX_SHA256@')
 
 package() {
   cd murci

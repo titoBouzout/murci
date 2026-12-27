@@ -25,22 +25,21 @@ Short for *murciélago* — a bat, in memory of my cat Murci.
 
 ## Download
 
-**[Nightly build](https://github.com/titoBouzout/murci/releases/tag/nightly)** ·
-[all releases](https://github.com/titoBouzout/murci/releases)
+**[Newest version](https://github.com/titoBouzout/murci/releases/latest)** ·
+[all releases](https://github.com/titoBouzout/murci/releases) ·
+[with `pacman`, `dnf` or `apt`](distribution/README.md)
 
 Unpack it somewhere you can write to and start `murci` in the folder. There is
 no installer. To update, unpack a newer one over it: your settings are in a
 folder the download does not have. On Windows, close Murci first: a program that
 is running cannot be replaced there.
 
-The nightly is replaced on every change that passes the tests on Linux and
-Windows. Mac builds are paused: the files for it are from an older build, and
-`SHA256SUMS` leaves them out. It is used on Linux every day; on macOS and Windows
+There is no download for a Mac for now: there it is [built from
+source](#install-from-source). It is used on Linux every day; on macOS and Windows
 it has hardly been used, so please [say what is wrong](https://github.com/titoBouzout/murci/issues).
 
-- **Windows and macOS will warn** that they do not know who made it: the builds
-  are not signed. On Windows it is *More info*, then *Run anyway*. On a Mac, in
-  the folder you unpacked it in: `xattr -dr com.apple.quarantine murci`.
+- **Windows will warn** that it does not know who made it: the builds are not
+  signed. It is *More info*, then *Run anyway*.
 - **Linux** needs a system about as new as Ubuntu 22.04.
 - **OpenGL** is needed everywhere: a virtual machine or a remote session may have
   none.

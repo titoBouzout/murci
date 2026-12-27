@@ -12,8 +12,7 @@ out=$(realpath "$3")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$build" "$work/murci-$version.tar.gz"
-sum=$(sha256sum "$build" | cut -d' ' -f1)
-sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sum/" "$here/PKGBUILD" > "$work/PKGBUILD"
+"$here/../fill.sh" "$version" "$(dirname "$build")" "$work" "$here/PKGBUILD"
 
 # makepkg refuses to run as root. What it needs is not installed to make this,
 # which only copies files.

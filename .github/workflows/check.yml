@@ -47,7 +47,8 @@ jobs:
       # machine of ours says what that costs there.
       - run: cargo test -- --ignored --nocapture what_a_check_costs
 
-  # What passed above, built for people: every push to master, and `v…` tags.
+  # What passed above, built as people get it. Of master too, where nobody is
+  # given it: a version whose build fails is a number lost.
   build:
     needs: [linux, elsewhere]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
@@ -109,121 +110,143 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # A tag is a release for good. Master is `nightly`, one release whose files
-  # are replaced, so that its links stay the same.
-  publish:
+  # Every package, not signed yet.
+  packages:
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    concurrency: publish-${{ github.ref }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
-      - run: cd files && sha256sum murci-* | tee SHA256SUMS
-      # Says that these files came out of here: `gh attestation verify` asks.
-      - if: github.ref_type == 'tag'
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: files/murci-*
-      - if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --generate-notes --title "Murci $GITHUB_REF_NAME"
-      - if: github.ref_type == 'branch'
-        run: |
-          # A push since has a build of its own on the way.
-          if [ "$(gh api "repos/$GH_REPO/commits/master" --jq .sha)" != "$GITHUB_SHA" ]; then
-            echo "master has moved on"
-            exit 0
-          fi
-          tools/nightly-notes.sh "$GITHUB_SHA" > notes.md
-          if gh release view nightly > /dev/null 2>&1; then
-            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
-            gh release edit nightly --notes-file notes.md
-            gh release upload nightly files/* --clobber
-          else
-            gh release create nightly files/* --target "$GITHUB_SHA" --prerelease --title Nightly --notes-file notes.md
-          fi
-
-  # The repository `pacman` installs from: the files of one release, which each
-  # version replaces (distribution/README.md).
-  pacman:
-    needs: publish
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    # Holds the key, for `v…` tags only.
-    environment: packages
-    permissions:
-      contents: write
-    concurrency: pacman
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: murci-linux
-          path: files
-      # Arch's own tools, which are never shown the key.
+      - run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y rpm
       - run: >-
           docker run --rm -v "$PWD:/murci" -w /murci archlinux:base-devel
-          distribution/pacman/build.sh "${GITHUB_REF_NAME#v}" files/murci-linux-x86_64.tar.gz out
+          distribution/pacman/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/pacman
       - run: sudo chown -R "$USER" out
-      - run: distribution/sign.sh out/*.pkg.tar.zst out/murci.db out/murci.files
-        env:
-          PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
+      - run: distribution/rpm/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/rpm
+      - run: distribution/apt/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/apt
+      - run: sudo apt-get install -y ./out/apt/*.deb && test -x /usr/bin/murci
       - run: |
-          gh release upload "$GITHUB_REF_NAME" out/PKGBUILD --clobber
-          if ! gh release view pacman > /dev/null 2>&1; then
-            gh release create pacman --target "$GITHUB_SHA" --prerelease --title 'Arch Linux repository' \
-              --notes "What \`pacman\` installs Murci from. [How to add it](https://github.com/$GH_REPO/blob/master/distribution/README.md)."
-          fi
-          # The package before the index that names it.
-          gh release upload pacman out/*.pkg.tar.zst out/*.pkg.tar.zst.sig --clobber
-          gh release upload pacman out/murci.db out/murci.db.sig out/murci.files out/murci.files.sig --clobber
+          distribution/fill.sh "$VERSION" files out/winget distribution/winget/*.yaml
+          distribution/fill.sh "$VERSION" files out/homebrew distribution/homebrew/murci.rb
+          distribution/fill.sh "$VERSION" files out/chocolatey distribution/chocolatey/murci.nuspec
+          distribution/fill.sh "$VERSION" files out/chocolatey/tools distribution/chocolatey/tools/*.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: out
+          if-no-files-found: error
+          retention-days: 7
 
-  # And the one `dnf`, `yum` and `zypper` do. The package is signed inside, so
-  # the index is made of what is signed already.
-  rpm:
-    needs: publish
+  # The recipes that only name a download install the one made here, since there
+  # is no release to take it from yet.
+  try-homebrew:
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: murci-*, path: files, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: packages, path: out }
+      - run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git try/murci
+          formula=$(brew --repository try/murci)/Formula/murci.rb
+          cp out/homebrew/murci.rb "$formula"
+          brew style try/murci/murci
+          sed -i "s|https://.*/murci-linux|file://$PWD/files/murci-linux|" "$formula"
+          brew install try/murci/murci
+          brew test try/murci/murci
+
+  try-chocolatey:
+    needs: packages
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: murci-*, path: files, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: packages, path: out }
+      - run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $script = 'out/chocolatey/tools/chocolateyinstall.ps1'
+          (Get-Content $script) -replace 'https://.*/murci-windows', "$PWD\files\murci-windows" | Set-Content $script
+          cd out/chocolatey
+          choco pack
+          choco install murci --yes --no-progress --source .
+          if (-not (Test-Path "$env:ChocolateyInstall\bin\murci.exe")) { throw 'there is no murci command' }
+          choco uninstall murci --yes
+
+  # From here on, only what a `v…` tag asks for. Everything is signed before any
+  # of it is given out.
+  publish:
+    needs: [packages, try-homebrew, try-chocolatey]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    # Holds the keys, for `v…` tags only.
     environment: packages
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+    concurrency: publish
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
-          name: murci-linux
+          pattern: murci-*
           path: files
-      - run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c
-      - run: distribution/rpm/build.sh "${GITHUB_REF_NAME#v}" files/murci-linux-x86_64.tar.gz out
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c apt-utils
       - env:
           PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
         run: |
-          distribution/sign.sh out/*.rpm
-          distribution/rpm/index.sh out "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/" pages/rpm
-          distribution/sign.sh pages/rpm/repodata/repomd.xml
-      # The package before the index that names it.
-      - run: gh release upload "$GITHUB_REF_NAME" out/*.rpm --clobber
+          distribution/sign.sh out/pacman/*.pkg.tar.zst out/pacman/murci.db out/pacman/murci.files out/rpm/*.rpm
+          # The indexes name what is signed already.
+          distribution/rpm/index.sh out/rpm "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/" pages/rpm
+          distribution/apt/index.sh out/apt pages/apt
+          distribution/sign.sh pages/rpm/repodata/repomd.xml pages/apt/dists/stable/Release
+      - run: |
+          cp out/rpm/*.rpm out/apt/*.deb out/pacman/PKGBUILD files/
+          cd files && sha256sum -- * | tee ../SHA256SUMS && mv ../SHA256SUMS .
+          ../tools/release-notes.sh "$GITHUB_REF_NAME" > ../notes.md
+      # Says that these files came out of here: `gh attestation verify` asks.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: files/murci*
+      - run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Murci ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          # What `pacman` installs from: the files of one release, which each
+          # version replaces.
+          gh release view pacman > /dev/null 2>&1 ||
+            gh release create pacman --target "$GITHUB_SHA" --prerelease --title 'Arch Linux repository' \
+              --notes "What \`pacman\` installs Murci from. [How to add it](https://github.com/$GH_REPO/blob/master/distribution/README.md)."
+          # The package before the index that names it.
+          gh release upload pacman out/pacman/*.pkg.tar.zst out/pacman/*.pkg.tar.zst.sig --clobber
+          gh release upload pacman out/pacman/murci.* --clobber
       - uses: actions/upload-pages-artifact@v5
         with:
           path: pages
 
+  # The indexes of `dnf` and `apt`, which want folders.
   pages:
-    needs: rpm
+    needs: publish
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -235,3 +258,79 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  homebrew:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: packages
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::not sent to Homebrew: there is no HOMEBREW_TAP_KEY (distribution/README.md)"
+            exit 0
+          fi
+          eval "$(ssh-agent -s)"
+          ssh-add - <<< "$KEY"
+          mkdir -p ~/.ssh
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          git clone git@github.com:titoBouzout/homebrew-murci.git tap
+          mkdir -p tap/Formula && cp out/homebrew/murci.rb tap/Formula/
+          cd tap
+          git add Formula/murci.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name='Tito Bouzout' -c user.email=tito.bouzout@gmail.com commit -m "Murci ${GITHUB_REF_NAME#v}"
+          git push
+
+  # Microsoft's people let each version in. Needs a token of a person's, since
+  # what asks is a pull request from their fork.
+  winget:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: packages
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::not sent to winget: there is no WINGET_TOKEN (distribution/README.md)"
+            exit 0
+          fi
+          distribution/winget/submit.sh "${GITHUB_REF_NAME#v}" out/winget
+
+  # Its people let each version in.
+  chocolatey:
+    needs: publish
+    runs-on: windows-latest
+    environment: packages
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          KEY: ${{ secrets.CHOCOLATEY_KEY }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:KEY) {
+            echo '::warning::not sent to Chocolatey: there is no CHOCOLATEY_KEY (distribution/README.md)'
+            exit 0
+          }
+          cd out/chocolatey
+          choco pack
+          choco push (Get-Item *.nupkg) --source https://push.chocolatey.org/ --api-key $env:KEY

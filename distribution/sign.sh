@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Sign files with the key in $PACKAGES_KEY, each as what reads it asks:
 #   PACKAGES_KEY="$(cat secret.asc)" distribution/sign.sh FILE…
-# An .rpm holds its own signature, an .xml gets an .asc beside it and anything
-# else a .sig. Each is checked against the key users are given.
+# An .rpm holds its own signature, an .xml gets an .asc beside it, apt's `Release`
+# an `InRelease` and a `Release.gpg`, and anything else a .sig. Each is checked against the key users are given.
 set -euo pipefail
 
 public=$(dirname "$(realpath "$0")")/murci.asc
@@ -31,6 +31,10 @@ for file in "$@"; do
       rpmkeys --dbpath "$theirs/rpm" --checksig "$file" | tee /dev/stderr | grep -q 'digests signatures OK$'
       ;;
     *.xml) beside "$file" "$file.asc" --armor ;;
+    */Release)
+      beside "$file" "$file.gpg" --armor
+      gpg --homedir "$own" --batch --yes --clear-sign --output "$(dirname "$file")/InRelease" "$file"
+      ;;
     *) beside "$file" "$file.sig" ;;
   esac
 done

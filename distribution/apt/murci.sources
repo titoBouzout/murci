@@ -1,0 +1,6 @@
+Types: deb
+URIs: https://titobouzout.github.io/murci/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/murci.asc
