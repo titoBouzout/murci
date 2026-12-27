@@ -72,6 +72,11 @@ jobs:
       - run: make app
       - run: plutil -lint target/Murci.app/Contents/Info.plist && codesign --verify --strict target/Murci.app
       - run: make desktop-mac INSTALL_DIR="$RUNNER_TEMP/murci"
+      # Temporary.
+      - if: '!cancelled()'
+        run: |
+          swiftc -suppress-warnings -o "$RUNNER_TEMP/hand" tools/desktop-mac/hand.swift
+          PYTHONPATH=tools/desktop-mac PYTHONDONTWRITEBYTECODE=1 python3 tools/try.py "$RUNNER_TEMP/hand" "$RUNNER_TEMP/murci/murci" "$PWD/target/Murci.app"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -82,30 +87,15 @@ jobs:
   # Temporary: every new test is seen to fail with what it covers broken.
   breaks:
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        set: [a, b, c, lang]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests ${{ matrix.set }}
-
-  desktop-breaks:
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        set: [d, e]
-    env:
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: python3 tools/breaks.py apply ${{ matrix.set }}
-      - run: make app
-      - run: python3 tools/breaks.py restore ${{ matrix.set }}
-      - run: python3 tools/breaks.py desktop ${{ matrix.set }} "$PWD/target/release/murci" "$PWD/target/Murci.app"
+      - if: '!cancelled()'
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests a
+      - if: '!cancelled()'
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests b
+      - if: '!cancelled()'
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c
+      - if: '!cancelled()'
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests lang

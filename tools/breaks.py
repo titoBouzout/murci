@@ -95,6 +95,7 @@ def apply(name):
 
 
 def restore():
+    (KEPT / "said").unlink(missing_ok=True)
     for kept in KEPT.glob("*"):
         path = pathlib.Path(kept.name.replace("%", "/"))
         path.write_bytes(kept.read_bytes())
@@ -112,8 +113,11 @@ def main():
     meant = [test for one in of(name) for test in one[4]]
     try:
         if how == "tests":
-            done = subprocess.run(["cargo", "test", "--no-fail-fast", "--", "--include-ignored", "--test-threads=1", *meant], capture_output=True, text=True)
-            said = done.stdout + done.stderr
+            # To a file: what a broken test leaves running would hold a pipe open.
+            with open(KEPT / "said", "w+") as out:
+                subprocess.run(["cargo", "test", "--no-fail-fast", "--", "--include-ignored", "--test-threads=1", *meant], stdin=subprocess.DEVNULL, stdout=out, stderr=out, timeout=600)
+                out.seek(0)
+                said = out.read()
             is_noticed = lambda test: re.search(rf"^test \S*{test} \.\.\. (.*\n)*?FAILED$", said, re.M) or f"::{test}' panicked" in said or re.search(rf"^    \S*{test}$", said, re.M)
         else:
             said = ""

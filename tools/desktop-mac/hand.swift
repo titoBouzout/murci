@@ -180,13 +180,29 @@ extension String {
 
 // MARK: the layout of the keyboard
 
+func sources(_ property: CFString, _ value: String) -> [TISInputSource] {
+    TISCreateInputSourceList([property: value] as CFDictionary, true)?.takeRetainedValue() as? [TISInputSource] ?? []
+}
+
+func about(_ source: TISInputSource, _ property: CFString) -> String {
+    TISGetInputSourceProperty(source, property).map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? ""
+}
+
 /// The layout or input method of this name, made one of the user's if it is not.
+/// A method is enabled before what it writes: Korean, and then its keyboard.
 func take(_ name: String) {
-    let about = [kTISPropertyInputSourceID as String: name] as CFDictionary
-    guard let all = TISCreateInputSourceList(about, true)?.takeRetainedValue() as? [TISInputSource], let one = all.first else { fail("no layout is called \(name)") }
-    TISEnableInputSource(one)
-    let done = TISSelectInputSource(one)
-    if done != noErr { fail("\(name) cannot be taken: \(done)") }
+    guard let one = sources(kTISPropertyInputSourceID, name).first else { fail("no layout is called \(name)") }
+    let whole = sources(kTISPropertyBundleID, about(one, kTISPropertyBundleID))
+    let methods = whole.filter { about($0, kTISPropertyInputSourceType) == kTISTypeKeyboardInputMethodModeEnabled as String }
+    var done = (methods + [one]).map { TISEnableInputSource($0) }.last ?? noErr
+    for _ in 0..<20 where TISSelectInputSource(one) != noErr || layout() != name {
+        usleep(250_000)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+    done = TISSelectInputSource(one)
+    if done != noErr || layout() != name {
+        fail("\(name) cannot be taken: \(done), it is \(layout()), of \(whole.map { about($0, kTISPropertyInputSourceID) + " " + about($0, kTISPropertyInputSourceType) })")
+    }
 }
 
 func layout() -> String {

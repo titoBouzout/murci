@@ -246,7 +246,7 @@ fn on_the_disk(file: &std::fs::File) -> io::Result<()> {
         // A Mac is asked to empty the disk's own memory too, which some shares
         // cannot be asked: then for what every system has.
         #[cfg(target_os = "macos")]
-        Err(why) if matches!(why.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)) => rustix::fs::fsync(file).map_err(io::Error::from),
+        Err(why) if matches!(why.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL | libc::ENODEV)) => rustix::fs::fsync(file).map_err(io::Error::from),
         synced => synced,
     }
 }
