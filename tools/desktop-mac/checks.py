@@ -507,7 +507,8 @@ def torn():
 def dialog():
     clear_clipboard()
     click(text())
-    press("text:typed", "cmd+shift+alt+s", "wait:2500", "cmd+a", "text:panel name.txt", "cmd+a", "cmd+c")
+    # The dialog is another program: a letter is there before what a menu of ours sends it.
+    press("text:typed", "cmd+shift+alt+s", "wait:2500", "cmd+a", "wait:200", "text:panel name.txt", "cmd+a", "wait:200", "cmd+c")
     until(lambda: clipboard() == "panel name.txt", lambda: f"the name on the clipboard, which has {clipboard()!r}")
     press("cmd+x", "wait:200", "cmd+v", "wait:200", "enter")
     until((PROJECT / "panel name.txt").exists, lambda: f"the file, and there is {os.listdir(PROJECT)}")
@@ -669,6 +670,9 @@ def shapes():
     def is_near(now, meant):
         return all(abs(one - other) <= 16 for one, other in zip(now, meant))
 
+    def beside():
+        return [(one["owner"], one["layer"], one["box"]) for one in hand("windows") if one["pid"] != murci.pid and one["shown"]]
+
     # Dragged slowly, a window stays in line with the one beside it.
     script('tell application "Finder" to close every window')
     left, top, wide, high = box()
@@ -676,7 +680,7 @@ def shapes():
     until(lambda: is_near(box(), [left, top, wide + 100, high]), lambda: f"it to be 100 wider than {[left, top, wide, high]}, and it is {box()}")
     # Past where a drag begins, and on once the system has it.
     hand("mouse", bar(), "down", f"to:{left + 342},{top + 21}", "wait:500", f"to:{left + 430},{top + 65}", "wait:200", "up")
-    until(lambda: is_near(box(), [left + 100, top + 50, wide + 100, high]), lambda: f"it to be moved, and it is {box()}")
+    until(lambda: is_near(box(), [left + 100, top + 50, wide + 100, high]), lambda: f"it to be moved, and it is {box()}, beside {beside()}")
     was = box()
     press("ctrl+cmd+f")
     screen = hand("screen")[0]

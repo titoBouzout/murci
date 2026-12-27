@@ -78,3 +78,18 @@ jobs:
           name: desktop
           path: target/desktop-mac
           if-no-files-found: ignore
+
+  # Temporary: what fails only now and then.
+  again:
+    runs-on: macos-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          make app
+          for n in $(seq 25); do for one in "resized by" "keys of a text"; do tools/desktop-mac/run.sh "$PWD/target/release/murci" "$PWD/target/Murci.app" "$one" || failed=1; done; done
+          [ -z "$failed" ]
