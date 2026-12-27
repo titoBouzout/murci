@@ -83,6 +83,8 @@ let holds: [String: (CGKeyCode, CGEventFlags)] = [
 ]
 let source = CGEventSource(stateID: .hidSystemState)
 var held: CGEventFlags = []
+/// How long after each key, in milliseconds.
+var pace: UInt32 = 25
 
 func strike(_ key: CGKeyCode, _ isDown: Bool, repeats: Bool = false, text: String? = nil) {
     guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown) else { fail("no key event") }
@@ -90,7 +92,7 @@ func strike(_ key: CGKeyCode, _ isDown: Bool, repeats: Bool = false, text: Strin
     if repeats { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
     if let text { event.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
     event.post(tap: .cghidEventTap)
-    usleep(25_000)
+    usleep(pace * 1000)
 }
 
 func hold(_ name: String, _ isDown: Bool) {
@@ -104,10 +106,12 @@ func code(_ name: String) -> CGKeyCode {
     return key
 }
 
-/// `cmd+shift+s`, `text:any`, `keep:e*8` for a key held down, `wait:300`.
+/// `cmd+shift+s`, `text:any`, `keep:e*8` for a key held down, `wait:300`, `pace:1`.
 func key(_ step: String) {
     if let text = step.dropping("text:") {
         text.forEach { strike(0, true, text: String($0)); strike(0, false, text: String($0)) }
+    } else if let time = step.dropping("pace:").flatMap({ UInt32($0) }) {
+        pace = time
     } else if let kept = step.dropping("keep:") {
         let parts = kept.split(separator: "*")
         let key = code(String(parts[0]))
@@ -120,7 +124,7 @@ func key(_ step: String) {
         strike(last, true)
         strike(last, false)
         names.reversed().forEach { hold($0, false) }
-        usleep(60_000)
+        usleep(pace * 2400)
     }
 }
 
