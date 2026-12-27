@@ -1286,6 +1286,8 @@ pub enum Action {
     /// and it exists only while that list is on screen.
     SkipScopeTerm { term: String },
     // ---- git ---------------------------------------------------------------
+    /// Compare these two, asking for whichever is missing.
+    CompareWith(Vec<PathBuf>),
     /// Do something to the repositories the selection touches. `confirmed`
     /// marks the second arrival of one that asks first — the dialog's button
     /// carries it, so the question is asked once and not again by the answer.

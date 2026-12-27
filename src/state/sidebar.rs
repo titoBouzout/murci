@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// A dialog of the desktop's that opens on this folder, if there is one to say.
+pub(super) fn dialog_in(folder: Option<PathBuf>) -> rfd::FileDialog {
+    match folder {
+        Some(folder) => rfd::FileDialog::new().set_directory(folder),
+        None => rfd::FileDialog::new(),
+    }
+}
+
 /// Ask the desktop where what is at `path` goes, and by what name, offering the
 /// one `suggested` makes of its own. Being told the same place is no answer.
 pub(super) fn ask_for_place(
@@ -13,10 +21,7 @@ pub(super) fn ask_for_place(
 ) {
     let tx = w.actions.clone();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut dialog = rfd::FileDialog::new().set_title(format!("{verb} {name}")).set_file_name(suggested(&name));
-    if let Some(dir) = path.parent() {
-        dialog = dialog.set_directory(dir);
-    }
+    let dialog = dialog_in(path.parent().map(PathBuf::from)).set_title(format!("{verb} {name}")).set_file_name(suggested(&name));
     ask_the_desktop(&w.actions, move || {
         // Not the name itself made real: it may differ from the one there is
         // only in its capitals.
@@ -68,11 +73,7 @@ impl AppState {
                 let tx = w.actions.clone();
                 let start = self.cwd();
                 ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_folder() {
+                    if let Some(path) = dialog_in(start).pick_folder() {
                         let _ = tx.send(Action::AddTreeRoot(path));
                     }
                 });
@@ -171,14 +172,10 @@ impl AppState {
                 let tx = w.actions.clone();
                 let start = self.cwd();
                 ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
                     // Cancelled is cancelled: no folder, and `then` goes out of
                     // scope with the thread rather than waiting somewhere for a
                     // folder it was never told about.
-                    if let Some(path) = dialog.pick_folder() {
+                    if let Some(path) = dialog_in(start).pick_folder() {
                         let _ = tx.send(Action::AddTreeRoot(path));
                         let _ = tx.send(*then);
                     }
@@ -189,11 +186,7 @@ impl AppState {
                 let tx = w.actions.clone();
                 let start = self.cwd();
                 ask_the_desktop(&w.actions, move || {
-                    let mut dialog = rfd::FileDialog::new();
-                    if let Some(dir) = start {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    if let Some(path) = dialog.pick_folder() {
+                    if let Some(path) = dialog_in(start).pick_folder() {
                         let _ = tx.send(Action::OpenFolder(path));
                     }
                 });

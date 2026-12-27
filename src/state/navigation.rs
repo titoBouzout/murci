@@ -831,6 +831,14 @@ impl AppState {
                 }
     }
 
+    /// Resolved once no palette is up: a command asks what is focused, and
+    /// until then the answer is the palette.
+    pub(super) fn run_command(&mut self, command: &crate::keymap::Command, target: &Target, w: &Workers) {
+        if let Some(action) = command.to_action_for(self, target) {
+            self.apply(action, w);
+        }
+    }
+
     pub(super) fn accept_palette(&mut self, row: Option<usize>, w: &Workers) {
                 if let (Some(row), Some(palette)) = (row, self.win_mut().palette.as_mut()) {
                     palette.selected = row;
@@ -843,12 +851,20 @@ impl AppState {
                 if let Some(answer) = self.win().palette.as_ref().and_then(|p| p.answer()) {
                     // Only what was picked from the list of commands: what one
                     // of them asks next is answered in a palette of its own.
+                    let is_picked = self.win().palette.as_ref().is_some_and(|p| matches!(p.kind, palette::Kind::Command));
+                    self.apply(Action::ClosePalette, w);
                     if let Action::RunCommand(command) = &answer
-                        && self.win().palette.as_ref().is_some_and(|p| matches!(p.kind, palette::Kind::Command))
+                        && is_picked
                     {
                         self.win_mut().last_command = Some(command.clone());
+                        // About what is picked in the sidebar, if that is where
+                        // the user was: nothing else says which was meant.
+                        let target = match self.tree_has_keyboard() && self.tree().first_selected().is_some() {
+                            true => Target::Selection,
+                            false => Target::None,
+                        };
+                        return self.run_command(command, &target, w);
                     }
-                    self.apply(Action::ClosePalette, w);
                     self.apply(answer, w);
                 }
     }

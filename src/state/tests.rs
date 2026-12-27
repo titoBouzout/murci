@@ -16592,6 +16592,125 @@ fn main(el: DOMElement)
         );
     }
 
+    /// A command picked by its name is about the rows picked in the sidebar when
+    /// that is where the user was, and about the open file when it is not.
+    #[test]
+    fn a_command_by_name_is_about_the_side_the_user_was_on() {
+        use crate::keymap::Command;
+        let (w, _rx) = Workers::new();
+        let root = PathBuf::from("/p");
+        let (open, picked) = (root.join("open.rs"), root.join("picked.rs"));
+        let mut state = AppState::default();
+        state.apply(shown_root(root.clone()), &w);
+        let doc = state.docs.insert(Document::new(Some(open.clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let copied = |state: &mut AppState, command: Command| {
+            state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+            let at = state.win().palette.as_ref().unwrap().rows().iter().position(|row| matches!(&row.value, palette::Value::Command(c) if *c == command)).unwrap();
+            state.clipboard.clear();
+            state.apply(Action::AcceptPalette(Some(at)), &w);
+            assert_eq!(state.win().last_command, Some(command));
+            state.clipboard.iter().find_map(|job| match job {
+                ClipboardJob::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+        };
+        let path = |path: &std::path::Path| Some(path.display().to_string());
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+
+        state.apply(Action::SelectPath { root: Some(root), path: picked.clone(), mode: SelectMode::Replace }, &w);
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&picked));
+        // What a button of the status line runs is about the file it is about.
+        state.clipboard.clear();
+        state.apply(Action::RunCommand(Command::CopyPath), &w);
+        assert!(state.clipboard.iter().any(|job| matches!(job, ClipboardJob::Text(text) if *text == open.display().to_string())));
+
+        state.apply(Action::FocusPane(Pane::Editor), &w);
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+        // In the sidebar with nothing picked there, the open file is meant.
+        state.tree_mut().set_selection(Vec::new());
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        state.tree_mut().set_selection(Vec::new());
+        assert_eq!(copied(&mut state, Command::CopyPath), path(&open));
+    }
+
+    #[test]
+    fn a_comparison_asks_for_the_side_that_is_missing() {
+        use crate::keymap::command::{Command, Target};
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let asks = |state: &mut AppState, paths: Vec<PathBuf>| {
+            let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+            state.apply(Action::CompareWith(paths), &w);
+            dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked
+        };
+        assert!(asks(&mut state, Vec::new()));
+        assert!(asks(&mut state, vec!["/p/a".into()]));
+        state.apply(Action::CompareWith(vec!["/p/a".into(), "/p/b".into()]), &w);
+        let ran = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(10)).ok())
+            .find_map(|action| match action {
+                Action::GitRunIn { op, paths, .. } => Some((op, paths.len())),
+                _ => None,
+            });
+        assert_eq!(ran, Some((crate::git::Op::Compare, 2)));
+        let picked = Target::Paths(vec!["/p/a".into()]);
+        assert!(matches!(Command::CompareWith.to_action_for(&state, &picked), Some(Action::CompareWith(paths)) if paths.len() == 1));
+        assert!(matches!(Command::CompareWith.to_action(&state), Some(Action::CompareWith(paths)) if paths.is_empty()));
+    }
+
+    /// What is on the disk is what is compared, and it is said when that is not
+    /// all there is.
+    #[test]
+    fn a_comparison_says_that_it_leaves_unsaved_text_out() {
+        let (w, _rx) = Workers::new();
+        let root = crate::testing::temp_path("compare-unsaved");
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = vec![root.join("a"), root.join("b")];
+        for path in &paths {
+            std::fs::write(path, "one\n").unwrap();
+        }
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(paths[0].clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let compare = |state: &mut AppState| {
+            let repos = crate::git::places(&crate::git::Op::Compare, &paths);
+            state.git_run_in(crate::git::Op::Compare, paths.clone(), repos, false, None, &w);
+            state.win().status.contains("as it was saved")
+        };
+        assert!(!compare(&mut state));
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert!(compare(&mut state));
+    }
+
+    /// A clone goes where it was pointed at, and asks when it was not: first
+    /// for the address, and then for the folder.
+    #[test]
+    fn a_clone_asks_where_unless_a_folder_was_pointed_at() {
+        use crate::keymap::command::{Command, Target};
+        use crate::git::Op;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some("/p/open.rs".into()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let clone = Command::Git(Op::Clone(String::new()));
+        let into = |action: Option<Action>| match action {
+            Some(Action::GitRun { paths, .. }) => paths,
+            _ => panic!("not a git run"),
+        };
+        assert_eq!(into(clone.to_action_for(&state, &Target::Paths(vec!["/p/sub".into()]))), [PathBuf::from("/p/sub")]);
+        let action = clone.to_action(&state).unwrap();
+        assert!(into(clone.to_action(&state)).is_empty());
+
+        state.apply(action, &w);
+        assert!(matches!(state.win().palette.as_ref().map(|p| &p.kind), Some(palette::Kind::GitText { .. })));
+        state.apply(Action::SetPaletteQuery("https://example.test/a.git".into()), &w);
+        let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
+        state.apply(Action::AcceptPalette(None), &w);
+        assert!(dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked);
+        assert!(state.win().palette.is_none() && state.git_jobs.is_empty());
+    }
+
     /// Git's own rename asks with the dialog the sidebar's does, and not a field.
     #[test]
     fn renaming_with_git_asks_the_desktop() {

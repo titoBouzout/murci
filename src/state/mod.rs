@@ -50,7 +50,7 @@ use ropey::Rope;
 use slotmap::SlotMap;
 
 use crate::keymap::{Keymaps, Layer};
-use crate::keymap::command::Command;
+use crate::keymap::command::{Command, Target};
 use crate::syntax::{Language, Segment};
 use crate::syntax::markdown::as_written;
 use crate::state::popup::PickTarget;
@@ -2952,11 +2952,7 @@ impl AppState {
             Action::SetModifiers(modifiers) => self.modifiers = modifiers,
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
-                // Resolved *after* the palette is down: a command asks what is
-                // focused, and until this moment the answer was the palette.
-                if let Some(action) = command.to_action(self) {
-                    self.apply(action, w);
-                }
+                self.run_command(&command, &Target::None, w);
             }
             Action::OpenUserFile(name) => self.open_user_file(name, w),
             Action::OpenUserFolder => self.open_user_folder(w),
@@ -3621,6 +3617,7 @@ impl AppState {
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
+            Action::CompareWith(paths) => self.compare_with(paths, w),
             Action::GitRun { op, paths, confirmed } => {
                 self.git_run(op, paths, confirmed, None, w)
             }

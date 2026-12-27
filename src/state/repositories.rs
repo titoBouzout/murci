@@ -57,6 +57,21 @@ impl AppState {
         // afterwards would take that one with it.
         self.win_mut().palette = None;
 
+        // Nowhere was pointed at: asked for after the address.
+        if matches!(op, crate::git::Op::Clone(_)) && paths.is_empty() {
+            if op.missing().is_some() {
+                self.win_mut().palette = Some(palette::Palette::git_text(op, paths));
+                return;
+            }
+            let (tx, start) = (w.actions.clone(), self.cwd());
+            ask_the_desktop(&w.actions, move || {
+                if let Some(folder) = super::sidebar::dialog_in(start).set_title("Clone into").pick_folder() {
+                    let _ = tx.send(Action::GitRun { op, paths: vec![folder], confirmed });
+                }
+            });
+            return;
+        }
+
         let (tx, window) = (w.actions.clone(), self.window);
         std::thread::spawn(move || { let _task = progress::Work::new("Looking for the repository").passing().start(&tx);
             let repos = crate::git::places(&op, &paths);
@@ -170,6 +185,31 @@ impl AppState {
             let run = op.plan(repo, &cfg);
             self.git_dispatch(run, None, from, true, w);
         }
+        // Read from the disk, where what was typed since is not.
+        if matches!(op, crate::git::Op::Compare)
+            && let Some(name) = self.docs.values().filter(|doc| doc.edited()).filter_map(|doc| doc.path.as_ref()).find(|path| paths.contains(path)).and_then(|path| path.file_name())
+        {
+            self.set_status(format!("{} is compared as it was saved, without your changes since", name.to_string_lossy()));
+        }
+    }
+
+    /// Compare two, and ask for whichever of them were not picked: a folder for
+    /// a folder, and otherwise a file.
+    pub(super) fn compare_with(&mut self, paths: Vec<PathBuf>, w: &Workers) {
+        // Two are compared, and what is wrong with more is said there.
+        if paths.len() > 1 {
+            return self.git_run(crate::git::Op::Compare, paths, false, None, w);
+        }
+        let (tx, start, first) = (w.actions.clone(), self.cwd(), paths.into_iter().next());
+        ask_the_desktop(&w.actions, move || {
+            let Some(first) = first.or_else(|| super::sidebar::dialog_in(start).set_title("Compare").pick_file()) else { return };
+            let name = first.file_name().unwrap_or(first.as_os_str()).to_string_lossy();
+            let dialog = super::sidebar::dialog_in(first.parent().map(PathBuf::from)).set_title(format!("Compare {name} with"));
+            let second = if first.is_dir() { dialog.pick_folder() } else { dialog.pick_file() };
+            if let Some(second) = second {
+                let _ = tx.send(Action::GitRun { op: crate::git::Op::Compare, paths: vec![first, second], confirmed: false });
+            }
+        });
     }
 
     /// Open the buffer a commit message is written in.
