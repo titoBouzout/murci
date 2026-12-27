@@ -95,6 +95,8 @@ jobs:
                 cp "target/$target/release/murci" murci/
                 # A Mac with an Apple chip starts nothing without a signature, if only its own.
                 case "$target" in *apple*) codesign --force --sign - murci/murci ;; esac
+                # For what installs it where the system looks for programs.
+                case "$target" in *linux*) sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop ;; esac
                 tar -czf "$name.tar.gz" murci
                 ;;
             esac
@@ -114,6 +116,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency: publish-${{ github.ref }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -125,6 +129,11 @@ jobs:
           path: files
           merge-multiple: true
       - run: cd files && sha256sum murci-* | tee SHA256SUMS
+      # Says that these files came out of here: `gh attestation verify` asks.
+      - if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: files/murci-*
       - if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --generate-notes --title "Murci $GITHUB_REF_NAME"
       - if: github.ref_type == 'branch'
@@ -142,3 +151,41 @@ jobs:
           else
             gh release create nightly files/* --target "$GITHUB_SHA" --prerelease --title Nightly --notes-file notes.md
           fi
+
+  # The repository `pacman` installs from: the files of one release, which each
+  # version replaces (distribution/README.md).
+  pacman:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # Holds the key, for `v…` tags only.
+    environment: pacman
+    permissions:
+      contents: write
+    concurrency: pacman
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: murci-linux
+          path: files
+      # Arch's own tools, which are never shown the key.
+      - run: >-
+          docker run --rm -v "$PWD:/murci" -w /murci archlinux:base-devel
+          distribution/pacman/build.sh "${GITHUB_REF_NAME#v}" files/murci-linux-x86_64.tar.gz out
+      - run: sudo chown -R "$USER" out
+      - run: distribution/pacman/sign.sh out/*.pkg.tar.zst out/murci.db out/murci.files
+        env:
+          PACMAN_KEY: ${{ secrets.PACMAN_KEY }}
+      - run: |
+          gh release upload "$GITHUB_REF_NAME" out/PKGBUILD --clobber
+          if ! gh release view pacman > /dev/null 2>&1; then
+            gh release create pacman --target "$GITHUB_SHA" --prerelease --title 'Arch Linux repository' \
+              --notes "What \`pacman\` installs Murci from. [How to add it](https://github.com/$GH_REPO/blob/master/distribution/README.md)."
+          fi
+          # The package before the index that names it.
+          gh release upload pacman out/*.pkg.tar.zst out/*.pkg.tar.zst.sig --clobber
+          gh release upload pacman out/murci.db out/murci.db.sig out/murci.files out/murci.files.sig --clobber

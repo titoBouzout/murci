@@ -578,7 +578,7 @@ mod tests {
     /// The pictures of the Store's package, under the names Windows looks for.
     #[test]
     fn the_store_shows_the_same_icon() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/desktop/store");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("distribution/store");
         let mut pictures = Vec::new();
         for (name, px) in [("StoreLogo", 50), ("Square44x44Logo", 44), ("Square150x150Logo", 150)] {
             pictures.push((format!("{name}.scale-100.png"), px));

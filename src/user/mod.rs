@@ -574,6 +574,10 @@ pub fn portable_root() -> Option<&'static Path> {
 fn install_folder(exe: &Path) -> Option<PathBuf> {
     let app = exe.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app") && exe.starts_with(folder.join("Contents")));
     let folder = app.unwrap_or(exe).parent()?;
+    // The system's own, which only the administrator could write in.
+    if folder == Path::new("/usr/bin") {
+        return None;
+    }
     (app.is_none() || folder.file_name().is_none_or(|name| name != "Applications")).then(|| folder.to_path_buf())
 }
 
@@ -1143,6 +1147,8 @@ mod tests {
         assert_eq!(installed("/Users/ann/tools/Murci.app/Contents/MacOS/murci"), Some("/Users/ann/tools".into()));
         assert_eq!(installed("/Applications/Murci.app/Contents/MacOS/murci"), None);
         assert_eq!(installed("/Users/ann/Applications/Murci.app/Contents/MacOS/murci"), None);
+        assert_eq!(installed("/usr/bin/murci"), None);
+        assert_eq!(installed("/usr/local/murci/murci"), Some("/usr/local/murci".into()));
         assert_eq!(installed("/srv/web.app/murci"), Some("/srv/web.app".into()), "only its name");
     }
 

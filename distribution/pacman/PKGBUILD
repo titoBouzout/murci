@@ -1,0 +1,28 @@
+# Murci as Arch Linux installs it: the build every release has, put where the
+# system keeps programs. `build.sh` fills in what is between @.
+pkgname=murci
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Native code editor with Sublime syntax highlighting and language servers'
+arch=('x86_64')
+url='https://github.com/titoBouzout/murci'
+license=('GPL-3.0-or-later')
+# Most are loaded while it runs, so nothing in the binary names them.
+depends=('glibc' 'libgcc' 'libglvnd' 'wayland' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'fontconfig' 'hicolor-icon-theme')
+optdepends=(
+  'git: the Git menu'
+  'xdg-desktop-portal: the dialogs that ask for a file or a folder'
+  'polkit: saving a file only the administrator may write'
+)
+options=('!strip' '!debug')
+source=("murci-$pkgver.tar.gz::$url/releases/download/v$pkgver/murci-linux-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  cd murci
+  install -Dm755 murci "$pkgdir/usr/bin/murci"
+  install -Dm644 murci.desktop "$pkgdir/usr/share/applications/murci.desktop"
+  install -Dm644 murci.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/murci.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/murci/README.md"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/murci" LICENSE.md THIRD-PARTY.md
+}

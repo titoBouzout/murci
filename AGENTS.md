@@ -340,7 +340,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), msix.ps1 (the Microsoft Store package), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), nightly-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
@@ -367,7 +367,8 @@ src/
 assets/         templates, laid out exactly like the user folder
   settings/ theme/ shortcuts/ menus/ session/ syntaxes/ color-schemes/ fonts/
   fonts/*.ttf   icon and emoji fonts, compiled in (`make icons`, `make emoji`)
-  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe, those of Murci.app, and `store/`: the Microsoft Store package
+  desktop/      Linux desktop entry and icon, the icon and manifest of murci.exe and those of Murci.app
+distribution/   a folder for each way of publishing (`pacman/`, `store/`), and README.md, which says how each is done
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md

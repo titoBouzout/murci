@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Microsoft Store's package. `tools/msix.ps1` makes it, with the version of `Cargo.toml` in place of @VERSION@. -->
+<!-- The Microsoft Store's package. `msix.ps1` makes it, with the version of `Cargo.toml` in place of @VERSION@. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
