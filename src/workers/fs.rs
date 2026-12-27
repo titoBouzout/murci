@@ -2375,6 +2375,9 @@ fn now_utf8(path: &Path, enc: crate::state::encoding::Enc, was: &Rope) -> bool {
         && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| !utf8(&bytes))
 }
 
+/// A file as it was this long ago is taken to be all there.
+pub(crate) const REST: Duration = Duration::from_millis(20);
+
 /// Read a file somebody may be halfway through writing, empty or cut short.
 /// One with less in it than there was is read again until it stands still, or
 /// until it plainly will not.
@@ -2383,7 +2386,6 @@ fn read_written(
     had: usize,
     read: impl Fn() -> std::io::Result<Option<FileText>>,
 ) -> std::io::Result<Option<FileText>> {
-    const REST: Duration = Duration::from_millis(20);
     const TRIES: usize = 10;
     let stamp = || std::fs::metadata(path).ok().map(|meta| (meta.len(), meta.modified().ok()));
     let mut was = stamp();
