@@ -60,8 +60,8 @@ BREAKS = [
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
     ("linux5", "src/ui/in_order.rs", "!order.waiting.is_empty()", "order.waiting.is_empty() && false", ["what_was_struck_before_is_behind_until_answered"]),
-    ("d", "src/app.rs", " && !on_macos::is_hidden()", "", ["minimized and hidden, it comes back"]),
-    ("d", MAC, 'ns_string!("ApplePressAndHoldEnabled")', 'ns_string!("Another")', ["text is typed and saved, and a key held down repeats"]),
+    ("d", "src/app.rs", " && !on_macos::is_hidden()", "", ["started hidden, as a login item may be, its window is where it was left"]),
+    ("d", "vendor/winit/src/platform_impl/macos/view.rs", "            if !had_ime_input ||", "            if (!had_ime_input && !unsafe { event.isARepeat() }) ||", ["text is typed and saved, and a key held down repeats"]),
 ]
 KEPT = pathlib.Path("target/breaks")
 

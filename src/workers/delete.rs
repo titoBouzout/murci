@@ -511,8 +511,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_symlink_is_judged_where_it_lies_and_never_by_what_it_points_at() {
-        let root = crate::testing::temp_root().join(format!("te-link-{}", std::process::id()));
-        let _ = dir_all(&root);
+        let root = crate::testing::temp_path("te-link");
         std::fs::create_dir_all(root.join("real")).unwrap();
 
         // A link at a top-level name, sitting somewhere ordinary: deleting it
@@ -548,13 +547,11 @@ mod tests {
     }
 
     /// A real tree in the temp directory, deep enough that nothing in it is
-    /// near the depths the filter refuses: `<tmp>/te-<tag>-<pid>/one/two/
-    /// three/four/kept.txt`. The tests below build links into it and check
+    /// near the depths the filter refuses. The tests below build links into it and check
     /// what is still on disk afterwards, rather than what the filter says.
     #[cfg(unix)]
     fn a_deep_tree(tag: &str) -> std::path::PathBuf {
-        let root = crate::testing::temp_root().join(format!("te-{tag}-{}", std::process::id()));
-        let _ = dir_all(&root);
+        let root = crate::testing::temp_path(tag);
         std::fs::create_dir_all(root.join("one/two/three/four")).unwrap();
         std::fs::write(root.join("one/two/three/four/kept.txt"), "kept\n").unwrap();
         root

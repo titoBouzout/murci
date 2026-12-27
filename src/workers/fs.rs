@@ -4209,8 +4209,7 @@ mod tests {
     #[test]
     fn a_file_that_is_gone_is_only_reported_to_whoever_asked() {
         use std::time::Duration;
-        let root = crate::testing::temp_root().join(format!("te-gone-{}", std::process::id()));
-        let _ = delete::dir_all(&root);
+        let root = crate::testing::temp_path("te-gone");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("deleted.txt");
 

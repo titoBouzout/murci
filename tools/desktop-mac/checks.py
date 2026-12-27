@@ -168,9 +168,9 @@ def launch(title, app=False, env=None, files=()):
     return window
 
 
-def open_app(files=(), env=None, new=False):
+def open_app(files=(), env=None, new=False, hidden=False):
     said = [word for name, value in ours(env).items() for word in ("--env", f"{name}={value}")]
-    done = subprocess.run(["open", *(["-n"] if new else []), "-a", APP, *said, *map(str, files)], capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["open", *(["-n"] if new else []), *(["-j"] if hidden else []), "-a", APP, *said, *map(str, files)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, f"open: {done.stderr.strip()}"
 
 
@@ -589,6 +589,25 @@ def off_screen():
         return 0 <= left < wide - 100 and 0 <= top < high - 100
 
     until(in_sight, lambda: f"it to be on the screen of {wide}x{high}, and it is at {murci.windows()[0]['box']}")
+
+
+@check("started hidden, as a login item may be, its window is where it was left")
+def born_hidden():
+    global murci
+    start(app=True, geometry={"x": 90, "y": 120, "w": WIDTH, "h": HEIGHT, "maximized": False})
+    was = murci.window("two.txt")["box"]
+    # Its session has to say so too.
+    time.sleep(3)
+    stop()
+    open_app(new=True, hidden=True)
+    murci = Murci(until(lambda: apps(), "the application to run", 40)[0])
+    time.sleep(6)
+    seen = script(f'tell application "System Events" to get visible of (first process whose unix id is {murci.pid})')
+    same(seen, "false", "whether it shows")
+    to_front()
+    until(lambda: murci.windows() and murci.windows()[0]["shown"], "its window", 30)
+    time.sleep(1)
+    same(murci.window("two.txt")["box"], was, "where it is")
 
 
 @check("a setting that needs another start keeps what was typed")
