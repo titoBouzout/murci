@@ -154,7 +154,8 @@ why, and `cargo build -j16` overrides it.
 - `Ctrl+Shift+P` (`⌘⇧P` on a Mac) is every command by name, with its key beside
   it.
 - `Ctrl+P` (`⌘P`) goes to a file.
-- **Edit Settings…** in the palette is a page with every setting on it.
+- **Settings…** in the palette, or `Ctrl+,` (`⌘,`), is a page with every setting
+  on it.
 
 From a shell:
 

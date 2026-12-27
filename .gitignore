@@ -4,3 +4,5 @@
 vendor/*/target
 __pycache__/
 *.pyc
+/website/node_modules
+/website/.wrangler
