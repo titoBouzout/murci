@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A newer push takes the place of one still running, but never of a release.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -20,15 +25,10 @@ jobs:
       - run: make check
       - run: make syntax-tests SYNTAX_ALSO_SKIP="--skip an_adopted_process_is"
 
-  # Nobody works on these every day, so this is what says they still build.
-  elsewhere:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Off for now: a Mac is waited for too long, and everything waits with it.
-        # os: [macos-latest, windows-latest]
-        os: [windows-latest]
-    runs-on: ${{ matrix.os }}
+  # Nobody works on it every day, so this is what says it still builds. A Mac's
+  # is `mac.yml`.
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -50,7 +50,7 @@ jobs:
   # What passed above, built as people get it. Of master too, where nobody is
   # given it: a version whose build fails is a number lost.
   build:
-    needs: [linux, elsewhere]
+    needs: [linux, windows]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
     strategy:
       matrix:
@@ -58,7 +58,7 @@ jobs:
           # The oldest there is: a build runs on its system's libc and newer.
           - { os: ubuntu-22.04, name: linux, targets: x86_64-unknown-linux-gnu }
           # Both kinds of Mac on one machine: they are few, and two were waited for in vain.
-          # - { os: macos-latest, name: macos, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { os: macos-latest, name: macos, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
           - { os: windows-latest, name: windows, targets: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     defaults:

@@ -2,7 +2,9 @@
 name: mac
 
 on:
+  # Not of a tag, whose build waits for the same few Macs.
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
