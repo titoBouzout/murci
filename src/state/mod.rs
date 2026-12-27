@@ -2645,13 +2645,16 @@ impl AppState {
 
     /// Whether a language server could be asked about what this view shows: a
     /// file in a language that has one, or composed text, whose words may
-    /// link to a file that does. What hides the server's commands from a
+    /// link to a file that does. A buffer not saved yet is neither. What hides the server's commands from a
     /// menu over a file no server reads.
     pub fn could_ask_server(&self, view: TabId) -> bool {
         self.views
             .get(&view)
             .and_then(|v| self.docs.get(v.doc))
-            .is_some_and(|d| d.path.is_none() || crate::workers::lsp::serves(d.language))
+            .is_some_and(|d| match d.path {
+                Some(_) => crate::workers::lsp::serves(d.language),
+                None => d.read_only || d.linked.is_some(),
+            })
     }
 
     /// Which server a server command from this view means, as a language and

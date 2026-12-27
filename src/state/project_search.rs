@@ -542,12 +542,17 @@ impl AppState {
     /// Ask again what the search answering into `doc` is asking, whichever view
     /// of it the row is over. `false` when no search is.
     pub(super) fn refresh_search(&mut self, doc: DocId, w: &Workers) -> bool {
+        let Some(view) = self.searched_from(doc) else { return false };
+        self.run_shelf(view, w);
+        true
+    }
+
+    /// The view whose search this document is the answer to, if it is one.
+    pub(super) fn searched_from(&self, doc: DocId) -> Option<TabId> {
         let asking = self.shelves.iter().find(|(view, shelf)| {
             (shelf.find().is_some() || shelf.files().is_some()) && self.views.get(view).is_some_and(|v| v.doc == doc)
         });
-        let Some((&view, _)) = asking else { return false };
-        self.run_shelf(view, w);
-        true
+        asking.map(|(view, _)| *view)
     }
 
     /// The tab of results under a view, when it is one.

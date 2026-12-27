@@ -100,6 +100,7 @@ impl AppState {
         let doc_in = |view: &TabId| self.views.get(view).and_then(|view| self.docs.get(view.doc));
         // On the disk it is what is here, as far as is known.
         let is_as_saved = |doc: &Document| doc.path.as_ref().is_some_and(|path| !doc.edited() && !self.conflicts.contains(path));
+        let is_empty = |doc: &Document| doc.len_chars() == 0;
         match action {
             Action::Undo { tab } => now(self.can_undo(*tab)),
             Action::UnfoldAll { tab } => now(self.views.get(tab).is_some_and(|view| !view.folds.is_empty())),
@@ -120,8 +121,21 @@ impl AppState {
                 self.results_doc(tab.id).is_some() || self.doc_of(tab.id).is_some_and(|doc| doc.path.is_some() && doc.is_dirty())
             })),
             Action::DiffWithDisk(path) => now(self.doc_by_path(path).and_then(|id| self.docs.get(id)).is_some_and(|doc| !is_as_saved(doc))),
-            // Without a file it is run again, which it always can be.
-            Action::ReloadTab(index) => now(!self.win().tabs.get(*index).and_then(|tab| self.doc_of(tab.id)).is_some_and(is_as_saved)),
+            Action::ReloadTab(index) => {
+                let id = self.win().tabs.get(*index).and_then(|tab| self.views.get(&tab.id)).map(|view| view.doc);
+                match id.and_then(|id| Some((id, self.docs.get(id)?))) {
+                    Some((_, doc)) if doc.path.is_some() => now(!is_as_saved(doc)),
+                    // Without a file, what was asked is asked again.
+                    Some((id, doc)) => ever(doc.git.as_ref().is_some_and(|run| run.tab) || doc.server_log.is_some() || self.searched_from(id).is_some()),
+                    None => Offer::Never,
+                }
+            }
+            // An empty file has nothing to take or to change.
+            Action::Clipboard(ClipOp::Cut | ClipOp::Copy) => now(!about.is_some_and(|about| match &about.target {
+                Target::Char { view, .. } => doc_in(view).is_some_and(is_empty),
+                _ => false,
+            })),
+            Action::SelectAll { tab } | Action::Edit { tab, op: EditOp::Case(_) } => now(!doc_in(tab).is_some_and(is_empty)),
             Action::GitRun { op, .. } if op.needs_repo() => match about.map(|about| &about.git) {
                 None | Some(Git::Unknown) => Offer::NotNow,
                 Some(Git::In { repos, .. }) if repos.is_empty() => Offer::Never,
@@ -190,6 +204,38 @@ mod tests {
         for command in of_tab.into_iter().filter(|command| *command != Command::ReopenClosedTab) {
             assert_eq!(offers(&state, command.clone(), &tab), Offer::Yes, "{command:?}");
         }
+    }
+
+    /// A buffer that was never saved has no file to go back to, and no server or
+    /// repository to ask about it.
+    #[test]
+    fn a_buffer_without_a_file_is_offered_nothing_about_one() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let (text, tab) = (Target::Char { view, pos: 0 }, Target::Tab(0));
+        state.menu_opened(text.clone(), true, &w);
+        assert_eq!(offers(&state, Command::Reload, &tab), Offer::Never);
+        assert_eq!(offers(&state, Command::Format, &text), Offer::Never);
+        for command in [Command::Goto { kind: Ask::Definition }, Command::RenameSymbol, Command::CodeActions, Command::Git(Op::Add), Command::Reveal, Command::CompareWithDisk] {
+            assert!(command.to_action_for(&state, &text).is_none(), "{command:?}");
+        }
+        for command in [Command::Save, Command::SaveAs, Command::CloseTab] {
+            assert_eq!(offers(&state, command, &tab), Offer::Yes);
+        }
+        for command in [Command::Cut, Command::Copy, Command::SelectAll] {
+            assert_eq!(offers(&state, command, &text), Offer::NotNow);
+        }
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("x".into()) }, &w);
+        assert_eq!(offers(&state, Command::Copy, &text), Offer::Yes);
+        assert_eq!(offers(&state, Command::Reload, &tab), Offer::Never);
+
+        // What git said has no file either, and can be asked for again.
+        let repo = Repo { root: "/p".into(), rel: Vec::new() };
+        let doc = state.views[&view].doc;
+        state.docs[doc].git = Some(Box::new(Op::Status.plan(&repo, &state.git_settings)));
+        assert_eq!(offers(&state, Command::Reload, &tab), Offer::Yes);
     }
 
     /// What a server says it does not do is left out, and nothing is before it
