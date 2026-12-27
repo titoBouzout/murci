@@ -831,7 +831,8 @@ def asked_for():
         until(lambda: not (PROJECT / "three.txt").exists(), lambda: f"it to be renamed, and there is {os.listdir(PROJECT)}")
         kept = subprocess.run(["git", "-C", str(PROJECT), "ls-files", "-z"], capture_output=True, text=True).stdout
         assert "mov\u00e9.txt\0" in kept and "three.txt" not in kept, f"git has {kept!r}"
-        click(tab(1))
+        # The comparison opened beside the first.
+        click(tab(2))
         until(lambda: any(unicodedata.normalize("NFC", one["name"]).startswith("mov\u00e9.txt ") for one in murci.windows()), lambda: f"its tab, and there is {[one['name'] for one in murci.windows()]}")
     finally:
         shutil.rmtree(PROJECT / ".git", ignore_errors=True)
