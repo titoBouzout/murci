@@ -68,6 +68,9 @@ const MAP_DIM: f32 = 0.55;
 /// has to stay legible — a pane that hid the shape it marks a place in would be
 /// worse than no pane — so it is a tint, not a cover.
 const MAP_VIEWPORT: f32 = 0.25;
+/// How far the lines at the ends of that pane stand out from the accent, so
+/// that they are found over a map full of text.
+const MAP_BORDER: f32 = 0.35;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
@@ -6043,12 +6046,19 @@ fn draw_minimap(
 
     painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
     if border {
+        let color = map_border(theme.accent, g.background);
         // Inside the pane, or the one at an end of the strip would be cut off.
         let line = Vec2::new(rail.thumb.width(), theme.metrics.border.min(rail.thumb.height()));
         for corner in [rail.thumb.left_top(), rail.thumb.left_bottom() - Vec2::new(0.0, line.y)] {
-            painter.rect_filled(Rect::from_min_size(corner, line), 0.0, theme.accent);
+            painter.rect_filled(Rect::from_min_size(corner, line), 0.0, color);
         }
     }
+}
+
+/// The accent, brighter; darker on a light page, where brighter would fade.
+fn map_border(accent: Color32, page: Color32) -> Color32 {
+    let away = if page.intensity() > 0.5 { Color32::BLACK } else { Color32::WHITE };
+    accent.lerp_to_gamma(away, MAP_BORDER)
 }
 
 /// How the map's text is laid out in texels: one per column across, and down
@@ -6886,12 +6896,19 @@ mod tests {
             };
             let pane = rects(state.theme().accent.gamma_multiply(MAP_VIEWPORT));
             let pane = pane.iter().find(|rect| rect.width() == state.metrics().minimap_width).expect("the pane");
-            let lines: Vec<Rect> = rects(state.theme().accent).into_iter().filter(|rect| rect.x_range() == pane.x_range()).collect();
+            let lines: Vec<Rect> = rects(map_border(state.theme().accent, state.scheme().globals().background)).into_iter().filter(|rect| rect.x_range() == pane.x_range()).collect();
             match border {
                 true => assert_eq!((lines.len(), lines[0].top(), lines[1].bottom()), (2, pane.top(), pane.bottom())),
                 false => assert!(lines.is_empty(), "{lines:?}"),
             }
         }
+    }
+
+    #[test]
+    fn the_minimap_border_stands_out_more_than_the_accent() {
+        let accent = Color32::from_rgb(0x56, 0x9c, 0xd6);
+        assert!(map_border(accent, Color32::BLACK).intensity() > accent.intensity());
+        assert!(map_border(accent, Color32::WHITE).intensity() < accent.intensity());
     }
 
     /// Every row of a wrapped line is found again by its position in lines.
