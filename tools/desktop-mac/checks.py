@@ -362,7 +362,9 @@ def composed():
             ("saved in the middle", korean, [*word, "cmd+s"], "안녕\n"),
             ("another layout in the middle", korean, [*word, layout, "x", "cmd+s"], "안녕x\n"),
             ("a click in the middle", korean, ["d", "k", "s", "click", "d", "k", "s", "cmd+s"], "안안\n"),
-            ("converted", japanese, [*typed, "wait:1000", "space", "wait:1500", "enter", "wait:500", "enter", "cmd+s"], "日本語\n"),
+            ("another program in the middle", korean, [*word, "away", "cmd+s"], "안녕\n"),
+            # As the last letter lands: Space would take the next one, which it learns.
+            ("converted", japanese, [*typed, "wait:1000", "enter", "cmd+s"], "日本語\n"),
             ("another layout, converting", japanese, [*typed, "wait:1000", layout, "x", "cmd+s"], "日本語x\n"),
         ]:
             write(PROJECT / "two.txt", "")
@@ -373,6 +375,8 @@ def composed():
             script('tell application "Finder" to activate')
             time.sleep(1)
             to_front()
+            # Its own program, started now, does not hear the first keys.
+            until(lambda: subprocess.run(["pgrep", "-f", f"Input Methods/{'Korean' if method is korean else 'Japanese'}IM"], capture_output=True).returncode == 0, "the input method to run")
             time.sleep(1)
             for step in steps:
                 if step is layout:
@@ -380,6 +384,10 @@ def composed():
                     time.sleep(0.5)
                 elif step == "click":
                     click(text())
+                elif step == "away":
+                    script('tell application "Finder" to activate')
+                    time.sleep(1)
+                    to_front()
                 else:
                     hand("keys", step)
             until(lambda: (PROJECT / "two.txt").read_text(encoding="utf8") == says, lambda: f"{what}: {says!r}, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
