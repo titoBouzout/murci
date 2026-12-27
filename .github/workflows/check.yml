@@ -86,18 +86,23 @@ jobs:
             cargo build --release --locked --target "$target"
             name=murci-${{ matrix.name }}-${target%%-*}
             rm -rf murci && mkdir murci
-            cp README.md COPYING LICENSE.md THIRD-PARTY.md assets/desktop/murci.svg murci/
+            cp README.md COPYING LICENSE.md THIRD-PARTY.md murci/
             case "$target" in
               *windows*)
                 cp "target/$target/release/murci.exe" murci/
                 7z a "$name.zip" murci
                 ;;
+              *apple*)
+                # Packs what was just built, and signs it: a Mac with an Apple chip starts nothing unsigned.
+                CARGO_BUILD_TARGET=$target make app TARGET="target/$target/release/murci"
+                cp -R target/Murci.app murci/
+                tar -czf "$name.tar.gz" murci
+                ;;
               *)
                 cp "target/$target/release/murci" murci/
-                # A Mac with an Apple chip starts nothing without a signature, if only its own.
-                case "$target" in *apple*) codesign --force --sign - murci/murci ;; esac
                 # For what installs it where the system looks for programs.
-                case "$target" in *linux*) sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop ;; esac
+                cp assets/desktop/murci.svg murci/
+                sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop
                 tar -czf "$name.tar.gz" murci
                 ;;
             esac

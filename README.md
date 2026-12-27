@@ -31,7 +31,7 @@ Short for *murciélago* — a bat, in memory of my cat Murci.
 | Arch Linux | [`pacman`](#arch-linux) |
 | Fedora, Red Hat 10 | [`dnf`](#fedora-and-red-hat) |
 | Ubuntu 22.04, Debian 12 | [`apt`](#ubuntu-and-debian) |
-| macOS | [Homebrew](#homebrew) |
+| macOS | [Homebrew](#homebrew), or [a download](#download) |
 | Windows, any other Linux | [a download](#download) |
 
 Or [from source](#install-from-source), on all of them. Linux has to be about as
@@ -93,15 +93,21 @@ brew install titobouzout/murci/murci
 ### Download
 
 **[The newest version](https://github.com/titoBouzout/murci/releases/latest)**, for
-Windows and Linux on x86-64. There is no installer: unpack it in a folder you can
-write to and start `murci` in it.
+Windows and Linux on x86-64, and from Murci 1.0.1 for a Mac: `aarch64` is for Apple
+chips and `x86_64` for Intel. There is no installer: unpack it in a folder you can
+write to and start `murci` in it. On a Mac, that is `Murci.app`, which can go in
+*Applications*.
 
 - **To update**, unpack the new one over it. Your settings are kept. On Windows,
   close Murci first.
 - **Windows warns** that it does not know who made it, since the builds are not
   signed: choose *More info*, then *Run anyway*.
+- **A Mac refuses to open it** the first time, for the same reason: try once, then
+  choose *Open Anyway* in *System Settings*, *Privacy & Security*. Homebrew builds
+  it on your Mac, so there is no warning.
 - **To check it**, with `SHA256SUMS` from the same page beside it:
-  `sha256sum -c --ignore-missing SHA256SUMS`.
+  `sha256sum -c --ignore-missing SHA256SUMS`, or on a Mac
+  `shasum -a 256 -c --ignore-missing SHA256SUMS`.
 
 ## Install from source
 

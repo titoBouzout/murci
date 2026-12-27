@@ -83,7 +83,7 @@ package and `index.sh` the repository. It needs Ubuntu 22.04, Debian 12 or later
 
 `murci.rb` is the recipe, and a tag writes it in `titoBouzout/homebrew-murci`,
 where Homebrew looks for it. A Mac builds Murci from source, which needs no
-signature of Apple's; Linux takes our build. That repository installs each new
+signature of Apple's, unlike the `Murci.app` of a release; Linux takes our build. That repository installs each new
 recipe on both, and has a Mac build any commit when asked:
 
 ```sh
