@@ -1,6 +1,6 @@
 [package]
 name = "murci"
-version = "1.0.0"
+version = "1.0.1"
 authors = ["Tito Bouzout <tito.bouzout@gmail.com>"]
 homepage = "https://murci.quack.uy"
 repository = "https://github.com/titoBouzout/murci"
