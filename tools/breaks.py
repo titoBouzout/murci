@@ -48,7 +48,7 @@ BREAKS = [
     ("c2", "src/workers/delete.rs", "    in_the_trash(path).map_err(|why| match why {", "    in_the_trash(path).or(Ok(())).map_err(|why: trash::Error| match why {", ["on_a_disk_that_is_only_read_nothing_is_lost"]),
     ("c3", FS, "            delete::any(from)\n", "            Ok(())\n", ["what_is_copied_arrives_on_every_kind_of_disk"]),
     ("c4", D, "= std::fs::canonicalize(path)?;", "= path.metadata().map(|_| path.to_path_buf())?;", ["a_file_is_one_whatever_its_capitals_and_accents"]),
-    ("c4", FS, "    let _ = actions.send(Action::PathMoved { from: from.to_path_buf(), to: to.to_path_buf() });\n", "", ["a_file_renamed_to_another_spelling_is_followed"]),
+    ("c4", "src/workers/check.rs", "is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));", "is_some_and(|now| now.is_none());", ["a_file_renamed_to_another_spelling_is_followed"]),
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
     ("d", OSM, "NSArray::from_retained_slice(&urls)", "NSArray::from_retained_slice(&urls[..1])", ["Cmd+click takes one more row, and Reveal shows them all in Finder"]),

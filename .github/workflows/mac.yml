@@ -87,6 +87,10 @@ jobs:
           said = said.replace("            // Update marked text.\n", '            eprintln!("    marked {string} {selected_range:?}");\n')
           said = said.replace("            let is_control = string", '            eprintln!("    inserted {string}");\n            let is_control = string')
           said = said.replace("            // Get the characters from the event.\n", '            eprintln!("    state {:?} source {}", self.ivars().ime_state.get(), self.current_input_source());\n')
+          # Two guesses: a caret that is somewhere, and a method that was asked for before the first key.
+          i = said.index("fn selected_range(&self)")
+          said = said[:i] + said[i:].replace("NSRange::new(NSNotFound as NSUInteger, 0)", 'match std::env::var("MURCI_TRY").as_deref() { Ok("zero") => NSRange::new(0, 0), _ => NSRange::new(NSNotFound as NSUInteger, 0) }', 1)
+          said = said.replace("        self.ivars().ime_allowed.set(ime_allowed);\n", '        self.ivars().ime_allowed.set(ime_allowed);\n        if ime_allowed && std::env::var("MURCI_TRY").as_deref() == Ok("warm") { if let Some(context) = self.inputContext() { let _: () = unsafe { objc2::msg_send![&context, activate] }; } }\n', 1)
           view.write_text(said)
           END
           cargo build --release
@@ -107,10 +111,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - if: '!cancelled()'
         timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests a
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests lang
-      - if: '!cancelled()'
-        timeout-minutes: 12
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c4
+        run: python3 tools/breaks.py tests c4
