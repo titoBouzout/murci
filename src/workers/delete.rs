@@ -86,11 +86,10 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
     None
 }
 
-/// A Mac's root is made of two disks, and what may be written is on the second:
 /// `/Users` is `/System/Volumes/Data/Users`, and `/etc` a link to `/private/etc`.
 #[cfg(target_os = "macos")]
 fn by_its_short_name(real: &Path) -> std::path::PathBuf {
-    let on_root = real.strip_prefix("/System/Volumes/Data").map_or_else(|_| real.to_path_buf(), |rest| Path::new("/").join(rest));
+    let on_root = crate::disk::from_the_root(real).unwrap_or_else(|| real.to_path_buf());
     on_root.strip_prefix("/private").map(|rest| Path::new("/").join(rest)).unwrap_or(on_root)
 }
 

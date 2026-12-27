@@ -16,8 +16,29 @@ pub struct Disks {
 }
 
 impl Disks {
+    /// As a Mac has them. It answers from what it knows, without asking any disk.
+    #[cfg(target_os = "macos")]
+    pub fn now() -> Disks {
+        // SAFETY: with nowhere to write, it only says how many there are.
+        let many = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        // Room for some that come in between.
+        let mut held: Vec<libc::statfs> = Vec::with_capacity(usize::try_from(many).unwrap_or(0) + 8);
+        let room = libc::c_int::try_from(held.capacity() * size_of::<libc::statfs>()).unwrap_or(0);
+        // SAFETY: it writes no more than there is room for, and says how many it wrote.
+        unsafe {
+            let written = libc::getfsstat(held.as_mut_ptr(), room, libc::MNT_NOWAIT);
+            held.set_len(usize::try_from(written).unwrap_or(0));
+        }
+        let mounts = held.iter().map(|disk| {
+            let name: Vec<u8> = disk.f_mntonname.iter().map(|byte| *byte as u8).take_while(|byte| *byte != 0).collect();
+            (PathBuf::from(<OsString as std::os::unix::ffi::OsStringExt>::from_vec(name)), disk.f_flags & libc::MNT_LOCAL as u32 == 0)
+        });
+        Disks { mounts: mounts.collect() }
+    }
+
     /// Read from the kernel's own table on Linux. Elsewhere a path says itself
-    /// what it is on: a drive, a share, a folder of `/Volumes`.
+    /// what it is on: a drive or a share.
+    #[cfg(not(target_os = "macos"))]
     pub fn now() -> Disks {
         let table = match cfg!(target_os = "linux") {
             true => std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
@@ -26,6 +47,7 @@ impl Disks {
         Disks::from_table(&table)
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(super) fn from_table(table: &str) -> Disks {
         let mounts = table.lines().filter_map(|line| {
             let (mount, about) = line.split_once(" - ")?;
@@ -187,6 +209,19 @@ mod tests {
         assert!(is_mapped(Path::new(&free)), "nothing is known of it");
         assert_eq!(by_name(Path::new(r"\\nas\x\a\b")), (PathBuf::from(r"\\nas\x"), true));
         assert_eq!(by_name(Path::new(r"\\?\UNC\nas\x\a")).0, PathBuf::from(r"\\nas\x"));
+    }
+
+    /// What a Mac has at any time, one of them kept by the system for homes on
+    /// other machines, which is nobody's local disk.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_says_which_disks_are_its_own() {
+        let disks = Disks::now();
+        assert!(!disks.is_remote(&disks.of(crate::testing::temp_root(), read)));
+        assert_eq!(disks.of(Path::new("/System/Volumes/Data/nobody"), read), Path::new("/System/Volumes/Data"));
+        let homes = Path::new("/System/Volumes/Data/home");
+        assert!(disks.is_remote(&disks.of(&homes.join("ann"), read)), "{:?}", disks.mounts);
+        assert!(!disks.is_remote(&disks.of(Path::new("/Volumes/none/a"), read)), "a name of `/Volumes` says nothing by itself");
     }
 
     #[test]

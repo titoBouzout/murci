@@ -5,6 +5,10 @@ set -eu
 cd "$(dirname "$0")"
 
 missing=
+# A Mac without Apple's tools has programs of these names, which only offer them.
+if [ "$(uname -s)" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then
+    missing=" make cc"
+fi
 for tool in make cargo cc; do
     command -v "$tool" >/dev/null || missing="$missing $tool"
 done

@@ -981,7 +981,7 @@ fn parse_copied_files(text: &str) -> Option<(bool, Vec<PathBuf>)> {
     Some((cut, paths))
 }
 
-fn uri_to_path(uri: &str) -> Option<PathBuf> {
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     match uri.starts_with('/') {
         true => crate::state::paths::unescape(uri).map(PathBuf::from),
         false => crate::state::paths::of_uri(uri),
@@ -1052,11 +1052,12 @@ fn plan_paste(clipboard: Option<(bool, Vec<PathBuf>)>, dir: &Path) -> Vec<Action
                 || ready.iter().any(|(_, to)| to == path)
                 || conflicts.iter().any(|landing| landing.free == path)
         };
-        if to == from {
-            // Pasting where it already is. Moving it there is nothing at all;
-            // copying it there is the duplicate the user asked for.
+        if to == from || from.parent().is_some_and(|folder| crate::disk::is_one(folder, dir)) {
+            // Pasting where it already is, under whatever name of its folder.
+            // Moving it there is nothing at all; copying it there is the
+            // duplicate the user asked for.
             if !cut {
-                let free = free_name(&from, |path| taken(path, &ready, &conflicts));
+                let free = free_name(&to, |path| taken(path, &ready, &conflicts));
                 ready.push((from, free));
             }
             continue;
@@ -1332,6 +1333,16 @@ mod tests {
         assert!(actions.iter().any(|a| matches!(a, Action::PastePaths { items, conflicts, .. }
             if items.is_empty() && conflicts.len() == 1)));
         crate::workers::delete::file(&dir.join("a.rs")).unwrap();
+
+        // Where it already is, by another name for the folder.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&other, root.join("linked")).unwrap();
+            let by_link = Some((false, vec![root.join("linked/a.rs")]));
+            assert!(moves(&plan_paste(by_link, &other), false, &other.join("a copy.rs")));
+            let cut = Some((true, vec![root.join("linked/a.rs")]));
+            assert!(!plan_paste(cut, &other).iter().any(|a| matches!(a, Action::PastePaths { .. })));
+        }
 
         // Nor do two of one name land on each other.
         let twins = vec![folder.join("a.rs"), other.join("a.rs")];

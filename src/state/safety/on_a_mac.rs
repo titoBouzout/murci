@@ -93,7 +93,8 @@ fn a_file_is_one_whatever_its_capitals_and_accents() {
     one_buffer_a_file(&folder);
 }
 
-/// `/tmp` and `/etc` are links, and either name of what is in them is asked for.
+/// `/tmp` is a link, and what is in it has a name through each of the two disks a
+/// Mac's root is made of.
 #[test]
 fn a_file_in_a_linked_folder_of_the_system_is_one() {
     let name = format!("murci-linked-{}.txt", std::process::id());
@@ -101,7 +102,8 @@ fn a_file_in_a_linked_folder_of_the_system_is_one() {
     std::fs::write(&linked, "text\n").unwrap();
     let (w, rx) = Workers::new();
     let mut state = AppState::default();
-    for path in [&linked, &real] {
+    let long = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+    for path in [&linked, &long, &real] {
         state.apply(Action::OpenPath(path.clone()), &w);
         until(&mut state, &w, &rx, "the file", |state| state.opening.is_empty());
     }
@@ -353,4 +355,116 @@ fn a_folder_moves_to_another_disk_whole_or_not_at_all() {
     answer().unwrap_err();
     assert_eq!(std::fs::read_to_string(piped.join("a.txt")).unwrap(), "text");
     assert!(is_there(&piped.join("pipe")));
+}
+
+fn is_refused(state: &AppState) -> bool {
+    state.win().status.starts_with("error:")
+}
+
+/// A new file is not made over one of the same name in other letters, nor is
+/// that one copied over itself.
+#[test]
+fn a_name_taken_in_other_letters_is_taken() {
+    let folder = temp_path("taken");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = crate::disk::real(&folder).unwrap();
+    std::fs::write(folder.join(SPELLINGS[0]), "text\n").unwrap();
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    for other in &SPELLINGS[1..] {
+        w.fs.create(folder.join(other), false);
+        until(&mut state, &w, &rx, "the refusal", is_refused);
+        state.set_status("");
+        w.fs.copy(folder.join(SPELLINGS[0]), folder.join(other));
+        until(&mut state, &w, &rx, "the refusal", is_refused);
+        state.set_status("");
+    }
+    assert_eq!(std::fs::read_to_string(folder.join(SPELLINGS[0])).unwrap(), "text\n");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+/// Read, and nothing else: the text typed stays in its tab, and what cannot be
+/// put in a Trash is asked about.
+#[test]
+#[ignore = "mounts disks; run with `make mac`"]
+fn on_a_disk_that_is_only_read_nothing_is_lost() {
+    let disk = Disk::new("HFS+");
+    std::fs::write(disk.at.join("a.txt"), "text\n").unwrap();
+    disk.detach();
+    disk.attach(&["-readonly"]);
+    let folder = crate::disk::real(&disk.at).unwrap();
+    let path = folder.join("a.txt");
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::ShowTreeRoot { path: folder.clone(), window: None, reveal: None }, &w);
+    let tab = open_in(&mut state, &w, &rx, &path);
+    type_in(&mut state, &w, tab, "mine ");
+    save(&mut state, &w);
+    until(&mut state, &w, &rx, "the refusal", |state| state.saving.is_empty() && is_refused(state));
+    assert!(state.doc_of(tab).unwrap().is_dirty());
+    assert!(state.win().dialog.is_none(), "no administrator can write there either: {}", state.win().status);
+    w.fs.create(folder.join("new.txt"), false);
+    until(&mut state, &w, &rx, "the refusal", |state| state.win().status.contains("new.txt"));
+    state.apply(Action::TrashPaths(vec![path.clone()]), &w);
+    until(&mut state, &w, &rx, "the question", |state| state.win().dialog.is_some());
+    assert!(path.exists() && state.docs.len() == 1);
+}
+
+/// Pulled out with half of the new text written: the old is whole when it is
+/// back, and whoever saved is told.
+#[test]
+#[ignore = "mounts disks; run with `make mac`"]
+fn a_disk_taken_out_in_the_middle_of_a_save_has_the_old_text() {
+    for kind in ["HFS+", "Case-sensitive APFS", "ExFAT", "MS-DOS"] {
+        println!("{kind}");
+        let disk = Disk::new(kind);
+        let path = disk.at.join("a.txt");
+        crate::disk::write(&path, b"old").unwrap();
+        let is_out = std::cell::Cell::new(false);
+        let saved = crate::disk::replace(&path, |out| {
+            out.write_all(&vec![b'n'; 1 << 20])?;
+            if !is_out.replace(true) {
+                disk.detach();
+            }
+            out.write_all(&vec![b'n'; 1 << 20])
+        });
+        assert!(saved.is_err());
+        disk.attach(&[]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        crate::disk::write(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+}
+
+/// To a disk with no owners, links or access lists and back, with all three.
+#[test]
+#[ignore = "mounts disks; run with `make mac`"]
+fn what_is_copied_arrives_on_every_kind_of_disk() {
+    let from = temp_path("sent");
+    std::fs::create_dir_all(from.join("deep")).unwrap();
+    std::fs::write(from.join("deep/a.txt"), "text").unwrap();
+    std::fs::write(from.join("big"), vec![b'x'; 9 << 20]).unwrap();
+    let allowed = crate::workers::program::quiet("chmod").args(["+a", "everyone allow read"]).arg(from.join("deep/a.txt")).status().unwrap();
+    assert!(allowed.success());
+    let (w, rx) = Workers::new();
+    let answer = || loop {
+        match rx.recv_timeout(Duration::from_secs(20)).expect("an answer") {
+            Action::Status(said) => return Ok(said),
+            Action::Error(said) => return Err(said),
+            _ => {}
+        }
+    };
+    for kind in KINDS {
+        println!("{kind}");
+        let disk = Disk::new(kind);
+        let there = disk.at.join("arrived");
+        w.fs.copy(from.clone(), there.clone());
+        answer().unwrap();
+        let back = temp_path("returned");
+        w.fs.rename(there.clone(), back.clone());
+        answer().unwrap();
+        assert!(!there.exists());
+        assert_eq!(std::fs::read_to_string(back.join("deep/a.txt")).unwrap(), "text");
+        assert_eq!(std::fs::metadata(back.join("big")).unwrap().len(), 9 << 20);
+    }
 }

@@ -2089,3 +2089,53 @@ fn utf16_with_no_mark_stays_without_it() {
     state.apply(Action::SetEncoding { view: tab, encoding, reopen: true, confirmed: true }, &w);
     until(&mut state, &w, &rx, "the file's say", |state| state.doc_of(tab).unwrap().written_in().name() == name);
 }
+
+/// Whatever a disk takes for a name: as long as there may be, and with what a
+/// shell, an address, Finder or a line of a list would read as something else.
+#[cfg(unix)]
+#[test]
+fn a_file_of_any_name_is_opened_saved_copied_and_moved() {
+    let root = temp_path("named");
+    std::fs::create_dir_all(root.join("into")).unwrap();
+    let root = crate::disk::real(&root).unwrap();
+    let names = [
+        "x".repeat(255),
+        "\u{e9}".repeat(120),
+        "two\nlines".into(),
+        "a:b".into(),
+        "100% #1?&c".into(),
+        "-rf".into(),
+        "back\\slash \"quoted\" '$HOME'".into(),
+        " around ".into(),
+        "ends in a dot.".into(),
+        "\u{1f469}\u{200d}\u{1f4bb} \u{5e9}\u{5dc}\u{5d5}\u{5dd}".into(),
+    ];
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+    for name in &names {
+        let (path, moved) = (root.join(name), root.join("into").join(name));
+        std::fs::write(&path, "was here\n").unwrap();
+        let tab = open_in(&mut state, &w, &rx, &path);
+        type_in(&mut state, &w, tab, "typed ");
+        assert_eq!(saved(&mut state, &w, &rx, &path), b"typed was here\n", "{name:?}");
+        let copied = crate::workers::os::uri_to_path(&crate::state::paths::file_url(&path));
+        assert_eq!(copied.as_ref(), Some(&path), "as it goes to the clipboard and back");
+        w.fs.copy(path.clone(), moved.clone());
+        until(&mut state, &w, &rx, "the copy", |state| state.win().status.starts_with("copied"));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"typed was here\n", "{name:?}");
+        crate::workers::delete::file(&moved).unwrap();
+        w.fs.rename(path.clone(), moved.clone());
+        until(&mut state, &w, &rx, "the move", |state| state.doc_by_path(&moved).is_some());
+        type_in(&mut state, &w, tab, "again ");
+        assert_eq!(saved(&mut state, &w, &rx, &moved), b"typed again was here\n", "{name:?}");
+        assert!(!path.exists());
+        state.apply(Action::CloseView(tab), &w);
+        state.set_status("");
+    }
+    let mut left: Vec<String> = std::fs::read_dir(root.join("into")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    let mut names = names.to_vec();
+    names.sort();
+    assert_eq!(left, names);
+}

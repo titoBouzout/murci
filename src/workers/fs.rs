@@ -32,6 +32,7 @@ use crate::state::shelf::{Match, Reach};
 use crate::workers::anything::SAY_EVERY;
 use crate::workers::check::Checker;
 use crate::workers::delete;
+use crate::disk::is_one;
 use crate::workers::disks::Disks;
 use crate::workers::lsp::Touch;
 
@@ -2659,7 +2660,7 @@ const BINARY_SNIFF: usize = 8192;
 fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> std::io::Result<()> {
     copying.go_on()?;
     // Over something, it is refused however long anybody waits.
-    let is_there = cfg!(windows) && to.symlink_metadata().is_ok() && !is_same_place(from, to);
+    let is_there = cfg!(windows) && to.symlink_metadata().is_ok() && !is_one(from, to);
     let renamed = match is_there {
         true => rename(from, to, turns),
         false => crate::disk::patiently(|| rename(from, to, turns)),
@@ -2673,7 +2674,7 @@ fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> s
             let merge = matches!(refused.kind(), AlreadyExists | DirectoryNotEmpty)
                 || (cfg!(windows) && from.is_dir() && to.is_dir());
             // Merged into itself, a folder would be written over and deleted.
-            if (!merge && refused.kind() != CrossesDevices) || is_same_place(from, to) {
+            if (!merge && refused.kind() != CrossesDevices) || is_one(from, to) {
                 return Err(refused);
             }
             // Only now is there anything to weigh: the rename that did not
@@ -2688,11 +2689,6 @@ fn move_path(from: &Path, to: &Path, copying: &mut Copying, turns: &[Turn]) -> s
             delete::any(from)
         }
     }
-}
-
-/// Whether two names lead to one file or folder.
-fn is_same_place(one: &Path, other: &Path) -> bool {
-    matches!((crate::disk::real(one), crate::disk::real(other)), (Ok(one), Ok(other)) if one == other)
 }
 
 /// A copy being made: where it says how far it is, and what stops it.
@@ -2838,6 +2834,10 @@ fn copy_file(from: &Path, to: &Path, copying: &mut Copying) -> std::io::Result<(
     // Opening a pipe waits for somebody to write to it, forever.
     if !meta.is_file() {
         return Err(std::io::Error::other(format!("{}: not a file", from.display())));
+    }
+    // What is written over is emptied first, and that would be the only one there is.
+    if is_one(from, to) {
+        return Err(std::io::Error::other(format!("{} is the same file", to.display())));
     }
     let size = meta.len();
     let name = || from.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -3893,11 +3893,11 @@ mod tests {
     fn a_folder_is_not_merged_into_itself_under_another_name() {
         let root = crate::testing::temp_path("same-place");
         std::fs::create_dir_all(root.join("a/b")).unwrap();
-        assert!(is_same_place(&root.join("a"), &root.join("a/b/..")));
-        assert!(!is_same_place(&root.join("a"), &root.join("a/b")));
-        assert!(!is_same_place(&root.join("none"), &root.join("none")));
+        assert!(is_one(&root.join("a"), &root.join("a/b/..")));
+        assert!(!is_one(&root.join("a"), &root.join("a/b")));
+        assert!(!is_one(&root.join("none"), &root.join("none")));
         #[cfg(windows)]
-        assert!(is_same_place(&root.join("a"), &root.join("A")));
+        assert!(is_one(&root.join("a"), &root.join("A")));
     }
 
     #[test]
@@ -4824,6 +4824,62 @@ mod tests {
             assert!(ask("ls", &["-le"], &to).contains("everyone allow read"), "{long}");
             assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), at, "{long}");
         }
+    }
+
+    /// By another name for its folder, another link to it, or another way to
+    /// write it, a file is asked to be copied onto itself, which would empty it.
+    #[test]
+    fn a_file_copied_onto_itself_is_left_whole() {
+        let root = crate::testing::temp_path("onto-itself");
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut task = Work::new("Copying").start(&tx);
+        let going = AtomicBool::new(false);
+        let file = root.join("folder/a.txt");
+        std::fs::write(&file, "text").unwrap();
+        std::fs::hard_link(&file, root.join("hard")).unwrap();
+        let mut names = vec![file.clone(), root.join("folder/../folder/a.txt")];
+        #[cfg(unix)]
+        {
+            names.push(root.join("hard"));
+            std::os::unix::fs::symlink("folder", root.join("linked")).unwrap();
+            std::os::unix::fs::symlink("folder/a.txt", root.join("link")).unwrap();
+            names.extend([root.join("linked/a.txt"), root.join("link")]);
+        }
+        if cfg!(any(windows, target_os = "macos")) {
+            names.push(root.join("folder/A.TXT"));
+        }
+        for name in names {
+            assert!(copy_path(&file, &name, &mut Copying::new(&mut task, &going)).is_err(), "{}", name.display());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "text", "{}", name.display());
+        }
+        #[cfg(unix)]
+        {
+            assert!(copy_path(&root.join("folder"), &root.join("linked"), &mut Copying::new(&mut task, &going)).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "text");
+        }
+    }
+
+    /// Finder locks a file with a flag, which its copy has too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_is_copied() {
+        let root = crate::testing::temp_path("copied-locked");
+        std::fs::create_dir_all(&root).unwrap();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut task = Work::new("Copying").start(&tx);
+        let going = AtomicBool::new(false);
+        let (from, to) = (root.join("locked"), root.join("locked copy"));
+        std::fs::write(&from, "text").unwrap();
+        let flag = |flag: &str, path: &Path| assert!(std::process::Command::new("chflags").arg(flag).arg(path).status().unwrap().success());
+        flag("uchg", &from);
+        let copied = copy_path(&from, &to, &mut Copying::new(&mut task, &going));
+        // For the folder of the tests to be deleted.
+        for path in [&from, &to] {
+            flag("nouchg", path);
+        }
+        copied.unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "text");
     }
 
     /// A copy that is stopped takes back what it made and nothing else: what

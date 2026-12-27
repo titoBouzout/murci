@@ -263,3 +263,60 @@ fn the_application_of_a_mac_says_what_it_opens() {
     }
     assert_eq!(plist.matches("<string>Alternate</string>").count(), plist.matches("CFBundleTypeRole").count());
 }
+
+/// A folder that is all of `PATH` to a script: links to programs of this
+/// system, and programs of ours that do this.
+#[cfg(unix)]
+fn programs(name: &str, theirs: &[&str], ours: &[(&str, &str)]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = crate::testing::temp_path(name);
+    std::fs::create_dir_all(&bin).unwrap();
+    for program in theirs {
+        std::os::unix::fs::symlink(crate::workers::program::on_path(program).unwrap(), bin.join(program)).unwrap();
+    }
+    for (program, does) in ours {
+        std::fs::write(bin.join(program), format!("#!/bin/sh\n{does}\n")).unwrap();
+        std::fs::set_permissions(bin.join(program), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+#[cfg(unix)]
+fn run_with(bin: &Path, script: &str, args: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new("/bin/sh").arg(root().join(script)).args(args).env("PATH", bin).output().unwrap();
+    (out.status.code(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap())
+}
+
+/// Whoever lacks something is told what, before anything is built.
+#[cfg(unix)]
+#[test]
+fn the_installer_says_what_is_missing() {
+    let install = |name: &str, tools: bool, cargo: bool| {
+        let mut ours = vec![("make", "echo \"make $*\""), ("cc", ""), ("mold", ""), ("xcode-select", if tools { "" } else { "exit 2" })];
+        ours.extend(cargo.then_some(("cargo", "")));
+        run_with(&programs(name, &["dirname", "uname"], &ours), "install.sh", &["INSTALL_DIR=/some where"])
+    };
+    assert_eq!(install("installer", true, true), (Some(0), "make install INSTALL_DIR=/some where\n".into()));
+    let (code, said) = install("installer-no-cargo", true, false);
+    assert!(code == Some(1) && said.starts_with("Not found: cargo."), "{said}");
+    let (code, said) = install("installer-no-tools", false, true);
+    match cfg!(target_os = "macos") {
+        true => assert!(code == Some(1) && said.starts_with("Not found: make cc."), "{said}"),
+        false => assert_eq!(code, Some(0), "{said}"),
+    }
+}
+
+/// Where there is no `timeout`, which a Mac does not come with.
+#[cfg(unix)]
+#[test]
+fn a_budget_is_kept_without_timeout() {
+    let bin = programs("budget", &["perl", "sleep", "sh"], &[]);
+    let run = |args: &[&str]| run_with(&bin, "tools/budget.sh", args);
+    assert_eq!(run(&["20", "one", "sh", "-c", "echo said; exit 3"]), (Some(3), "said\n".into()));
+    assert_eq!(run(&["20", "one", "no-such-program"]).0, Some(127));
+    let begun = std::time::Instant::now();
+    // What it started is stopped with it, or the pipe would stay open.
+    let (code, said) = run(&["1", "one", "sh", "-c", "sleep 30 & sleep 30"]);
+    assert!(code == Some(124) && said.contains("one exceeded 1s"), "{code:?} {said}");
+    assert!(begun.elapsed() < std::time::Duration::from_secs(15));
+}

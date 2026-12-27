@@ -38,8 +38,14 @@ pub fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 /// [`quiet`], with the environment as it came.
 fn bare(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut command = Command::new(program);
+    // Finder starts the editor with no word on how text is written, and Ruby
+    // and Perl among others then take it for ASCII.
+    #[cfg(target_os = "macos")]
+    if !["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| std::env::var_os(name).is_some_and(|said| !said.is_empty())) {
+        command.env("LC_CTYPE", "UTF-8");
+    }
     #[cfg(windows)]
     windows::without_window(&mut command);
     command
@@ -573,6 +579,19 @@ mod tests {
             }
         }
         assert!(strays.is_empty(), "start these with `program::quiet`:\n{}", strays.join("\n"));
+    }
+
+    /// Started from Finder there is no word on it, and from a terminal the
+    /// user's own word stays.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_is_told_that_text_is_utf8() {
+        let asked = quiet("true");
+        let ours = asked.get_envs().find(|(name, _)| *name == "LC_CTYPE").and_then(|(_, said)| said);
+        let is_said = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| std::env::var_os(name).is_some_and(|said| !said.is_empty()));
+        assert_eq!(ours.is_some(), !is_said);
+        let charset = quiet("locale").arg("charmap").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&charset.stdout).trim(), "UTF-8");
     }
 
     #[cfg(target_os = "macos")]

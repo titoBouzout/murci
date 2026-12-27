@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the main thread; run with `make open-with`"]
+    #[ignore = "needs the main thread; run with `make dialogs`"]
     fn the_edit_menu_is_there_only_with_a_dialog() {
         let main = MainThreadMarker::new().expect("one test at a time runs on it");
         let app = NSApplication::sharedApplication(main);
@@ -192,7 +192,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("a folder")).unwrap();
         // A Mac's temporary folder is behind a link.
         let folder = crate::disk::real(&folder).unwrap();
-        let names = ["plain.txt", "100% #1?.txt", "ünï 文.txt", "a \"quoted\" 'name'"];
+        let names = ["plain.txt", "100% #1?.txt", "ünï 文.txt", "a \"quoted\" 'name'", "with: colon", "two\nlines"];
         let mut paths: Vec<PathBuf> = names.iter().map(|name| folder.join(name)).collect();
         for path in &paths {
             std::fs::write(path, "").unwrap();

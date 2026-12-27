@@ -11,7 +11,32 @@ use std::time::{Duration, Instant};
 /// through: links, dots, a drive's letter for a share. Asks the disk.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
     #[allow(clippy::disallowed_methods)]
-    std::fs::canonicalize(path).map(|path| spelled(&path))
+    let real = std::fs::canonicalize(path)?;
+    #[cfg(target_os = "macos")]
+    if let Some(short) = from_the_root(&real).filter(|short| is_one(short, &real)) {
+        return Ok(short);
+    }
+    Ok(spelled(&real))
+}
+
+/// Whether two names lead to one file or folder.
+#[cfg(not(unix))]
+pub fn is_one(one: &Path, other: &Path) -> bool {
+    matches!((real(one), real(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+/// By its number: two hard links are one file, and so is one on a disk mounted twice.
+#[cfg(unix)]
+pub fn is_one(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((one.metadata(), other.metadata()), (Ok(one), Ok(other)) if (one.dev(), one.ino()) == (other.dev(), other.ino()))
+}
+
+/// A Mac's root is two disks, and what may be written is on the second, whose
+/// files have a name through each: this is the short one.
+#[cfg(target_os = "macos")]
+pub fn from_the_root(path: &Path) -> Option<PathBuf> {
+    path.strip_prefix("/System/Volumes/Data").ok().map(|rest| Path::new("/").join(rest))
 }
 
 /// The name the thing itself has, a link included, where [`real`] says where
@@ -188,7 +213,7 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
     }
     match std::fs::OpenOptions::new().write(true).truncate(true).open(&target) {
         Ok(file) => through(&file, &write)
-            .and_then(|()| file.sync_all())
+            .and_then(|()| on_the_disk(&file))
             .inspect(|()| discard(&new))
             .map_err(|why| io::Error::new(why.kind(), format!("{why}; what was to be saved is in {}", new.display()))),
         // Windows may have taken the old one away before it gave up.
@@ -209,10 +234,21 @@ pub fn aside(write: impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<Pat
 
 /// The whole text in a file of our own and on the disk, or no such file.
 fn filled(path: &Path, file: std::fs::File, write: &impl Fn(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
-    let written = through(&file, write).and_then(|()| file.sync_all());
+    let written = through(&file, write).and_then(|()| on_the_disk(&file));
     // Closed first: Windows deletes nothing that is open.
     drop(file);
     written.inspect_err(|_| discard(path))
+}
+
+/// Wait until it is there whatever becomes of the machine.
+fn on_the_disk(file: &std::fs::File) -> io::Result<()> {
+    match file.sync_all() {
+        // A Mac is asked to empty the disk's own memory too, which some shares
+        // cannot be asked: then for what every system has.
+        #[cfg(target_os = "macos")]
+        Err(why) if matches!(why.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)) => rustix::fs::fsync(file).map_err(io::Error::from),
+        synced => synced,
+    }
 }
 
 /// What is left behind costs its room and nothing else.
@@ -648,6 +684,50 @@ mod tests {
         save(2).unwrap();
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "twelve coins");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    /// Nothing there is to be written down, and a device says so as some shares do.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_disk_that_cannot_empty_its_memory_is_written_to() {
+        let device = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
+        assert!(device.sync_all().is_err());
+        on_the_disk(&device).unwrap();
+    }
+
+    /// Whoever writes it at the same time, a file is all of one text or all of
+    /// the other, and nothing of ours stays beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_two_programs_replace_at_once_is_one_of_their_texts() {
+        let folder = folder("disk-raced");
+        let (path, beside) = (folder.join("a.txt"), folder.join("theirs"));
+        let texts = ["ours ".repeat(20_000), "theirs ".repeat(30_000)];
+        std::fs::write(&path, &texts[1]).unwrap();
+        let is_done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..40 {
+                    std::fs::write(&beside, &texts[1]).unwrap();
+                    std::fs::rename(&beside, &path).unwrap();
+                }
+            });
+            // A third one reads all along: no text is ever half there.
+            let reader = scope.spawn(|| {
+                while !is_done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let now = std::fs::read_to_string(&path).unwrap();
+                    if !texts.contains(&now) {
+                        return Some(now.len());
+                    }
+                }
+                None
+            });
+            let written = (0..40).try_for_each(|_| write(&path, texts[0].as_bytes()));
+            is_done.store(true, std::sync::atomic::Ordering::Relaxed);
+            written.unwrap();
+            assert_eq!(reader.join().unwrap(), None, "bytes of a text that is not whole");
+        });
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     }
 
     #[test]
