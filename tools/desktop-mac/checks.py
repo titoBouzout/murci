@@ -945,13 +945,6 @@ def no_tools():
     def offers():
         return subprocess.run(["pgrep", "-f", "Install Command Line Developer Tools"], capture_output=True).returncode == 0
 
-    def asked_for():
-        """What ran, and what the system has written down of it."""
-        runs = subprocess.run(["ps", "-axo", "pid,ppid,lstart,command"], capture_output=True, text=True).stdout.splitlines()
-        about = 'eventMessage CONTAINS[c] "developer tools" OR eventMessage CONTAINS "xcselect" OR eventMessage CONTAINS "xcode-select" OR process == "Install Command Line Developer Tools"'
-        said = subprocess.run(["log", "show", "--style", "compact", "--last", "40s", "--predicate", about], capture_output=True, text=True).stdout
-        return "\n".join([line[:300] for line in runs if re.search("git|xcrun|xcode|Install Comm|murci", line)] + [line[:400] for line in said.splitlines()[:60]])
-
     subprocess.run(["git", "init", "-q", str(PROJECT)], check=True)
     subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
     env = tools("/usr/bin:/bin")
@@ -970,13 +963,15 @@ def no_tools():
         pick("three.txt", ["project", ".git", *ROWS[1:]])
         press("f7")
         time.sleep(3)
-        assert not offers(), f"it was offered, by {asked_for()}"
+        same(offers(), False, "whether it was offered")
         same(murci.is_running(), True, "whether Murci runs")
         # That it would have been noticed: git itself does offer them.
         subprocess.run(["/usr/bin/git", "--version"], capture_output=True, timeout=30)
         until(offers, "what git itself offers", 20)
+        # Ended before it has read what it was asked, it would be started again.
+        until(lambda: any(one["owner"].startswith("Install Command") and one["shown"] for one in hand("windows")), "its window", 20)
     finally:
-        subprocess.run(["pkill", "-9", "-f", "Install Command Line Developer Tools"], capture_output=True)
+        subprocess.run(["pkill", "-f", "Install Command Line Developer Tools"], capture_output=True)
         until(lambda: not offers(), "the offer to go")
         for at in held:
             as_root("mv", f"{at}.away", str(at))

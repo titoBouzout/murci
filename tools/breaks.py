@@ -60,7 +60,11 @@ BREAKS = [
     ("c5", FS, "        std::fs::copy(from, to)?;\n", "        if from.metadata()?.permissions().readonly() || std::os::macos::fs::MetadataExt::st_flags(&from.metadata()?) != 0 { return Err(std::io::Error::other(\"locked\")); }\n        std::fs::copy(from, to)?;\n", ["a_locked_file_is_copied"]),
 
     ("linux5", "src/ui/in_order.rs", "!order.waiting.is_empty()", "order.waiting.is_empty() && false", ["what_was_struck_before_is_behind_until_answered"]),
-    ("d", "src/ui/in_order.rs", "!order.waiting.is_empty()", "order.waiting.is_empty() && false", ["what is typed right before Cmd+Q is there the next time"]),
+    ("d", "src/app.rs", "let is_light = ctx.system_theme().map(|theme| theme == egui::Theme::Light);", "let is_light = ctx.system_theme().map(|_| false);", ["it wears the light or the dark look, as the system does"]),
+    ("d", "src/user/mod.rs", "        None => platform_dir(true),", "        None => platform_dir(true).filter(|_| false),", ["on a disk that is only read it keeps its files in the home folder"]),
+    ("d", "src/app.rs", " && !on_macos::is_hidden()", "", ["minimized and hidden, it comes back"]),
+    ("e", "src/app.rs", "        let ctx = ui.ctx().clone();\n        let App {", "        let ctx = ui.ctx().clone();\n        if ctx.input(|i| i.viewport().visible()) == Some(false) { return }\n        let App {", ["with one window minimized the other goes on, and the first comes back where it was"]),
+    ("f", "src/app.rs", "            on_macos::unhide();\n", "            {}\n", ["minimized and hidden, it comes back"]),
 ]
 KEPT = pathlib.Path("target/breaks")
 
