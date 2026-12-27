@@ -71,11 +71,53 @@ pub fn caption_galley(painter: &Painter, at: Pos2, galley: Arc<Galley>, font: &F
 /// would be wider, and what is beside them would move.
 pub const BOLD: f32 = 0.4;
 
+/// The same with these of its characters in `lit`, bold and underlined.
+pub fn caption_marked(painter: &Painter, at: Pos2, galley: Arc<Galley>, letters: &[usize], font: &FontId, color: Color32, lit: Color32) {
+    if letters.is_empty() {
+        caption_galley(painter, at, galley, font, color);
+        return;
+    }
+    let (line, alone) = marked(&galley, letters, lit);
+    let corner = caption_galley(painter, at, line, font, color).min;
+    painter.galley(corner + egui::vec2(BOLD, 0.0), alone, color);
+    let height = 1.0 / painter.pixels_per_point();
+    for (from, to, baseline) in runs(&galley, letters) {
+        let top = settle(painter, corner.y + baseline + font.size * UNDER);
+        let line = egui::Rect::from_min_max(Pos2::new(corner.x + from, top), Pos2::new(corner.x + to + BOLD, top + height.max(1.0)));
+        painter.rect_filled(line, 0.0, lit);
+    }
+}
+
+/// How far under the letters the line is, as a part of their size.
+const UNDER: f32 = 0.12;
+
+/// Whether the glyph at `at` is one of `letters`, and not what a line too long
+/// ends in, which stands where its own characters were.
+fn is_marked(text: &[char], letters: &[usize], at: usize, glyph: &egui::epaint::text::Glyph) -> bool {
+    letters.binary_search(&at).is_ok() && text.get(at) == Some(&glyph.chr)
+}
+
+/// Where each run of `letters` starts and ends in a line, and its baseline.
+fn runs(galley: &Galley, letters: &[usize]) -> Vec<(f32, f32, f32)> {
+    let text: Vec<char> = galley.job.text.chars().collect();
+    let mut out: Vec<(f32, f32, f32)> = Vec::new();
+    let Some(row) = galley.rows.first() else { return out };
+    let mut before = None;
+    for (at, glyph) in row.glyphs.iter().enumerate().filter(|(at, glyph)| is_marked(&text, letters, *at, glyph)) {
+        let (from, to) = (row.pos.x + glyph.pos.x, row.pos.x + glyph.max_x());
+        match out.last_mut() {
+            Some(run) if before.is_some_and(|before| before + 1 == at) => run.1 = to,
+            _ => out.push((from, to, row.pos.y + glyph.pos.y)),
+        }
+        before = Some(at);
+    }
+    out
+}
+
 /// A line laid out, with these of its characters in `color`, and those alone:
 /// what is drawn over it, `BOLD` to the right, to thicken them.
-pub fn marked(galley: &Galley, letters: &[usize], color: Color32) -> (Arc<Galley>, Arc<Galley>) {
+fn marked(galley: &Galley, letters: &[usize], color: Color32) -> (Arc<Galley>, Arc<Galley>) {
     let (mut line, mut alone) = (galley.clone(), galley.clone());
-    // What a line too long ends in stands where its own characters were.
     let text: Vec<char> = galley.job.text.chars().collect();
     let mut first = 0;
     for (row, over) in line.rows.iter_mut().zip(&mut alone.rows) {
@@ -84,7 +126,7 @@ pub fn marked(galley: &Galley, letters: &[usize], color: Color32) -> (Arc<Galley
         for (at, glyph) in row.glyphs.iter().enumerate() {
             let from = glyph.first_vertex as usize;
             let to = row.glyphs.get(at + 1).map_or(end, |next| next.first_vertex as usize);
-            let is_marked = letters.binary_search(&(first + at)).is_ok() && text.get(first + at) == Some(&glyph.chr);
+            let is_marked = is_marked(&text, letters, first + at, glyph);
             for vertex in from..to {
                 match is_marked {
                     true if glyph.is_color => {}
@@ -186,6 +228,12 @@ mod tests {
             assert_eq!(colored(&alone, Color32::WHITE), [0, 5, 6]);
             assert_eq!(colored(&alone, Color32::TRANSPARENT), [1, 2, 3]);
             assert_eq!(line.rows[0].glyphs.iter().map(|glyph| glyph.pos).collect::<Vec<_>>(), plain.rows[0].glyphs.iter().map(|glyph| glyph.pos).collect::<Vec<_>>());
+
+            // One line under those together, another under the one apart.
+            let lines = runs(&plain, &[0, 5, 6]);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].0 < lines[0].1 && lines[0].1 < lines[1].0);
+            assert_eq!(lines[1].1, plain.rows[0].glyphs[6].max_x());
 
             let cut = lay(plain.size().x * 0.6);
             let last = cut.rows[0].glyphs.len() - 1;
