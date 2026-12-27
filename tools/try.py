@@ -5,16 +5,6 @@ import checks as c
 from checks import *
 
 
-def ran(*command, given=None, seconds=60):
-    try:
-        done = subprocess.run(command, input=given, capture_output=True, text=True, timeout=seconds)
-        print("$", " ".join(map(str, command))[:200], "->", done.returncode, (done.stdout + done.stderr).strip()[:1500], flush=True)
-        return done.stdout
-    except Exception as why:
-        print("$", command, why, flush=True)
-        return ""
-
-
 def fresh():
     c.stop()
     for folder in (PROJECT, DROP):
@@ -26,55 +16,37 @@ def fresh():
     start()
 
 
-def nameless():
-    fresh()
-    print([one for one in hand("windows") if one["pid"] == c.murci.pid])
-
-
-def moved():
-    fresh()
+def resized_then_moved():
     box = lambda: c.murci.windows()[0]["box"]
-    for dx, dy in ((0, 50), (60, 0), (100, 50)):
-        left, top, *_ = box()
+    for name, edge, by in (("resized", True, (100, 50)), ("resized, down only", True, (0, 50)), ("wide from the start", False, (100, 50))):
+        fresh() if edge else start(geometry={"x": 0, "y": 60, "w": 800, "h": 560, "maximized": False})
+        left, top, wide, _ = box()
+        if edge:
+            hand("mouse", f"to:{left + wide - 2},{top + 300}", "down", f"to:{left + wide + 98},{top + 300}", "wait:200", "up")
+            print(name, "is", box(), flush=True)
         x, y = left + 330, top + 15
-        steps = [f"to:{x},{y}", "down"]
-        hand("mouse", *steps, f"to:{x + dx},{y + dy}", "wait:300", "up")
-        for _ in range(4):
-            print("moved by", dx, dy, "from", [left, top], "to", box(), flush=True)
-            time.sleep(0.5)
+        child = subprocess.Popen([HAND, "mouse", f"to:{x},{y}", "down", *(word for n in range(1, 11) for word in (f"to:{x + by[0] * n / 10},{y + by[1] * n / 10}", "wait:150")), "up"])
+        while child.poll() is None:
+            print(name, box(), flush=True)
+            time.sleep(0.2)
+        time.sleep(1)
+        print(name, "at last", box(), flush=True)
 
 
-def tools_gone():
-    print({name: value for name, value in os.environ.items() if "XCODE" in name.upper() or "DEVELOPER" in name.upper()})
-    ran("xcode-select", "-p")
-    ran("sh", "-c", "ls -ld /Applications/Xcode* /Library/Developer/* /var/db/xcode_select_link /usr/share/xcode-select/*")
-
-
-def administrator():
-    fresh()
-    right = "system.privilege.admin"
-    print(ran("sudo", "-n", "security", "authorizationdb", "read", right))
-    ran("sudo", "-n", "security", "authorizationdb", "write", right, "allow")
-    ran("sudo", "-n", "security", "authorizationdb", "write", "murci.try", "allow")
-    ran("sudo", "-n", "sysadminctl", "-addUser", "murciadmin", "-password", "murci-1234", "-admin")
+def dialog_of_the_system():
     child = subprocess.Popen(["osascript", "-e", 'do shell script "id -u" with administrator privileges'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(4)
-    print([one for one in hand("windows") if one["layer"] != 0 or "ecurity" in one["owner"]][:12])
-    for one in {one["pid"] for one in hand("windows") if "ecurity" in one["owner"] or "ocalAuth" in one["owner"] or "oreauth" in one["owner"].lower()}:
-        print(one, hand("named", one))
-    subprocess.run(["screencapture", "-x", "target/desktop-mac/asked.png"])
-    press("shift+tab", "cmd+a", "text:murciadmin", "tab", "text:murci-1234")
-    subprocess.run(["screencapture", "-x", "target/desktop-mac/typed.png"])
-    press("enter")
+    print([one for one in hand("windows") if one["shown"] and one["layer"] != 25])
+    press("escape")
     try:
-        print("said:", child.communicate(timeout=15))
+        print("said:", child.communicate(timeout=10))
     except subprocess.TimeoutExpired:
         child.kill()
         print("nothing came of it")
 
 
 Path("target/desktop-mac").mkdir(parents=True, exist_ok=True)
-for one in (nameless, moved, tools_gone, administrator):
+for one in (resized_then_moved, dialog_of_the_system):
     print("==", one.__name__, flush=True)
     try:
         one()

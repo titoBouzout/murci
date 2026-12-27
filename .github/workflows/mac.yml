@@ -92,10 +92,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - if: '!cancelled()'
+        timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests a
       - if: '!cancelled()'
+        timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests b
       - if: '!cancelled()'
-        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c
-      - if: '!cancelled()'
+        timeout-minutes: 12
         run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests lang
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c1
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c2
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c3
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c4
+      - if: '!cancelled()'
+        timeout-minutes: 12
+        run: env -u LANG -u LC_ALL -u LC_CTYPE python3 tools/breaks.py tests c5

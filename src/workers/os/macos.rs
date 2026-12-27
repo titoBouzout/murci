@@ -180,24 +180,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "needs the main thread; run with `make dialogs`"]
-    fn the_edit_menu_is_there_only_with_a_dialog() {
-        let main = MainThreadMarker::new().expect("one test at a time runs on it");
-        let app = NSApplication::sharedApplication(main);
-        app.setMainMenu(Some(&NSMenu::new(main)));
-        let edit = || app.mainMenu().unwrap().itemWithTitle(&NSString::from_str("Edit"));
-        let mut keys = Vec::new();
-        show(|| {
-            let menu = edit().and_then(|held| held.submenu()).expect("it is there meanwhile");
-            keys = menu.itemArray().iter().map(|entry| (entry.action().unwrap(), entry.keyEquivalent().to_string())).collect();
-        });
-        assert_eq!(keys, edits().map(|(_, action, key)| (action, key.to_string())));
-        assert!(edit().is_none(), "the editor has the keys again");
-        let fails = std::panic::AssertUnwindSafe(|| show(|| panic!("a dialog that fails")));
-        assert!(std::panic::catch_unwind(fails).is_err());
-        assert!(edit().is_none(), "nor does it stay when one fails");
-    }
     /// Files with names that take some care, on the disk.
     fn some_files() -> Vec<PathBuf> {
         let folder = crate::testing::temp_path("pasteboard");

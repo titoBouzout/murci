@@ -243,7 +243,9 @@ def press(*steps):
 def button(caption):
     """A button of ours by what is on it: egui tells whoever reads the screen."""
     def there():
-        return next((one for one in murci.named() if caption in one["says"] and one["box"][2] > 0), None)
+        found = [one for one in murci.named() if caption in one["says"] and one["box"][2] > 0]
+        # A dialog may be titled as one of its buttons is.
+        return max(found, key=lambda one: one["role"] == "AXButton", default=None)
 
     return until(there, lambda: f"a button that says '{caption}', where there is {murci.words()}")
 
@@ -352,7 +354,11 @@ def composed():
             start()
             click(text())
             hand("layout", method)
-            time.sleep(2)
+            # A method takes hold of a program as that one comes to the front.
+            script('tell application "Finder" to activate')
+            time.sleep(1)
+            to_front()
+            time.sleep(1)
             press(*keys)
             # The key that ends a word may be the method's alone, or a line too.
             time.sleep(0.5)
@@ -703,6 +709,10 @@ def as_root(*command, given=None):
     return done.stdout
 
 
+def asked():
+    return any("SecurityAgent" in one["owner"] and one["shown"] for one in hand("windows"))
+
+
 @check("what only an administrator may write is written by one, or it is said")
 def administrator():
     right = "system.privilege.admin"
@@ -715,12 +725,16 @@ def administrator():
         press("text:x", "cmd+s")
         answer("Cancel")
         same(file.read_text(), "", "the file")
-        # Without a person to type a password, it is the system that says no and yes.
-        as_root("security", "authorizationdb", "write", right, "deny")
+        # The system's own question, and somebody who does not know the answer.
         press("cmd+s")
         answer("Save as Administrator")
+        until(asked, "the system to ask for a password", 30)
+        time.sleep(1)
+        press("escape")
+        until(lambda: not asked(), "its question to go")
         murci.said("error: ", 30)
         same(file.read_text(), "", "the file")
+        # And one who does: there is no password to type on a runner.
         as_root("security", "authorizationdb", "write", right, "allow")
         press("cmd+s")
         answer("Save as Administrator")

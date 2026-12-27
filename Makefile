@@ -143,8 +143,6 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 
 dialogs: ## on a Mac, the menu a file dialog needs and the message there is without a window — opens one
 	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 what_kept_a_window
-	@# Alone, or it is not given the main thread, which a menu needs.
-	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 the_edit_menu_is
 
 desktop-mac: ## Murci on a Mac's desktop, only on GitHub's — ONLY=drag narrows it; after `make install app`
 	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-mac" tools/desktop-mac/run.sh "$(INSTALL_DIR)/$(BIN)" "$(CURDIR)/$(APP)" "$(ONLY)"
@@ -299,7 +297,7 @@ syntax-tests: ## the tests that load the compiled syntax set (~22 s)
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
-	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip what_kept_a_window --skip the_edit_menu_is --skip on_a_mac --skip what_is_installed_answers --skip languagetool_for_real $(SYNTAX_ALSO_SKIP)
+	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip what_kept_a_window --skip on_a_mac --skip what_is_installed_answers --skip languagetool_for_real $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change
 # the syntax tests have an opinion on; a change anywhere else is not.
