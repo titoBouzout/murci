@@ -27,7 +27,7 @@ Short for *murciélago* — a bat, in memory of my cat Murci.
 
 **[Newest version](https://github.com/titoBouzout/murci/releases/latest)** ·
 [all releases](https://github.com/titoBouzout/murci/releases) ·
-[with `pacman`, `dnf` or `apt`](distribution/README.md)
+[with a package manager](#with-a-package-manager)
 
 Unpack it somewhere you can write to and start `murci` in the folder. There is
 no installer. To update, unpack a newer one over it: your settings are in a
@@ -45,6 +45,62 @@ it has hardly been used, so please [say what is wrong](https://github.com/titoBo
   none.
 - `SHA256SUMS`, beside the files, says what each should be:
   `sha256sum -c --ignore-missing SHA256SUMS`.
+
+## With a package manager
+
+Each of these updates Murci with everything else it updates.
+
+### Arch Linux
+
+Once, to trust the key the packages are signed with:
+
+```sh
+curl -O https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
+sudo pacman-key --add murci.asc
+sudo pacman-key --lsign-key 8ECA009674B652C4B70A63BA529C7373D3D805B2
+```
+
+At the end of `/etc/pacman.conf`:
+
+```ini
+[murci]
+SigLevel = Required
+Server = https://github.com/titoBouzout/murci/releases/download/pacman
+```
+
+And then:
+
+```sh
+sudo pacman -Syu murci
+```
+
+### Fedora and Red Hat
+
+Fedora, or Red Hat 10 and later:
+
+```sh
+sudo curl -o /etc/yum.repos.d/murci.repo https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/rpm/murci.repo
+sudo dnf install murci
+```
+
+### Ubuntu and Debian
+
+From Murci 1.0.1, on Ubuntu 22.04, Debian 12 and later:
+
+```sh
+sudo curl --create-dirs -o /etc/apt/keyrings/murci.asc https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
+sudo curl -o /etc/apt/sources.list.d/murci.sources https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/apt/murci.sources
+sudo apt update && sudo apt install murci
+```
+
+### Homebrew
+
+From Murci 1.0.1, on macOS and Linux. A Mac builds it from source, which takes
+some minutes:
+
+```sh
+brew install titobouzout/murci/murci
+```
 
 ## Install from source
 

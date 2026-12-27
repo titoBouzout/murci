@@ -232,12 +232,8 @@ jobs:
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "Murci ${GITHUB_REF_NAME#v}" --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" files/* --clobber
-          # What `pacman` installs from: the files of one release, which each
-          # version replaces.
-          gh release view pacman > /dev/null 2>&1 ||
-            gh release create pacman --target "$GITHUB_SHA" --prerelease --title 'Arch Linux repository' \
-              --notes "What \`pacman\` installs Murci from. [How to add it](https://github.com/$GH_REPO/blob/master/distribution/README.md)."
-          # The package before the index that names it.
+          # What `pacman` installs from, which each version replaces: the package
+          # before the index that names it.
           gh release upload pacman out/pacman/*.pkg.tar.zst out/pacman/*.pkg.tar.zst.sig --clobber
           gh release upload pacman out/pacman/murci.* --clobber
       - uses: actions/upload-pages-artifact@v5

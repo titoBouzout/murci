@@ -14,7 +14,7 @@ that is done works is in `README.md`.
 | **Scoop** | Windows, developers | To do | Easy, and suits a program that is one folder |
 | **Chocolatey** | Windows | Needs an account | `chocolatey/`. People review each version |
 | **Microsoft Store** | Windows | Prepared | `store/` makes the package. Submitting it needs an account, and is by hand |
-| **Homebrew** | macOS, Linux | Needs its repository | `homebrew/`. A Mac builds it from source, so it does not wait for Mac builds |
+| **Homebrew** | macOS, Linux | Ready, from 1.0.1 | `homebrew/`. A Mac builds it from source, so it does not wait for Mac builds |
 | **AUR** | Arch Linux | Waiting | Closed to new accounts when last looked at, at the end of 2026. The `PKGBUILD` we have would do, as `murci-bin` |
 | **Nix** | NixOS, any Linux, macOS | To consider | A recipe sent to nixpkgs, which builds it from source |
 | **AppImage** | Any Linux | To consider | One file that runs anywhere, but nothing updates it |

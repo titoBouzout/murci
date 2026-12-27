@@ -6,7 +6,6 @@ set -eu
 tag=$1
 site=https://github.com/$GH_REPO
 file=$site/releases/download/$tag
-doc=$site/blob/master/distribution/README.md
 before=$(git describe --tags --match 'v*' --abbrev=0 "$tag^" 2> /dev/null || true)
 if [ -n "$before" ]; then
   changes=$(git log --no-merges --format="%s%x09([\`%h\`]($site/commit/%H))" "$before..$tag" |
@@ -24,12 +23,12 @@ cat <<END
 
 | System | How |
 |---|---|
-| **Arch Linux** | [\`pacman\`]($doc#pacman-arch-linux) |
-| **Fedora, Red Hat 10** | [\`dnf\`]($doc#rpm-fedora-red-hat-opensuse) |
-| **Ubuntu 22.04, Debian 12 and later** | [\`apt\`]($doc#apt-debian-and-ubuntu) |
+| **Arch Linux** | [\`pacman\`]($site#arch-linux) |
+| **Fedora, Red Hat 10** | [\`dnf\`]($site#fedora-and-red-hat) |
+| **Ubuntu 22.04, Debian 12 and later** | [\`apt\`]($site#ubuntu-and-debian) |
 | **Linux**, any other, x86-64 | [murci-linux-x86_64.tar.gz]($file/murci-linux-x86_64.tar.gz) |
 | **Windows**, x86-64 | [murci-windows-x86_64.zip]($file/murci-windows-x86_64.zip) |
-| **Mac** | [from source]($site#install-from-source) |
+| **Mac** | [Homebrew]($site#homebrew), or [from source]($site#install-from-source) |
 
 A download has no installer: unpack it in a folder you can write to and start \`murci\` in it. **To update**, unpack the new one over the old: your settings are kept.
 

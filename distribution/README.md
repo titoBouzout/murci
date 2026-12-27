@@ -1,6 +1,8 @@
 # Distribution
 
-How Murci gets to people by other ways than a download, a folder for each.
+How Murci gets to people by other ways than a download, a folder for each. This
+is for whoever publishes it: what a user does is in the main `README.md`, and
+nothing a user reads links here.
 
 ## A version
 
@@ -13,8 +15,8 @@ git tag v1.0.1 && git push origin v1.0.1
 ```
 
 A push without a tag is tested, and every package is built and tried, but nobody
-is given anything. With the tag, `check.yml` does the rest: the release with its downloads, and the packages below
-that are not made by hand.
+is given anything. With the tag, `check.yml` does the rest: the release
+with its downloads, and the packages below that are not made by hand.
 
 ## The key
 
@@ -33,24 +35,8 @@ Losing it means every user trusts another one by hand, so keep a copy.
 A repository of our own, in the files of the release named `pacman`. Pushing a
 `v…` tag does everything: `check.yml` builds, `build.sh` makes the package and
 the index, `../sign.sh` signs them, and they replace what the release holds.
-
-What a user does, once:
-
-```sh
-curl -O https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
-sudo pacman-key --add murci.asc
-sudo pacman-key --lsign-key 8ECA009674B652C4B70A63BA529C7373D3D805B2
-```
-
-and at the end of `/etc/pacman.conf`:
-
-```ini
-[murci]
-SigLevel = Required
-Server = https://github.com/titoBouzout/murci/releases/download/pacman
-```
-
-Then `sudo pacman -Syu murci`, and every `pacman -Syu` updates it.
+That release was made by hand: a workflow may not tag a commit whose workflows
+differ from those of master.
 
 **To try it** without a release, where there is podman or docker, with the
 Linux build as `murci-linux-x86_64.tar.gz`:
@@ -72,19 +58,8 @@ of its version's release. A tag does all of it: `build.sh` makes the package,
 
 Pages holds this and `apt/`. A site made there one day has to keep both.
 
-What a user does:
-
-```sh
-sudo curl -o /etc/yum.repos.d/murci.repo https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/rpm/murci.repo
-sudo dnf install murci
-```
-
-or on openSUSE:
-
-```sh
-sudo zypper addrepo https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/rpm/murci.repo
-sudo zypper install murci
-```
+On openSUSE, where nobody has tried it, it would be `zypper addrepo` with the
+address of `murci.repo`, and `zypper install murci`.
 
 It needs a system as new as the one `check.yml` builds on: Red Hat's has to be 10
 or later.
@@ -94,30 +69,20 @@ or later.
 A repository of our own, on GitHub Pages, package included. `build.sh` makes the
 package, `index.sh` the repository, and `../sign.sh` signs its `Release`.
 
-What a user does:
-
-```sh
-sudo curl --create-dirs -o /etc/apt/keyrings/murci.asc https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
-sudo curl -o /etc/apt/sources.list.d/murci.sources https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/apt/murci.sources
-sudo apt update && sudo apt install murci
-```
-
 It needs Ubuntu 22.04, Debian 12 or later.
 
 ## `homebrew/`: macOS and Linux
 
 `murci.rb` is the recipe, and a tag puts it in a repository of its own, as
 Homebrew wants: `titoBouzout/homebrew-murci`. A Mac builds Murci from source,
-which needs no signature of Apple's; Linux takes our build. Once, by hand:
+which needs no signature of Apple's; Linux takes our build. That repository
+installs what it is given on both, and a Mac builds any commit there when asked:
 
 ```sh
-gh repo create homebrew-murci --public --add-readme
-ssh-keygen -t ed25519 -N '' -C murci-releases -f tap-key
-gh repo deploy-key add tap-key.pub --repo titoBouzout/homebrew-murci --allow-write
-gh secret set HOMEBREW_TAP_KEY --repo titoBouzout/murci --env packages < tap-key
+gh workflow run check.yml --repo titoBouzout/homebrew-murci -f commit=SHA
 ```
 
-What a user does: `brew install titobouzout/murci/murci`.
+A key that writes only there is `HOMEBREW_TAP_KEY`, in the environment `packages`.
 
 ## `winget/`: Windows
 
@@ -142,7 +107,7 @@ gh secret set CHOCOLATEY_KEY --repo titoBouzout/murci --env packages
 
 What a user does, once it is let in: `choco install murci`.
 
-Without its secret, each of these three is left out of a release with a warning.
+Without its secret, any of these three is left out of a release with a warning.
 
 ## `npm/`
 
