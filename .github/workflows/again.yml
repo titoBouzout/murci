@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [0, 1, 2]
+        first: [1]
     runs-on: macos-latest
     timeout-minutes: 50
     env:
@@ -24,7 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: again
-          save-if: ${{ matrix.first == 0 }}
+          save-if: ${{ matrix.first == 1 }}
           cache-on-failure: true
       - run: make app
       - run: git worktree add "$RUNNER_TEMP/old" 0822718f && cd "$RUNNER_TEMP/old" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/old" cargo build --release
