@@ -24,6 +24,7 @@ use std::path::Path;
 
 use syntect::parsing::Scope;
 
+use crate::state::brackets::Place;
 use crate::user::color_scheme::Style;
 
 /// A run of characters within a single line that share a scope, in *character*
@@ -276,6 +277,16 @@ impl HighlightMap {
         Some(&self.comments[at].1)
     }
 
+    /// Whether a character is of a string or a comment. What is past the last
+    /// run of a line, which is what was typed there since, is where that run is.
+    pub fn place_of(&self, line: usize, column: usize) -> Option<Place> {
+        let spans = self.line(line);
+        let past = self.cut.is_some_and(|cut| column >= cut && line + 1 == self.first + self.lines.len());
+        let at = spans.partition_point(|span| span.end as usize <= column);
+        let span = spans.get(at).or_else(|| spans.last().filter(|_| !past))?;
+        Some(place_of(self.stacks.get(span.scope as usize)?))
+    }
+
     /// Whether the two answer for any line in common.
     pub fn overlaps(&self, other: &HighlightMap) -> bool {
         self.first < other.first + other.lines.len() && other.first < self.first + self.lines.len()
@@ -286,6 +297,22 @@ impl HighlightMap {
     pub fn covers(&self, first: usize, last: usize, reach: usize) -> bool {
         let end = self.first + self.lines.len();
         first >= self.first && last <= end && self.cut.is_none_or(|cut| last < end || cut >= reach)
+    }
+}
+
+fn place_of(stack: &[Scope]) -> Place {
+    static NAMED: std::sync::LazyLock<[Scope; 6]> = std::sync::LazyLock::new(|| {
+        ["comment", "string", "meta.string", "source", "meta.interpolation", "source.regexp"].map(|name| Scope::new(name).expect("a scope of ours"))
+    });
+    let [comment, string, meta_string, source, interpolation, regexp] = *NAMED;
+    let last = |is: &dyn Fn(Scope) -> bool| stack.iter().rposition(|scope| is(*scope));
+    let text = last(&|scope| comment.is_prefix_of(scope) || string.is_prefix_of(scope));
+    // A pattern is a language of its own, and text all the same.
+    let code = last(&|scope| interpolation.is_prefix_of(scope) || source.is_prefix_of(scope) && !regexp.is_prefix_of(scope));
+    match text {
+        Some(text) if code.is_none_or(|code| code < text) => Place::Text,
+        None if last(&|scope| meta_string.is_prefix_of(scope)).is_none() => Place::Code,
+        _ => Place::CodeInString,
     }
 }
 

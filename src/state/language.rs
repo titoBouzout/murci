@@ -1483,7 +1483,7 @@ impl AppState {
         let Some(popup) = self.all_popups().find(|popup| popup.is_of_typing()) else { return };
         let origin = popup.origin;
         let inside = self.views.get(&origin).is_some_and(|view| {
-            self.docs.get(view.doc).is_some_and(|doc| expand::in_same_brackets(&doc.text, popup.anchor, view.cursor()))
+            self.docs.get(view.doc).is_some_and(|doc| expand::in_same_brackets(&doc.text, popup.anchor, view.cursor(), &|at| doc.place_of(at)))
         });
         if !inside {
             self.close_popup_of(origin, w);

@@ -15,6 +15,7 @@ mod sidebar;
 mod windows;
 pub mod action;
 pub mod anything;
+pub mod brackets;
 pub mod codec;
 pub mod completion;
 pub mod conflict;
@@ -1869,7 +1870,7 @@ impl AppState {
             .iter()
             .map(|caret| {
                 let (from, to) = caret.range();
-                match expand::grow(&doc.text, from, to, &separators, tab_width, holding) {
+                match expand::grow(&doc.text, from, to, &separators, tab_width, holding, &|at| doc.place_of(at)) {
                     Some((start, end)) => Caret { anchor: start, cursor: end, goal_col: None, primary: caret.primary },
                     None => *caret,
                 }
@@ -7405,7 +7406,7 @@ fn tag_at(text: &Rope, open: usize) -> Option<Tag> {
 /// Bounded by `budget` characters, and by nothing else: an unclosed `<div>` at
 /// the top of a large file is a search that finds nothing however far it runs,
 /// and this is a frame's work.
-fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize, in_text: bool, place: brackets::Places<'_>) -> Option<(usize, usize)> {
     let len = text.len_chars();
     let stop = (from + budget).min(len);
     let mut index = from;
@@ -7413,7 +7414,7 @@ fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Opt
     let mut depth = 1i32;
     while index < stop {
         let Some(c) = chars.next() else { break };
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             index += 1;
             continue;
         }
@@ -7441,15 +7442,16 @@ fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Opt
 /// The same question backwards: where the `<name>` that `</name>` at `from`
 /// closes is. `from` is the `<` of the closing tag, so the search starts
 /// before it.
-fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize, place: brackets::Places<'_>) -> Option<(usize, usize)> {
     let stop = from.saturating_sub(budget);
+    let in_text = place(from) == Some(brackets::Place::Text);
     let mut index = from;
     let mut chars = text.chars_at(from);
     let mut depth = 1i32;
     while index > stop {
         let Some(c) = chars.prev() else { break };
         index -= 1;
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             continue;
         }
         let Some(tag) = tag_at(text, index) else {
@@ -7501,7 +7503,7 @@ fn echoes(carets: &[Caret], names: &[tab::TagNames]) -> Vec<Caret> {
 /// Nothing is marked for a caret out among the attributes — the marking says
 /// "this name answers that one", which is a sentence about names — and nothing
 /// for a tag that answers itself, which has no partner to point at.
-pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize), (usize, usize))> {
+pub fn tag_pair(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<((usize, usize), (usize, usize))> {
     let at = at.min(text.len_chars());
     // Back to the `<` this tag starts with. A `>` on the way is the end of the
     // tag before it: the caret is in text, not in a tag.
@@ -7525,9 +7527,9 @@ pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize)
     }
     let here = (tag.name_start, tag.name_end);
     let there = if tag.closing {
-        opening_tag_before(text, open, &tag.name, budget)?
+        opening_tag_before(text, open, &tag.name, budget, place)?
     } else {
-        closing_tag_after(text, tag.end, &tag.name, budget)?
+        closing_tag_after(text, tag.end, &tag.name, budget, place(open) == Some(brackets::Place::Text), place)?
     };
     Some((here, there))
 }
@@ -7537,9 +7539,10 @@ pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize)
 ///
 /// Bounded by `budget` characters back, so an unclosed tag far above costs a
 /// keystroke rather than the file.
-fn unclosed_tag_before(text: &Rope, at: usize, budget: usize) -> Option<String> {
+fn unclosed_tag_before(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<String> {
     let at = at.min(text.len_chars());
     let stop = at.saturating_sub(budget);
+    let in_text = at.checked_sub(1).and_then(place) == Some(brackets::Place::Text);
     let mut index = at;
     let mut chars = text.chars_at(index);
     // The closing tags passed on the way back, innermost last: each one spends
@@ -7548,7 +7551,7 @@ fn unclosed_tag_before(text: &Rope, at: usize, budget: usize) -> Option<String> 
     while index > stop {
         let Some(c) = chars.prev() else { break };
         index -= 1;
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             continue;
         }
         let Some(tag) = tag_at(text, index) else {
@@ -9376,7 +9379,7 @@ fn build_edits(
             // rather than typed out again. Asked from the `<`, so the two
             // characters being finished are not themselves read as a tag.
             let finishing = (typed && s == "/" && sel_start > 0 && text.char(sel_start - 1) == '<')
-                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan))
+                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan, &|at| doc.place_of(at)))
                 .flatten();
             if let Some(name) = finishing {
                 let inserted = format!("/{name}>");
@@ -10401,7 +10404,7 @@ fn build_edits(
         // catch-all that would swallow a real op somebody forgot.
         EditOp::Fill(_) => return None,
         EditOp::CloseTag => {
-            let name = unclosed_tag_before(text, sel_start, tags.scan)?;
+            let name = unclosed_tag_before(text, sel_start, tags.scan, &|at| doc.place_of(at))?;
             let inserted = format!("</{name}>");
             let after = sel_start + inserted.chars().count();
             (

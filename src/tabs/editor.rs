@@ -900,19 +900,20 @@ fn draw(
     };
     let (brackets, tag_names) = {
         type Marked = (Vec<usize>, Vec<(usize, usize)>);
-        type From = (crate::state::document::DocId, u64, Vec<usize>, (String, bool, usize));
+        type From = (crate::state::document::DocId, (u64, u64), Vec<usize>, (String, bool, usize));
         let key = egui::Id::unique(("pairs", tab));
-        let from: From = (view.doc, doc.version, near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit));
+        let from: From = (view.doc, (doc.version, doc.highlights.version()), near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit));
         match ui.data(|d| d.get_temp::<std::sync::Arc<(From, Marked)>>(key)) {
             Some(was) if was.0 == from => was.1.clone(),
             _ => {
                 let mut marked: Marked = Default::default();
+                let place = |at: usize| doc.place_of(at);
                 for &at in &from.2 {
-                    if let Some((open, close)) = bracket_pair(&doc.text, at, pairs, settings.match_scan_limit) {
+                    if let Some((open, close)) = crate::state::brackets::touching(&doc.text, at, pairs, settings.match_scan_limit, &place) {
                         marked.0.extend([open, close]);
                     }
                     if settings.match_tags
-                        && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, settings.match_scan_limit)
+                        && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, settings.match_scan_limit, &place)
                     {
                         marked.1.extend([here, there]);
                     }
@@ -4160,89 +4161,6 @@ struct Layout {
 }
 
 
-/// The two halves of the pair a caret at `at` is touching, if it is touching
-/// one and its partner is close enough to find.
-///
-/// "Touching" is either side of the caret, and an opener is preferred to a
-/// closer when the caret sits between two of them: `|(` reads as being about
-/// to go inside, which is the answer that says more.
-///
-/// Bounded by `budget` characters in the direction it searches, and by nothing
-/// else — never by the length of the document. An unclosed brace at the top of
-/// a large file is a search that finds nothing however far it runs, and this is
-/// a frame's work, so it has to stop.
-fn bracket_pair(text: &ropey::Rope, at: usize, pairs: &str, budget: usize) -> Option<(usize, usize)> {
-    if pairs.is_empty() {
-        return None;
-    }
-    let len = text.len_chars();
-    let at = at.min(len);
-    // Two characters at a time: the opener, then what closes it.
-    let side = |c: char| -> Option<(char, char, bool)> {
-        let mut chars = pairs.chars();
-        while let (Some(open), Some(close)) = (chars.next(), chars.next()) {
-            if c == open {
-                return Some((open, close, true));
-            }
-            if c == close {
-                return Some((open, close, false));
-            }
-        }
-        None
-    };
-
-    let after = (at < len).then(|| text.char(at));
-    let before = (at > 0).then(|| text.char(at - 1));
-    // An opener under the caret first, then a closer behind it, then whichever
-    // of the two is left: the caret goes *into* a block before it goes out of
-    // the one it is leaving.
-    let (here, kind) = [
-        after.and_then(side).filter(|k| k.2).map(|k| (at, k)),
-        before.and_then(side).filter(|k| !k.2).map(|k| (at - 1, k)),
-        after.and_then(side).map(|k| (at, k)),
-        before.and_then(side).map(|k| (at - 1, k)),
-    ]
-    .into_iter()
-    .flatten()
-    .next()?;
-    let (open, close, opening) = kind;
-
-    // Depth over this one pair only. A `)` does not close a `[`, and counting
-    // every kind at once would make one stray bracket of another kind move the
-    // answer.
-    let mut depth = 0i32;
-    if opening {
-        let stop = (here + 1 + budget).min(len);
-        let mut chars = text.chars_at(here);
-        for index in here..stop {
-            let Some(c) = chars.next() else { break };
-            if c == open {
-                depth += 1;
-            } else if c == close {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((here, index));
-                }
-            }
-        }
-    } else {
-        let stop = here.saturating_sub(budget);
-        let mut chars = text.chars_at(here + 1);
-        for index in (stop..=here).rev() {
-            let Some(c) = chars.prev() else { break };
-            if c == close {
-                depth += 1;
-            } else if c == open {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((index, here));
-                }
-            }
-        }
-    }
-    None
-}
-
 /// How many carets off each edge of the screen are asked for their pair.
 ///
 /// A pair is worth marking when one of its ends is on screen, and the end on
@@ -7036,50 +6954,6 @@ mod tests {
         assert_eq!(gutter_layout([0.0, 0.0, 0.0], gap, tail).1, gap + tail);
     }
 
-    /// Either side of the caret counts as touching one, nesting is counted, and
-    /// a bracket of another kind in between does not move the answer.
-    #[test]
-    fn a_caret_touching_a_bracket_finds_its_partner() {
-        let text = ropey::Rope::from_str("a(b[c]d)e");
-        let pairs = "()[]{}";
-        let find = |at: usize| bracket_pair(&text, at, pairs, 1000);
-
-        // Just before the `(`, which is the opener under the caret.
-        assert_eq!(find(1), Some((1, 7)));
-        // Just after it: still touching, and still that pair.
-        assert_eq!(find(2), Some((1, 7)));
-        // The nested pair, from either side.
-        assert_eq!(find(3), Some((3, 5)));
-        assert_eq!(find(6), Some((3, 5)));
-        // Just after the closing `)`, searching backwards.
-        assert_eq!(find(8), Some((1, 7)));
-        // Nowhere near one.
-        assert_eq!(find(0), None);
-    }
-
-    /// An opener under the caret beats a closer behind it: `)|(` is a caret
-    /// about to go into the second block, not one still leaving the first.
-    #[test]
-    fn an_opener_ahead_beats_a_closer_behind() {
-        let text = ropey::Rope::from_str("(a)(b)");
-        assert_eq!(bracket_pair(&text, 3, "()", 1000), Some((3, 5)));
-    }
-
-    /// A bracket whose partner is not there — or is further away than the scan
-    /// is allowed to read — is not marked. The cost of a frame is the cost of
-    /// what is on it, however long the file is.
-    #[test]
-    fn an_unmatched_bracket_is_not_hunted_across_the_file() {
-        let text = ropey::Rope::from_str(&format!("({}", "x".repeat(5_000)));
-        assert_eq!(bracket_pair(&text, 0, "()", 1000), None);
-
-        let closed = ropey::Rope::from_str(&format!("({})", "x".repeat(5_000)));
-        // Past the budget: no answer rather than a long search.
-        assert_eq!(bracket_pair(&closed, 0, "()", 100), None);
-        // Within it: found.
-        assert_eq!(bracket_pair(&closed, 0, "()", 10_000), Some((0, 5_001)));
-    }
-
     /// A caret above the screen is still asked for its pair: the `{` is off
     /// the top and the `}` it answers is the thing being looked at. Bounded
     /// all the same — by the scan limit, and by how many carets off the edge
@@ -7106,14 +6980,6 @@ mod tests {
         assert_eq!(asked(&crowd).len(), MATCH_OFFSCREEN);
         // And they are the ones nearest the screen.
         assert_eq!(asked(&crowd)[0], 600 + (100 - MATCH_OFFSCREEN) * 2);
-    }
-
-    /// No pairs configured is the feature turned off, not a crash and not a
-    /// scan that finds punctuation.
-    #[test]
-    fn no_pairs_means_no_matching() {
-        let text = ropey::Rope::from_str("(a)");
-        assert_eq!(bracket_pair(&text, 0, "", 1000), None);
     }
 
     /// A character with no glyph takes the columns of the name it is drawn

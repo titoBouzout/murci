@@ -2327,7 +2327,7 @@
     fn close_tag_closes_what_is_still_open() {
         let at_end = |text: &str| {
             let rope = Rope::from_str(text);
-            unclosed_tag_before(&rope, rope.len_chars(), 20_000)
+            unclosed_tag_before(&rope, rope.len_chars(), 20_000, &|_| None)
         };
 
         assert_eq!(at_end("<div>"), Some("div".into()));
@@ -2341,7 +2341,7 @@
         assert_eq!(at_end("<div><span"), Some("div".into()));
         // And a search that would have to read further than it may finds
         // nothing rather than paying for it.
-        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4), None);
+        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4, &|_| None), None);
 
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -2368,7 +2368,7 @@
     #[test]
     fn a_caret_in_a_tag_name_finds_its_partner() {
         let text = Rope::from_str("<ul>\n  <li>a</li>\n</ul>\n");
-        let pair = |at: usize| tag_pair(&text, at, 20_000);
+        let pair = |at: usize| tag_pair(&text, at, 20_000, &|_| None);
 
         // In `ul`, either end of the name.
         assert_eq!(pair(2), Some(((1, 3), (20, 22))));
@@ -2382,21 +2382,28 @@
         assert_eq!(pair(11), None, "in the text");
         assert_eq!(pair(0), None, "before the `<`");
         assert_eq!(
-            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000),
+            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000, &|_| None),
             None,
             "in an attribute"
         );
         // A tag that answers itself has no partner to point at.
-        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000), None);
-        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000), None);
+        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000, &|_| None), None);
+        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000, &|_| None), None);
         // Unclosed is unmarked, and so is a partner further away than the
         // search may read.
-        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000), None);
-        assert_eq!(tag_pair(&text, 2, 4), None);
+        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000, &|_| None), None);
+        assert_eq!(tag_pair(&text, 2, 4, &|_| None), None);
+
+        // One in a comment answers nothing outside it, from either side.
+        let commented = Rope::from_str("<b>x<!-- </b> <b> -->y</b>");
+        let place = |at: usize| Some(if (4..21).contains(&at) { brackets::Place::Text } else { brackets::Place::Code });
+        assert_eq!(tag_pair(&commented, 1, 20_000, &place), Some(((1, 2), (24, 25))));
+        assert_eq!(tag_pair(&commented, 24, 20_000, &place), Some(((24, 25), (1, 2))));
+        assert_eq!(tag_pair(&commented, 11, 20_000, &place), None);
 
         // A pair inside a string is still a pair: this reads text, not syntax.
         let jsx = Rope::from_str("const s = \"<b>hi</b>\";");
-        assert_eq!(tag_pair(&jsx, 12, 20_000), Some(((12, 13), (18, 19))));
+        assert_eq!(tag_pair(&jsx, 12, 20_000, &|_| None), Some(((12, 13), (18, 19))));
     }
 
     /// Swap Quotes turns every quoted run on the lines the carets touch the

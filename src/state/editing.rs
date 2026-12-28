@@ -668,7 +668,7 @@ impl AppState {
                 (_, true) => Some((there, here)),
                 _ => None,
             });
-            let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, settings.match_scan_limit));
+            let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, settings.match_scan_limit, &|at| doc.place_of(at)));
             let Some((here, there)) = pair.filter(|(here, _)| holds(*here)) else { continue };
             // With nothing selected, what goes is beside the caret.
             let bare = from == to;

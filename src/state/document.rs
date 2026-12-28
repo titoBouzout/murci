@@ -2184,6 +2184,13 @@ impl Document {
         }
     }
 
+    /// Whether a character is of a string or a comment, or of the code around
+    /// them, where the colours have reached.
+    pub fn place_of(&self, at: usize) -> Option<super::brackets::Place> {
+        let line = self.text.try_char_to_line(at).ok()?;
+        self.highlights.get()?.place_of(line, at - self.text.line_to_char(line))
+    }
+
     pub fn opens_by_scope(&self, line: usize) -> bool {
         self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }

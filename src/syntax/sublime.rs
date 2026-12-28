@@ -706,11 +706,17 @@ impl Syntaxes {
                 return found;
             }
         if let Some(path) = path {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // A name without dots is an extension only by chance: a script called
+            // `c` is what its first line runs it with.
+            if !name.contains('.') && first_line.starts_with("#!")
+                && let Some(syntax) = self.set.find_syntax_by_first_line(first_line) {
+                    return Resolved { set: &self.set, syntax };
+                }
             // As Sublime Text asks: the whole name, so `Cargo.lock` is matched
             // by it, then what follows each dot from the first, so `a.css.erb`
             // is CSS (Rails)'s before it is Rails HTML's; and each as it is
             // written before in any case, since `C` is C++ and `c` is C.
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let by_ext = |want: &str| {
                 let claims = |same: fn(&str, &str) -> bool| self.first(|s| s.file_extensions.iter().any(|e| same(e, want)));
                 claims(|a, b| a == b).or_else(|| claims(str::eq_ignore_ascii_case))
@@ -2023,6 +2029,21 @@ mod tests {
             compiler.contains("reg.ops.shrink_to_fit();") && compiler.contains("shared_tables::class_ranges("),
             "vendor/ferroni has been re-vendored without our patch — see vendor/PATCH.md"
         );
+    }
+
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_script_named_as_an_extension_is_what_runs_it() {
+        let syntaxes = syntaxes();
+        let named = |name: &str, first: &str| syntaxes.resolve(None, Language::PlainText, Some(Path::new(name)), first).syntax.name.clone();
+        let shell = named("a.sh", "");
+        for name in ["c", "r", "py", "run"] {
+            assert_eq!(named(name, "#!/bin/bash\n"), shell, "{name}");
+        }
+        // With a dot the extension says it, and without a program the name does.
+        assert_ne!(named("a.c", "#!/bin/bash\n"), shell);
+        assert_eq!(named("c", "int a;\n"), named("a.c", ""));
+        assert_eq!(named("Makefile", "#!/usr/bin/make -f\n"), named("Makefile", ""));
     }
 
     /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section

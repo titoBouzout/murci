@@ -3284,6 +3284,26 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_scopes_tell_a_bracket_of_the_code_from_one_in_a_string() {
+        let pairs = |source: &str, language: Language, at: usize| {
+            let map = map_of(source, language, (0, source.lines().count()));
+            let text = ropey::Rope::from_str(source);
+            let place = |at: usize| map.place_of(text.char_to_line(at), at - text.line_to_char(text.char_to_line(at)));
+            crate::state::brackets::touching(&text, at, "()[]{}", 1000, &place)
+        };
+        let js = |source: &str, at| pairs(source, Language::JavaScript, at);
+        assert_eq!(js("f(\")\")\n", 1), Some((1, 5)));
+        assert_eq!(js("f(/[)]/)\n", 1), Some((1, 7)));
+        assert_eq!(js("f(/* ) */)\n", 1), Some((1, 9)));
+        assert_eq!(js("f(`)${g(1)}`)\n", 1), Some((1, 12)));
+        assert_eq!(js("f(`)${g(1)}`)\n", 7), Some((7, 9)));
+        assert_eq!(pairs("f(\")\", f\"){g(1)}\")\n", Language::Python, 1), Some((1, 17)));
+        assert_eq!(pairs("<a b=\"(\" c=\")\">(d)</a>\n", Language::Html, 15), Some((15, 17)));
+        assert_eq!(pairs("text (with [a) link](b)\n", Language::Markdown, 20), Some((20, 22)));
+    }
+
     /// Asked of Sublime Text, place by place.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
