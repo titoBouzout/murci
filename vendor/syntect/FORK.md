@@ -401,6 +401,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     as in a file of its own, and stays on a match that pops or sets that
     `main`; `FileScope` in `parser.rs` says where a frame holds it.
   - Entering the file's `main` is no part of a loop that reads nothing.
+  - A backreference to no group, in a rule that is not a `pop` or an `escape`,
+    is found on loading and costs that rule. It failed every line that reached
+    it. Where Sublime Text is not followed on purpose is held to by
+    `testdata/sublime_probes/differences.json` in the clone.
   - A line given up on for a loop still ends an `embed` at its `escape`.
   - `SyntaxSet::warm` and `Regex::compile_for`: a syntax unpacked whole and
     every match pattern compiled ahead of use, with the escapes of its embeds,
