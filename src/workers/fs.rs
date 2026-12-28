@@ -1420,22 +1420,11 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         if let Some(root) = within {
             let folders = {
                 let _turn = take(&turn);
-                folders_in(&root)
+                crate::user::everything_in(&root).into_iter().filter(|path| path.is_dir()).collect()
             };
             let _ = actions.send(Action::UserFoldersFound(folders));
         }
     }
-}
-
-/// `root` and every folder inside it, sorted. Links are followed, as they are
-/// for what is read there; hidden ones, a `.git` or an unfinished download, are
-/// not gone into.
-fn folders_in(root: &Path) -> Vec<PathBuf> {
-    let walk = ignore::WalkBuilder::new(root).standard_filters(false).hidden(true).follow_links(true).build();
-    // One that cannot be read, or that a link leads round to, has nothing to follow.
-    let mut folders: Vec<PathBuf> = walk.flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.into_path()).collect();
-    folders.sort();
-    folders
 }
 
 /// Everything that can take a while: reads, writes, and the file operations.

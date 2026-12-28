@@ -626,9 +626,9 @@ struct UserFolders {
     root: Option<PathBuf>,
     /// As last found; `None` until they first are.
     found: Option<Vec<PathBuf>>,
-    /// Definitions may have come or gone with one: read again once every folder
-    /// is watched.
-    syntaxes_moved: bool,
+    /// What may have come or gone with one: read again once every folder is
+    /// watched.
+    moved: std::collections::BTreeSet<crate::user::UserFile>,
 }
 
 pub struct AppState {
@@ -1382,7 +1382,7 @@ impl Default for AppState {
             syntaxes_identity: None,
             syntaxes_due: false,
             syntaxes_loading: false,
-            user_folders: UserFolders { root: crate::user::dir(), found: None, syntaxes_moved: false },
+            user_folders: UserFolders { root: crate::user::dir(), found: None, moved: Default::default() },
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
@@ -2569,18 +2569,27 @@ impl AppState {
         let Some(root) = self.user_folders.root.clone() else { return };
         // The editor's own memory, written all the time and never in folders.
         let session = root.join(crate::user::SESSION_DIR);
-        let syntaxes = root.join(crate::user::SYNTAXES_DIR);
+        let sorted = crate::user::SORTED.map(|(folder, kind)| (root.join(folder), kind));
         let is_folder = |path: &Path| path.starts_with(&root) && !path.starts_with(&session) && crate::user::user_file(path).is_none();
         // What is only written to is a file, `log.txt` the most; but a folder
         // put in the place of another is said to have changed.
-        let is_moved = |path: &Path, touch| touch != crate::workers::lsp::Touch::Changed || path.starts_with(&syntaxes);
+        let is_moved = |path: &Path, touch| touch != crate::workers::lsp::Touch::Changed || sorted.iter().any(|(folder, _)| path.starts_with(folder));
         let mut folders = touched.iter().filter(|(path, touch)| is_folder(path) && is_moved(path, *touch)).map(|(path, _)| path).peekable();
         if folders.peek().is_none() {
             return;
         }
         // The files in one that came or went whole are not named.
-        self.user_folders.syntaxes_moved |= folders.any(|path| path.starts_with(&syntaxes));
+        for path in folders {
+            self.user_folders.moved.extend(sorted.iter().filter(|(folder, _)| path.starts_with(folder)).map(|(_, kind)| *kind));
+        }
         w.fs.folders_in(root);
+    }
+
+    /// A syntax or a scheme of the user's went, or goes by another name.
+    fn sorted_file_moved(&mut self, path: &Path, w: &Workers) {
+        if let Some(kind) = crate::user::user_file(path).filter(|kind| crate::user::SORTED.iter().any(|(_, sorted)| sorted == kind)) {
+            self.reload_user_file(kind, w);
+        }
     }
 
     /// The folders inside the user folder as they are now. New ones are watched
@@ -2588,12 +2597,12 @@ impl AppState {
     fn user_folders_found(&mut self, found: Vec<PathBuf>, w: &Workers) {
         let folders = &mut self.user_folders;
         if folders.found.as_ref() != Some(&found) {
-            // What was there at the start has been read.
-            folders.syntaxes_moved |= folders.found.is_some();
             folders.found = Some(found);
             self.sync_user_watches(w);
-        } else if std::mem::take(&mut folders.syntaxes_moved) {
-            self.reload_syntaxes();
+        } else {
+            for kind in std::mem::take(&mut folders.moved) {
+                self.reload_user_file(kind, w);
+            }
         }
     }
 
@@ -3185,10 +3194,8 @@ impl AppState {
                 if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
                     doc.gone = true;
                 }
-                // Its rules went with it, and what it stood in for is back.
-                if crate::user::user_file(&path) == Some(crate::user::UserFile::Syntaxes) {
-                    self.reload_syntaxes();
-                }
+                // What it said went with it, and what it stood in for is back.
+                self.sorted_file_moved(&path, w);
             }
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
@@ -5562,9 +5569,8 @@ impl AppState {
         if from == to {
             return;
         }
-        if [from, to].iter().any(|path| crate::user::user_file(path) == Some(crate::user::UserFile::Syntaxes)) {
-            self.reload_syntaxes();
-        }
+        self.sorted_file_moved(from, w);
+        self.sorted_file_moved(to, w);
         // The sidebar first, because it is true whether or not anything under
         // the moved path is open: a folder renamed while it was expanded must
         // not fold itself up, and a root that was renamed is still a root.

@@ -7,7 +7,8 @@ sidebar, the tab strip, menus, the status line) is `theme/colors.json` next
 door, and no scheme reaches it.
 
 A scheme is a `.tmTheme` or a `.sublime-color-scheme`, the two formats Sublime
-Text reads. Drop one in here and the file name is the name: `solarized.tmTheme`
+Text reads. Drop one in here, or in any folder inside, and the file name is the
+name: `solarized.tmTheme`
 is offered in the palette as **user: solarized** and stored in
 `settings/editor.json` as `"color_scheme": "solarized"`.
 

@@ -747,7 +747,7 @@ fn built_in_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Every scheme there is, the built-ins first and then the user's, each sorted
-/// by name. One directory listing, and only when the switcher is opened.
+/// by name. The user's folder is read, and only when the switcher is opened.
 pub fn list() -> Vec<Entry> {
     let stems = |extension| user_files(extension).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     entries(&stems("tmTheme"), &stems(EXTENSION))
@@ -789,26 +789,19 @@ pub fn dir() -> Option<PathBuf> {
     super::dir().map(|d| d.join(DIR))
 }
 
-/// The files in it with this extension, in any case, by the name they go
-/// under — the file name without its extension.
+/// The files in it with this extension, in any case and in any folder inside, by
+/// the name they go under — the file name without its extension.
 fn user_files(extension: &str) -> Vec<(String, PathBuf)> {
-    let Some(dir) = dir() else {
-        return Vec::new();
+    dir().map_or_else(Vec::new, |dir| files_in(&dir, extension))
+}
+
+fn files_in(dir: &std::path::Path, extension: &str) -> Vec<(String, PathBuf)> {
+    let named = |path: PathBuf| {
+        let is_one = path.extension()?.eq_ignore_ascii_case(extension) && path.is_file();
+        is_one.then(|| Some((path.file_stem()?.to_string_lossy().into_owned(), path)))?
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.extension()?.eq_ignore_ascii_case(extension) {
-                return None;
-            }
-            let name = path.file_stem()?.to_string_lossy().into_owned();
-            Some((name, path))
-        })
-        .collect()
+    let mut seen = std::collections::HashSet::new();
+    super::everything_in(dir).into_iter().filter_map(named).filter(|(name, _)| seen.insert(name.clone())).collect()
 }
 
 /// The user's file for this name, if there is one.
@@ -1134,6 +1127,19 @@ mod tests {
         let (unknown, errors) = ColorScheme::load("no such (original)", 0, None);
         assert_eq!(unknown.name, DEFAULT);
         assert!(!errors.is_empty());
+    }
+
+    /// A scheme is its name, whatever folder it was sorted into.
+    #[test]
+    fn schemes_are_found_in_folders_of_the_users() {
+        let root = crate::testing::temp_path("sorted-schemes");
+        for file in ["b.tmTheme", "dark/deep/a.tmtheme", "dark/b.tmTheme", ".git/c.tmTheme", "dark/note.md"] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let expected = [("b", "b.tmTheme"), ("a", "dark/deep/a.tmtheme")];
+        assert_eq!(files_in(&root, "tmTheme"), expected.map(|(name, file)| (name.to_string(), root.join(file))));
+        assert!(files_in(&root.join("none"), "tmTheme").is_empty());
     }
 
     #[test]

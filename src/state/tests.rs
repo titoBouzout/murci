@@ -17228,7 +17228,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_folder_of_syntaxes_is_followed_to_the_bottom() {
         for how in EITHER {
-            let mut shown = ShownFolder::followed(how, "user-folders", &["syntaxes/Old/Deep"]);
+            let mut shown = ShownFolder::followed(how, "user-folders", &["syntaxes/Old/Deep", "color-schemes"]);
             let elsewhere = ShownFolder::followed(how, "user-folders-elsewhere", &["Pack/Inner/Deepest"]).root;
             // Only for being the user's: the sidebar shows none of it.
             shown.state.apply(Action::RemoveTreeRoot(shown.root.clone()), &shown.w);
@@ -17240,6 +17240,13 @@ fn main(el: DOMElement)
             assert!(!shown.state.syntaxes_due, "{how:?}: read at the start already");
 
             let syntaxes = shown.root.join("syntaxes");
+            shown.state.scheme_wanted = None;
+            std::fs::create_dir_all(shown.root.join("color-schemes/dark/deep")).unwrap();
+            shown.until("the scheme read again", |shown| shown.state.scheme_wanted.is_some());
+            shown.until("watched", |shown| is_watched(shown, "color-schemes/dark/deep"));
+            shown.settle();
+            assert!(!shown.state.syntaxes_due, "{how:?}: no syntax moved");
+
             crate::testing::rename(&elsewhere.join("Pack"), &syntaxes.join("Pack")).unwrap();
             shown.until("read again for a folder", |shown| shown.state.syntaxes_due);
             assert!(is_watched(&shown, "syntaxes/Pack/Inner/Deepest"), "{how:?}");

@@ -4,7 +4,7 @@ A font installed on this machine is chosen by its name: **Select Font…** in th
 palette lists them, and `font` in `settings/editor.json` holds the answer.
 
 To use one that is not installed, drop its file in this folder — `.ttf`, `.otf`
-or `.ttc` — and name that instead:
+or `.ttc` — or in any folder inside it, and name the file instead:
 
 ```jsonc
 {

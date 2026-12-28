@@ -1622,7 +1622,7 @@ impl AppState {
                 // a tab is showing them: a keymap edited during the events that
                 // were lost would otherwise stay unread until it was edited
                 // again. A handful of files, each answered only if it changed.
-                self.user_folders.syntaxes_moved = true;
+                self.user_folders.moved.extend(crate::user::SORTED.map(|(_, kind)| kind));
                 self.sync_user_watches(w);
                 for path in crate::user::our_files() {
                     let known = self.user_marks.get(&path).copied();

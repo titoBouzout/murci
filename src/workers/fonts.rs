@@ -90,11 +90,13 @@ fn collection() -> Collection {
     Collection::new(CollectionOptions { shared: false, system_fonts: true })
 }
 
-/// The face a name means: a file in `folder`, a file by its path, or an
-/// installed family. A file goes first, being the more particular.
+/// The face a name means: a file in `folder` or in any folder inside it, a file
+/// by its path, or an installed family. A file goes first, being the more particular.
 fn find(name: &str, weight: u16, folder: Option<&Path>, installed: &mut dyn FnMut() -> Collection) -> Option<FontData> {
     let file = |name: &str| {
-        folder.map(|folder| folder.join(name)).into_iter().chain([PathBuf::from(name)]).find(|path| path.is_file())
+        let is_file = |path: &PathBuf| path.is_file();
+        let sorted = |folder: &Path| crate::user::everything_in(folder).into_iter().find(|path| path.file_name().is_some_and(|file| file == name) && path.is_file());
+        folder.map(|folder| folder.join(name)).filter(is_file).or_else(|| folder.and_then(sorted)).or_else(|| Some(PathBuf::from(name)).filter(is_file))
     };
     // The whole name first: a file may have a `#` of its own.
     let at = file(name).map(|path| (path, 0)).or_else(|| {
@@ -172,7 +174,9 @@ mod tests {
             fonts
         });
         let path = folder.join("Mine.ttf");
-        for name in ["Mine.ttf", path.to_str().unwrap(), "Odd#2", "Mine.ttf#1", "Hack", "hack"] {
+        std::fs::create_dir_all(folder.join("mono/deep")).unwrap();
+        std::fs::write(folder.join("mono/deep/Sorted.ttf"), hack()).unwrap();
+        for name in ["Sorted.ttf", "mono/deep/Sorted.ttf", "Mine.ttf", path.to_str().unwrap(), "Odd#2", "Mine.ttf#1", "Hack", "hack"] {
             assert_eq!(find(name).unwrap_or_else(|| panic!("{name}")).index, 0, "{name}");
         }
         for name in ["Broken.ttf", "Mine.ttf#2", "Mine.ttf#0", "Mine.ttf#x", "Nobody", "#1", "#"] {

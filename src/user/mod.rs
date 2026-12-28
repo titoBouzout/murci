@@ -978,7 +978,7 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // reason to re-colour every document on screen. Its overrides are the scheme.
     if path.extension().is_some_and(|e| {
         e.eq_ignore_ascii_case("tmTheme") || e.eq_ignore_ascii_case(color_scheme::EXTENSION)
-    }) && color_scheme::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
+    }) && color_scheme::dir().is_some_and(|dir| path.starts_with(dir))
     {
         return Some(UserFile::ColorScheme);
     }
@@ -1027,10 +1027,25 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // in a file of its own (`"file": "menus/git.json"`), and the editor holds
     // that file's contents in memory exactly as it holds the menu that
     // included it — so saving it has to reach the screen the same way.
-    if dir().is_some_and(|d| path.parent() == Some(d.join("menus").as_path())) {
+    if dir().is_some_and(|dir| path.starts_with(dir.join("menus"))) {
         return Some(UserFile::Menus);
     }
     None
+}
+
+/// The folders whose files are found by what they are, in whatever folder of the
+/// user's they were sorted into, and what is read again when one moves.
+pub const SORTED: [(&str, UserFile); 2] = [(SYNTAXES_DIR, UserFile::Syntaxes), (color_scheme::DIR, UserFile::ColorScheme)];
+
+/// Everything in `root` at any depth, itself included, by depth and then by
+/// name: of two files that go by one name, the first is the one meant. Links are
+/// followed; hidden folders, a `.git` or an unfinished download, are not gone
+/// into. One that cannot be read, or that a link leads round to, is passed over.
+pub fn everything_in(root: &Path) -> Vec<PathBuf> {
+    let walk = ignore::WalkBuilder::new(root).standard_filters(false).hidden(true).follow_links(true).build();
+    let mut found: Vec<(usize, PathBuf)> = walk.flatten().map(|entry| (entry.depth(), entry.into_path())).collect();
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 /// The folders of the user folder that hold files of ours, each made at the
@@ -1239,7 +1254,9 @@ mod tests {
             (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
             ("menus/tab.json", Some(UserFile::Menus)),
             ("menus/anything-a-menu-included.json", Some(UserFile::Menus)),
+            ("menus/mine/included.json", Some(UserFile::Menus)),
             ("color-schemes/Dracula.tmTheme", Some(UserFile::ColorScheme)),
+            ("color-schemes/dark/mine.sublime-color-scheme", Some(UserFile::ColorScheme)),
             ("syntaxes/mine.sublime-syntax", Some(UserFile::Syntaxes)),
             ("syntaxes/Packages/Mine/Comments.tmPreferences", Some(UserFile::Syntaxes)),
             // Not ours to reload: the notes in those folders, and a file of
