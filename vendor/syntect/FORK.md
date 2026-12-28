@@ -234,8 +234,9 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     answers in both versions are `testdata/sublime_probes/answers.json` in the
     clone, asked with this editor's `tools/hidden-sublime.py`. A definition it
     refuses keeps its other rules here, and says so in `warnings()`.
-    Left different, a character or so each: the guest's scope on a trigger
-    that leaves it; `main`'s own `meta_content_scope` when pushed from another
+    Left different, a character or so each: the scopes of the host on the
+    `escape` of an `embed` that has a `pop: N`, of which Sublime Text takes
+    off one context too many; `main`'s own `meta_content_scope` when pushed from another
     syntax, the `embed_scope` once the embedded syntax has popped, and the
     prototype in a `main` the prototype itself pushes, all of which Sublime
     Text drops; and version 1's clears of several targets.
@@ -389,8 +390,14 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     contexts are popped too, the scopes of a context shown twice when every
     alternative failed, the `embed_scope` of whichever embed of a syntax came
     first in the text, the `meta_content_scope` of a pushed syntax's `main`
-    lost, and a trailing comma in a selector matching everything. Nothing in
-    the corpus pops through an `embed`; there each reads its own way.
+    lost, and a trailing comma in a selector matching everything.
+  - A branch with no alternative left keeps its `pop: N`: the contexts stayed
+    open. As many contexts are entered as in Sublime Text, and a rule past
+    that keeps its scopes; it stopped matching at a hundred frames.
+  - `pop: N` in what is embedded stops at the `embed`. Sublime Text takes it
+    out of the host, whose rules are not read until the `escape` and which is a
+    context short after it.
+  - A line given up on for a loop still ends an `embed` at its `escape`.
   - `SyntaxSet::warm` and `Regex::compile_for`: a syntax unpacked whole and
     every match pattern compiled ahead of use, with the escapes of its embeds,
     from another thread. Compiling
@@ -560,12 +567,9 @@ Four things about the probe rig cost a run each and are written at the top of
 
 ### Two facts from the reference and the dev channel, still unspent
 
-- **The 128-line rewind bound is documented**, not an implementation detail: "the
-  highlighting engine will not rewind more than 128 lines when a fail occurs".
-  Syntect applies it to branch-point expiry and **not** to `pending_lines`.
-  It was the candidate fix for the Java and Markdown budget overruns; neither
-  overruns any more, so it is now a bound on how much a replay can buffer rather
-  than a fix for anything, and nothing needs it.
+- **The 128-line rewind bound is documented and not what happens**: Sublime
+  Text goes back every distance it was asked, up to a hundred thousand lines.
+  See `ParseState::rewind_lines`.
 - **Build 4173 "improved accuracy of scope selectors".** Spent: change 36 was
   `&` and grouping, and the `selectors` job in `tools/sublime-oracle/` then
   asked 56 cases of the rest — atoms, paths with gaps, exclusions, unions,
@@ -598,7 +602,7 @@ least once.
 | A line's ops are provisional while a branch above it is open | `replayed`, and `Buffered`/`correct` in `src/workers/highlight.rs` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced. That was wrong in the prefilter test for as long as the test existed, and sat unseen because `Java/` sorts before `JavaScript/` and the run never reached the file that showed it |
 | An empty component of a scope name is not an atom | `ScopeRepository::build` | Interning it. `meta.annotation..identifier.java` becomes three atoms with one named `""` in the middle and matches nothing — in a syntax test, and in any `.tmTheme` selector, where nothing reports it at all. It looked exactly like somebody else's typo until ST was asked — change 28 |
 | A pop can land past the end of a line, and that is a place | `handle_fail`'s same-line retry | Clamping the rewind to a column that exists. Past the end is the *next line's baseline*, which is neither "before this line" nor "at column 0 of it" — and not knowing that is what made change 29 look like it needed a new replay contract for four months | 
-| A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
+| A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to where a rewind emits it again, now `trigger_again` alone. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A rule that changes nothing does not match empty | `search_with_end`'s `does_something` | Adding an operation to the list that reaches `perform_op` without moving the cursor and not listing it here. `MatchOperation::None` was listed; the unresolvable `fail` change 4 lets through was not, and `- match: '(?=;)' fail: nobody` hung the parser on the first line it met. Upstream's `branch_fail_nonexistent_name` is that definition, and their suite does not run here |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |

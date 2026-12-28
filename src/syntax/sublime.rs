@@ -2870,22 +2870,22 @@ contexts:
       push: holder
   holder:
     - meta_scope: meta.holder
+    - match: (?=E)
+      branch_point: BP
+      branch: [alt-one, alt-two]
+      pop: 2
+  alt-one:
+    - meta_scope: meta.alt-one
     - match: E
       scope: keyword.embed
       embed: guest
       escape: Q
-  guest:
-    - meta_scope: meta.guest
-    - match: (?=b)
-      branch_point: BP
-      branch: [alt-one, alt-two]
-      pop: 3
-  alt-one:
-    - meta_scope: meta.alt-one
-    - match: b
-      scope: keyword.b-one
     - match: F
       fail: BP
+  guest:
+    - meta_scope: meta.guest
+    - match: b
+      scope: keyword.b-one
   alt-two:
     - meta_scope: meta.alt-two
     - match: b
