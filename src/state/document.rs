@@ -2191,6 +2191,13 @@ impl Document {
         self.highlights.get()?.place_of(line, at - self.text.line_to_char(line))
     }
 
+    /// Whether a character is of a string, or of code in one, where the colours
+    /// have reached.
+    pub fn is_in_string(&self, at: usize) -> bool {
+        let line = self.text.char_to_line(at);
+        self.highlights.get().is_some_and(|map| map.is_in_string(line, at - self.text.line_to_char(line)))
+    }
+
     pub fn opens_by_scope(&self, line: usize) -> bool {
         self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }

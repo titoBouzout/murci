@@ -118,6 +118,8 @@ globals! {
     line_highlight: Color32, "Background of the line the caret is on.";
     invisibles: Color32, "Dots and arrows that stand for spaces and tabs, when shown.";
     misspelling: Color32, "Wavy line under misspelled words.";
+    fold_marker: Color32, "Mark at the end of a line whose block is folded.";
+    minimap_border: Color32, "Outline of what the minimap says is on screen. Transparent draws it in the interface's accent.";
     gutter: Color32, "Background of the gutter.";
     gutter_foreground: Color32, "Line numbers.";
     gutter_foreground_highlight: Color32, "Line number of the line the caret is on.";
@@ -127,6 +129,7 @@ globals! {
     selection_border_width: f32, "Thickness of the selection's outline.";
     inactive_selection: Color32, "Background of selected text in a view without keyboard focus.";
     inactive_selection_foreground: Color32, "Selected text in a view without keyboard focus. Transparent keeps its own colors.";
+    inactive_selection_border: Color32, "Outline of a selection in a view without keyboard focus.";
     find_highlight: Color32, "Background of search matches.";
     find_highlight_foreground: Color32, "Text of search matches. Transparent keeps its own colors.";
     highlight: Color32, "Outline of search matches.";
@@ -206,6 +209,9 @@ impl Globals {
         let caret = said("caret").unwrap_or(Color32::BLACK);
         let selection = said("selection").unwrap_or(Color32::from_rgb(0, 0, 0xff));
         let find_highlight = said("find_highlight").unwrap_or(Color32::from_rgb(0xff, 0xe7, 0x92));
+        let selection_border = said("selection_border").unwrap_or(Color32::TRANSPARENT);
+        let gutter_foreground_highlight =
+            said("gutter_foreground_highlight").map(flat).unwrap_or_else(|| mix(foreground, background, 0.85));
         let selection_foreground = said("selection_foreground").map(flat).unwrap_or(Color32::TRANSPARENT);
         let mut globals = Globals {
             background,
@@ -220,12 +226,13 @@ impl Globals {
             gutter_foreground: said("gutter_foreground")
                 .map(flat)
                 .unwrap_or_else(|| mix(foreground, background, 0.5)),
-            gutter_foreground_highlight: said("gutter_foreground_highlight")
-                .map(flat)
-                .unwrap_or_else(|| mix(foreground, background, 0.85)),
+            gutter_foreground_highlight,
+            fold_marker: said("fold_marker").map(flat).unwrap_or(gutter_foreground_highlight),
+            minimap_border: said("minimap_border").map(flat).unwrap_or(Color32::TRANSPARENT),
             selection,
             selection_foreground,
-            selection_border: said("selection_border").unwrap_or(Color32::TRANSPARENT),
+            selection_border,
+            inactive_selection_border: said("inactive_selection_border").unwrap_or(selection_border),
             selection_border_width: 1.0,
             inactive_selection: said("inactive_selection").unwrap_or(selection),
             inactive_selection_foreground: said("inactive_selection_foreground")

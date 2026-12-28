@@ -1784,7 +1784,7 @@ impl Page<'_> {
         // row covers the break, so extend it by one cell for a continuous look.
         let (fill, border) = match has_keyboard {
             true => (g.selection, g.selection_border),
-            false => (g.inactive_selection, g.selection_border),
+            false => (g.inactive_selection, g.inactive_selection_border),
         };
         for &(sel_start, sel_end) in &selections {
             if sel_end <= abs_start || sel_start > abs_end {
@@ -1885,7 +1885,7 @@ impl Page<'_> {
                 Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
             );
             painter.rect_filled(mark, state.metrics().rounding(state.metrics().row_rounding), g.selection);
-            crate::ui::ink::mark(painter, mark.center(), crate::ui::icon::FOLDED, w.min(row_h), g.gutter_foreground_highlight);
+            crate::ui::ink::mark(painter, mark.center(), crate::ui::icon::FOLDED, w.min(row_h), g.fold_marker);
             fold_marks.push((mark, line.line));
         } else if !hints.is_empty() && row_end == n {
             // At the end of the line and not where they belong, so what they
@@ -5963,7 +5963,10 @@ fn draw_minimap(
 
     painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
     if border {
-        let color = map_border(theme.accent, g.background);
+        let color = match g.minimap_border {
+            Color32::TRANSPARENT => map_border(theme.accent, g.background),
+            said => said,
+        };
         // Inside the pane, or the one at an end of the strip would be cut off.
         let line = Vec2::new(rail.thumb.width(), theme.metrics.border.min(rail.thumb.height()));
         for corner in [rail.thumb.left_top(), rail.thumb.left_bottom() - Vec2::new(0.0, line.y)] {

@@ -277,14 +277,25 @@ impl HighlightMap {
         Some(&self.comments[at].1)
     }
 
-    /// Whether a character is of a string or a comment. What is past the last
-    /// run of a line, which is what was typed there since, is where that run is.
+    /// Whether a character is of a string or a comment.
     pub fn place_of(&self, line: usize, column: usize) -> Option<Place> {
+        self.stack_at(line, column).map(place_of)
+    }
+
+    /// Whether a character is of a string, code written in it included.
+    pub fn is_in_string(&self, line: usize, column: usize) -> bool {
+        let is_string = |scope: &Scope| NAMED.string.is_prefix_of(*scope) || NAMED.meta_string.is_prefix_of(*scope);
+        self.stack_at(line, column).is_some_and(|stack| stack.iter().any(is_string))
+    }
+
+    /// The scopes of a character. What is past the last run of a line, which is
+    /// what was typed there since, is where that run is.
+    fn stack_at(&self, line: usize, column: usize) -> Option<&[Scope]> {
         let spans = self.line(line);
         let past = self.cut.is_some_and(|cut| column >= cut && line + 1 == self.first + self.lines.len());
         let at = spans.partition_point(|span| span.end as usize <= column);
         let span = spans.get(at).or_else(|| spans.last().filter(|_| !past))?;
-        Some(place_of(self.stacks.get(span.scope as usize)?))
+        self.stacks.get(span.scope as usize).map(|stack| &stack[..])
     }
 
     /// Whether the two answer for any line in common.
@@ -300,11 +311,29 @@ impl HighlightMap {
     }
 }
 
+struct Named {
+    comment: Scope,
+    string: Scope,
+    meta_string: Scope,
+    source: Scope,
+    interpolation: Scope,
+    regexp: Scope,
+}
+
+static NAMED: std::sync::LazyLock<Named> = std::sync::LazyLock::new(|| {
+    let scope = |name| Scope::new(name).expect("a scope of ours");
+    Named {
+        comment: scope("comment"),
+        string: scope("string"),
+        meta_string: scope("meta.string"),
+        source: scope("source"),
+        interpolation: scope("meta.interpolation"),
+        regexp: scope("source.regexp"),
+    }
+});
+
 fn place_of(stack: &[Scope]) -> Place {
-    static NAMED: std::sync::LazyLock<[Scope; 6]> = std::sync::LazyLock::new(|| {
-        ["comment", "string", "meta.string", "source", "meta.interpolation", "source.regexp"].map(|name| Scope::new(name).expect("a scope of ours"))
-    });
-    let [comment, string, meta_string, source, interpolation, regexp] = *NAMED;
+    let Named { comment, string, meta_string, source, interpolation, regexp } = *NAMED;
     let last = |is: &dyn Fn(Scope) -> bool| stack.iter().rposition(|scope| is(*scope));
     let text = last(&|scope| comment.is_prefix_of(scope) || string.is_prefix_of(scope));
     // A pattern is a language of its own, and text all the same.

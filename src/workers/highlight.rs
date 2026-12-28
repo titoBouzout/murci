@@ -3304,6 +3304,18 @@ mod tests {
         assert_eq!(pairs("text (with [a) link](b)\n", Language::Markdown, 20), Some((20, 22)));
     }
 
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_blanks_of_a_string_are_told_from_those_of_the_code() {
+        let kept = |source: &str, language: Language| -> Vec<bool> {
+            let map = map_of(source, language, (0, source.lines().count()));
+            source.lines().enumerate().map(|(at, line)| map.is_in_string(at, line.chars().count() - 1)).collect()
+        };
+        assert_eq!(kept("a = `b  \nc  \n`;  \n// d  \n", Language::JavaScript), [true, true, false, false]);
+        assert_eq!(kept("cat <<E  \na  \nE\nb  \n", Language::Bash)[1..], [true, false, false]);
+        assert_eq!(kept("a = '''b  \nc'''  \n", Language::Python), [true, false]);
+    }
+
     /// Asked of Sublime Text, place by place.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]

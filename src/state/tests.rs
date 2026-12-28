@@ -1517,6 +1517,23 @@
     }
 
     /// Undone to look at how it was, saved there, and wanted back.
+    /// The blanks a string ends its lines with are what it says.
+    #[test]
+    fn a_save_leaves_the_blanks_of_a_string() {
+        let mut doc = Document::new(None, Rope::from_str("s = `a  \nb`;  \n"));
+        assert_eq!(trailing_blanks(&doc).len(), 2, "nothing known of it");
+        let stack = |scopes: &str| scopes.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice().into();
+        let span = |start, end, scope| crate::syntax::Span { start, end, scope };
+        let map = crate::syntax::HighlightMap {
+            lines: vec![Box::from([span(0, 4, 0), span(4, 8, 1)]), Box::from([span(0, 2, 1), span(2, 5, 0)])],
+            stacks: vec![stack("source"), stack("source string")],
+            ..Default::default()
+        };
+        assert!(doc.highlights.accept(0, map));
+        let left: Vec<usize> = trailing_blanks(&doc).iter().map(|edit| edit.start).collect();
+        assert_eq!(left, [12]);
+    }
+
     #[test]
     fn what_was_undone_can_be_redone_after_a_save_that_tidies() {
         let (w, _rx) = Workers::new();

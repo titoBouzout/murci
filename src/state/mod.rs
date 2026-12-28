@@ -7212,7 +7212,8 @@ fn trailing_blanks(doc: &Document) -> Vec<Edit> {
         while from > start && matches!(text.char(from - 1), ' ' | '\t') {
             from -= 1;
         }
-        if from == end {
+        // In a string they are part of what it says.
+        if from == end || doc.is_in_string(end - 1) {
             continue;
         }
         edits.push(Edit {
