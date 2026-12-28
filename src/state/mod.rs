@@ -8230,17 +8230,23 @@ where
     serde_json::from_value(serde_json::Value::Object(map)).ok()
 }
 
+/// What comments are written with where `first..=last` starts to say something:
+/// a selection is one language, that of its first line with anything on it.
+fn comments_of(doc: &Document, first: usize, last: usize) -> std::borrow::Cow<'_, crate::syntax::Comments> {
+    let is_text = |line: &usize| doc.text.line(*line).chars().any(|c| !c.is_whitespace());
+    doc.comments_on((first..=last).find(is_text).unwrap_or(first))
+}
+
 fn comment_shape(
     doc: &Document,
     first: usize,
     last: usize,
-    prefix: Option<&str>,
-    block: Option<(&str, &str)>,
-    margin: bool,
+    comments: &crate::syntax::Comments,
     limit: usize,
 ) -> Option<CommentShape> {
     let text = &doc.text;
-    let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, prefix.is_some(), block.is_some());
+    let block = comments.pair();
+    let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, !comments.line.is_empty(), block.is_some());
     // And what it takes to be one comment spanning the lot: the first line
     // opens, the last closes, and neither marker appears anywhere else. Counted
     // rather than assumed, because two comments on separate lines open and
@@ -8258,14 +8264,11 @@ fn comment_shape(
         if lines > limit {
             return None;
         }
-        let indent = match margin {
-            true => 0,
-            false => body.chars().take_while(|c| c.is_whitespace()).count(),
+        let at: String = match comments.line_at_margin {
+            true => body.to_string(),
+            false => body.trim_start().to_string(),
         };
-        let at: String = body.chars().skip(indent).collect();
-        if let Some(prefix) = prefix {
-            all_prefixed &= at.starts_with(prefix);
-        }
+        all_prefixed &= comments.marker_on(&at).is_some();
         if let Some((open, close)) = block {
             all_wrapped &= unwrapped_block(at.trim(), open, close).is_some();
             let at = at.trim();
@@ -8309,36 +8312,20 @@ fn comment_shape(
 fn block_comment(
     doc: &Document,
     caret: &Caret,
-    (open, close): &(String, String),
     whole: bool,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
     let first = text.char_to_line(sel_start.min(text.len_chars()));
     let last = last_line_of(text, sel_start.min(text.len_chars()), sel_end.min(text.len_chars()));
-    let (open, close) = (open.trim(), close.trim());
-
-    // The other kind of comment, when the language has one. Lines already
-    // carrying its marker are *converted* rather than wrapped a second time:
-    // `// a` becomes `/* a */`, not `/* // a */`, which is the same thing the
-    // line toggle does with a wrapped line and is what asking for the other
-    // style means.
-    let line_prefix = doc
-        .syntax_rules
-        .as_deref()
-        .and_then(|rules| rules.line_comment.as_deref())
-        .map(str::trim_end)
-        .filter(|prefix| !prefix.is_empty());
-    let margin = doc
-        .syntax_rules
-        .as_deref()
-        .is_some_and(|rules| rules.line_comment_at_margin);
+    let comments = comments_of(doc, first, last);
+    let (open, close) = comments.pair()?;
 
     // Uncomment only when every line that has anything on it is already a
     // comment — each one its own, or all of them one — so a half-commented
     // selection comments the rest rather than unwrapping the ones that were
     // done.
-    let shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
+    let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
     if shape == CommentShape::Nothing {
         return None;
     }
@@ -8375,10 +8362,11 @@ fn block_comment(
             // one thing the user asked for once.
             CommentShape::Lines | CommentShape::Plain | CommentShape::Nothing => {
                 let bare = match shape {
-                    CommentShape::Lines => line_prefix
-                        .and_then(|prefix| inner.strip_prefix(prefix))
-                        .unwrap_or(inner)
-                        .trim_start(),
+                    // `// a` becomes `/* a */`, and not `/* // a */`.
+                    CommentShape::Lines => {
+                        let marked = comments.marker_on(inner).unwrap_or(0);
+                        inner[inner.char_indices().nth(marked).map_or(inner.len(), |(at, _)| at)..].trim_start()
+                    }
                     _ => inner,
                 };
                 match (whole, opening, closing) {
@@ -8448,27 +8436,20 @@ fn enclosing_comment(
     if !matches!(op, EditOp::ToggleBlockComment) {
         return None;
     }
-    let rules = doc.syntax_rules.as_deref()?;
-    let (open, close) = rules.block_comment.as_ref()?;
-    let (open, close) = (open.trim(), close.trim());
-    let prefix = rules
-        .line_comment
-        .as_deref()
-        .map(str::trim_end)
-        .filter(|prefix| !prefix.is_empty());
-    let margin = rules.line_comment_at_margin;
     let len = doc.text.len_chars();
     let first = doc.text.char_to_line(start.min(len));
     let last = last_line_of(&doc.text, start.min(len), end.min(len));
+    let comments = comments_of(doc, first, last);
+    let (open, close) = comments.pair()?;
     // Lines that are already a comment of some kind answer for themselves.
-    let here = comment_shape(doc, first, last, prefix, Some((open, close)), margin, usize::MAX)?;
+    let here = comment_shape(doc, first, last, &comments, usize::MAX)?;
     if here != CommentShape::Plain {
         return None;
     }
     let (top, bottom) = enclosing_block(doc, first, last, open, close, scan)?;
     // It only proposed a range; this is what says it is really one comment, so
     // a wrong guess costs nothing.
-    let found = comment_shape(doc, top, bottom, prefix, Some((open, close)), margin, usize::MAX);
+    let found = comment_shape(doc, top, bottom, &comments, usize::MAX);
     (found == Some(CommentShape::Wrapped))
         .then(|| (doc.line_range(top).0, doc.line_range(bottom).1))
 }
@@ -10111,42 +10092,15 @@ fn build_edits(
         }
 
         EditOp::ToggleComment => {
-            // What *this* language calls a comment, out of the
-            // `.tmPreferences` the colourer resolved for it — three hundred
-            // languages rather than the seventeen `Language::line_comment` has
-            // an answer for.
-            //
-            // A language that has answered wins outright, **including when what
-            // it has is a block comment and no line comment**. The fallback may
-            // not be consulted for the line token alone and then talk over the
-            // language about the rest: `Language::Css` used to sit in the `//`
-            // row of that table, `//` is not a comment in CSS at any point, and
-            // that is exactly the shape of the mistake — the table knowing less
-            // and being asked anyway. It is for a document nothing has answered
-            // about yet: the frames before the first colours arrive, and a
-            // composed document, which is several languages and has no single
-            // answer.
-            let rules = doc
-                .syntax_rules
-                .as_deref()
-                .filter(|rules| rules.line_comment.is_some() || rules.block_comment.is_some());
-            let line_token = match rules {
-                Some(rules) => rules.line_comment.as_deref(),
-                None => doc.language.line_comment(),
-            };
+            let first = text.char_to_line(sel_start);
+            let last = last_line_of(text, sel_start, sel_end);
+            let comments = comments_of(doc, first, last);
             // A language with no line comment at all — CSS, every XML dialect —
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
-            let Some(prefix) = line_token else {
-                return block_comment(doc, caret, rules?.block_comment.as_ref()?, false);
+            let Some(prefix) = comments.prefix() else {
+                return block_comment(doc, caret, false);
             };
-            // Sublime writes the trailing space into the token itself (`"// "`)
-            // and this editor's own table does not (`"//"`), so the token is
-            // trimmed to recognise a comment and spaced to write one. Never
-            // both: `"//  "` on every toggle would walk the text right.
-            let prefix = prefix.trim_end();
-            let first = text.char_to_line(sel_start);
-            let last = last_line_of(text, sel_start, sel_end);
 
             // Uncomment only if every non-blank line is already commented.
             // Fixed-form Fortran's marker is a `C` in column one and is nothing
@@ -10154,8 +10108,7 @@ fn build_edits(
             // inside the tab a recipe line starts with. Everywhere else the
             // marker follows the code, which is what a reader of the diff
             // expects. `TM_COMMENT_DISABLE_INDENT` is the language saying which.
-            let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
-            let column = |body: &str| match margin {
+            let column = |body: &str| match comments.line_at_margin {
                 true => 0,
                 false => body.chars().take_while(|c| c.is_whitespace()).count(),
             };
@@ -10164,10 +10117,8 @@ fn build_edits(
             // because a selection that is wrapped in the *other* style is
             // converted rather than commented twice — the same swap the block
             // toggle makes the other way.
-            let block = rules
-                .and_then(|rules| rules.block_comment.as_ref())
-                .map(|(open, close)| (open.trim(), close.trim()));
-            let shape = comment_shape(doc, first, last, Some(prefix), block, margin, usize::MAX)?;
+            let block = comments.pair();
+            let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
             if shape == CommentShape::Nothing {
                 return None;
             }
@@ -10190,7 +10141,7 @@ fn build_edits(
                 let (removed, inserted) = match shape {
                     CommentShape::Lines => {
                         let rest: String = body.chars().skip(indent).collect();
-                        let mut n = prefix.chars().count();
+                        let mut n = comments.marker_on(&rest)?;
                         if rest.chars().nth(n) == Some(' ') {
                             n += 1;
                         }
@@ -10241,7 +10192,7 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?, true);
+            return block_comment(doc, caret, true);
         }
 
         EditOp::SwapQuotes => {

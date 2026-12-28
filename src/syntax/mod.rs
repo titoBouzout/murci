@@ -181,6 +181,9 @@ pub struct HighlightMap {
     pub above: Vec<(usize, Box<[Span]>)>,
     /// The lines of the window that open a block by their scopes, ascending.
     pub heads: Vec<usize>,
+    /// The lines of the window whose text starts in a language that writes its
+    /// comments otherwise than the file does, ascending.
+    pub comments: Vec<(usize, std::sync::Arc<Comments>)>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -264,6 +267,13 @@ impl HighlightMap {
             None => self.above.iter().find(|(at, _)| *at == line).map(|(_, spans)| spans),
         };
         spans.map(|l| &l[..]).unwrap_or(&[])
+    }
+
+    /// What comments are written with on `line`, where that is not what they are
+    /// written with in the rest of the file.
+    pub fn comments_on(&self, line: usize) -> Option<&Comments> {
+        let at = self.comments.binary_search_by_key(&line, |(at, _)| *at).ok()?;
+        Some(&self.comments[at].1)
     }
 
     /// Whether the two answer for any line in common.
@@ -655,35 +665,7 @@ mod tests {
 /// compiles each of them once, on the thread that asks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SyntaxRules {
-    /// What a whole-line comment starts with: `//`, `#`, `--`, `%`. Includes
-    /// the trailing space when the language's own preferences do — Sublime
-    /// writes `// ` for C and `# ` for Python, and that space is theirs to
-    /// decide, not ours to trim.
-    pub line_comment: Option<String>,
-    /// Whether that marker belongs at the very start of the line rather than at
-    /// the line's indentation — `TM_COMMENT_DISABLE_INDENT`.
-    ///
-    /// Two languages say yes and both mean it. Fixed-form Fortran's comment
-    /// marker is a `C` **in column one** and is nothing anywhere else — a `C`
-    /// further along is a variable — and a Makefile wants its `#` at the margin
-    /// rather than inside the tab a recipe line begins with. Everywhere else the
-    /// marker follows the code it is commenting out, which is what a person
-    /// reading the diff expects.
-    ///
-    /// The **line** marker only, and there is no field for the block one. Ten
-    /// languages set the flag on their `/* */` as well — the C family — and in
-    /// none of them does the column mean anything to a compiler, so the flag
-    /// there is a matter of taste, and the taste it asks for reads
-    /// `/*     foo(); */`, with the markers at the margin and the code left
-    /// where it was. The line marker is the one where it is load-bearing. What
-    /// still keeps the walk honest — the one that works out *which* marker a
-    /// flag belongs to, since C's is on its second — is that C's line answer has
-    /// to come out `false` while its `TM_COMMENT_DISABLE_INDENT_2` says yes.
-    pub line_comment_at_margin: bool,
-    /// What wraps a comment that does not run to the end of the line. The
-    /// answer for a language that has no line comment at all — CSS, and every
-    /// XML dialect.
-    pub block_comment: Option<(String, String)>,
+    pub comments: Comments,
     /// A line matching this one opens a block: the line after it is indented
     /// one step further.
     pub increase_indent: Option<String>,
@@ -803,6 +785,68 @@ pub struct Indenting<'a> {
     pub above: Option<(&'a str, &'a str)>,
     /// One step of this file's indentation: a tab, or a tab stop of spaces.
     pub step: &'a str,
+}
+
+/// What comments are written with at some place of a file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comments {
+    /// What a whole-line comment starts with: `//`, `#`, `--`, `%`, the space
+    /// after it included where the language's own preferences have one. The first
+    /// is the one written; a line that starts with any of them is a comment.
+    pub line: Vec<String>,
+    /// Whether that marker belongs at the very start of the line rather than at
+    /// the line's indentation — `TM_COMMENT_DISABLE_INDENT`.
+    ///
+    /// Two languages say yes and both mean it. Fixed-form Fortran's comment
+    /// marker is a `C` **in column one** and is nothing anywhere else — a `C`
+    /// further along is a variable — and a Makefile wants its `#` at the margin
+    /// rather than inside the tab a recipe line begins with. Everywhere else the
+    /// marker follows the code it is commenting out, which is what a person
+    /// reading the diff expects.
+    ///
+    /// The **line** marker only, and there is no field for the block one. Ten
+    /// languages set the flag on their `/* */` as well — the C family — and in
+    /// none of them does the column mean anything to a compiler, so the flag
+    /// there is a matter of taste, and the taste it asks for reads
+    /// `/*     foo(); */`, with the markers at the margin and the code left
+    /// where it was. The line marker is the one where it is load-bearing. What
+    /// still keeps the walk honest — the one that works out *which* marker a
+    /// flag belongs to, since C's is on its second — is that C's line answer has
+    /// to come out `false` while its `TM_COMMENT_DISABLE_INDENT_2` says yes.
+    pub line_at_margin: bool,
+    /// What wraps a comment that does not run to the end of the line. The
+    /// answer for a language that has no line comment at all — CSS, and every
+    /// XML dialect.
+    pub block: Option<(String, String)>,
+}
+
+impl Comments {
+    pub fn is_none(&self) -> bool {
+        self.line.is_empty() && self.block.is_none()
+    }
+
+    /// The line marker to write, without the space some languages put after it.
+    pub fn prefix(&self) -> Option<&str> {
+        self.line.first().map(|marker| marker.trim_end())
+    }
+
+    pub fn pair(&self) -> Option<(&str, &str)> {
+        self.block.as_ref().map(|(open, close)| (open.trim(), close.trim()))
+    }
+
+    /// How many characters of `text` are the line marker it starts with, in any
+    /// case, the longest there is: `rem` and `REM`, `//` and `///`. One that is a
+    /// word is not the start of a longer one: `remove` is no comment.
+    pub fn marker_on(&self, text: &str) -> Option<usize> {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let starts = |raw: &String| {
+            let marker = raw.trim_end();
+            let rest = text.get(marker.len()..)?;
+            let is_whole = marker.len() == raw.len() || !marker.ends_with(is_word) || !rest.starts_with(is_word);
+            (is_whole && text[..marker.len()].eq_ignore_ascii_case(marker)).then(|| marker.chars().count())
+        };
+        self.line.iter().filter_map(starts).max()
+    }
 }
 
 impl SyntaxRules {

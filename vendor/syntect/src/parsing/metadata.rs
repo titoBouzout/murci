@@ -28,6 +28,8 @@ type Dict = serde_json::Map<String, Settings>;
 type SelectorString = String;
 
 /// A collection of all loaded metadata
+///
+/// Of two sets whose selectors match a scope equally well, the first answers.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Metadata {
     pub scoped_metadata: Vec<MetadataSet>,
@@ -319,44 +321,39 @@ impl Metadata {
             })
             .collect::<Vec<_>>();
 
-        metadata_matches.sort_unstable_by_key(|(score, _)| std::cmp::Reverse(*score));
+        metadata_matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         ScopedMetadata {
             items: metadata_matches,
         }
     }
 
     /// These with `raw` over them, setting by setting where both speak of one
-    /// scope, as files loaded together merge.
+    /// scope, as files loaded together merge, and set by set where both match one
+    /// equally: what `raw` holds goes first.
     pub(crate) fn merged_with_raw(self, raw: LoadMetadata, warnings: &mut Vec<String>) -> Metadata {
-        let Metadata {
-            mut scoped_metadata,
-        } = self;
-        let mut final_items: BTreeMap<String, MetadataSet> = scoped_metadata
-            .drain(..)
-            .map(|ms| (ms.selector_string.clone(), ms))
-            .collect();
-        let Metadata { scoped_metadata } = raw.into_metadata(warnings);
-        for mut item in scoped_metadata {
-            if let Some(under) = final_items.remove(&item.selector_string) {
-                item.items = item.items.over(under.items);
+        let mut under = self.scoped_metadata;
+        let mut scoped_metadata = raw.into_metadata(warnings).scoped_metadata;
+        for item in &mut scoped_metadata {
+            let is_same = |held: &MetadataSet| held.selector_string == item.selector_string;
+            if let Some(at) = under.iter().position(is_same) {
+                item.items = item.items.clone().over(under.remove(at).items);
             }
-            final_items.insert(item.selector_string.clone(), item);
         }
-
-        let scoped_metadata: Vec<MetadataSet> = final_items.into_values().collect();
-
+        scoped_metadata.append(&mut under);
         Metadata { scoped_metadata }
     }
 }
 
 /// One comment the shell variables declare.
-struct Comment<'a> {
-    start: &'a str,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Comment<'a> {
+    pub start: &'a str,
     /// `None` for a line comment.
-    end: Option<&'a str>,
+    pub end: Option<&'a str>,
     /// `TM_COMMENT_DISABLE_INDENT`: the marker goes at the margin, not at the
     /// line's indentation.
-    disable_indent: bool,
+    pub disable_indent: bool,
 }
 
 /// The comments shell variables declare, in the order Sublime Text's
@@ -417,7 +414,13 @@ impl MetadataSet {
             .get_mut("shellVariables")
             .and_then(|value| value.as_object_mut())
         {
-            vars.retain(|_, value| value.as_str().is_some());
+            // Nor is a start whose end is not one, which would read as a line comment.
+            let is_unended = |key: &str| {
+                let suffix = key.strip_prefix("TM_COMMENT_START");
+                let end = suffix.and_then(|n| declared.as_ref()?.get(format!("TM_COMMENT_END{n}")));
+                end.is_some_and(|end| end.as_str().is_none())
+            };
+            vars.retain(|key, value| value.as_str().is_some() && !is_unended(key));
         }
 
         // Nor does one pair that is not two selectors.
@@ -602,6 +605,17 @@ impl<'a> ScopedMetadata<'a> {
             .iter()
             .find(|m| m.1.items.line_comment.is_some())
             .is_some_and(|m| m.1.items.line_comment_disables_indent)
+    }
+
+    /// Every comment declared for this scope, in the order Sublime Text tries
+    /// them. Each shell variable is the best match's that has it, as in Sublime
+    /// Text: a scope that declares one comment keeps the others of its language.
+    pub fn comments(&self) -> impl Iterator<Item = Comment<'_>> {
+        comments(|key| {
+            let mut sets = self.items.iter().map(|(_, set)| &set.items.shell_variables);
+            sets.find_map(|vars| vars.get(key))
+                .map(|value| Some(value.as_str()))
+        })
     }
 
     pub fn block_comment(&self) -> Option<(&str, &str)> {
@@ -893,7 +907,13 @@ mod tests {
         let scopes = set.items.fold_scopes.unwrap();
         let read: Vec<_> = scopes
             .iter()
-            .map(|s| (s.begin.as_str(), s.end.as_str(), s.exclude_trailing_newlines))
+            .map(|s| {
+                (
+                    s.begin.as_str(),
+                    s.end.as_str(),
+                    s.exclude_trailing_newlines,
+                )
+            })
             .collect();
         assert_eq!(
             read,
@@ -954,6 +974,17 @@ mod tests {
         }));
         assert_eq!(read.items.line_comment.as_deref(), Some("# "));
         assert_eq!(read.items.block_comment, Some(("/*".into(), "*/".into())));
+        let all = |set: &MetadataSet| {
+            let metadata = Metadata {
+                scoped_metadata: vec![set.clone()],
+            };
+            let scoped = metadata.metadata_for_scope(&[Scope::new("source.example").unwrap()]);
+            let comments = scoped
+                .comments()
+                .map(|c| format!("{}…{}", c.start, c.end.unwrap_or("")));
+            comments.collect::<Vec<_>>()
+        };
+        assert_eq!(all(&read), ["/*…*/", "# …"]);
         let metadata = Metadata {
             scoped_metadata: vec![read],
         };
@@ -987,6 +1018,7 @@ mod tests {
             "TM_COMMENT_START_2": "# ",
         }));
         assert_eq!(read.items.line_comment.as_deref(), Some("# "));
+        assert_eq!(all(&read), ["# …"]);
         let metadata = Metadata {
             scoped_metadata: vec![read],
         };
@@ -1016,6 +1048,72 @@ mod tests {
     }
 
     /// A file added to a built set speaks over what it had, not instead of it.
+    /// Asked of Sublime Text's `meta_info` with these three.
+    #[test]
+    fn the_comments_of_a_scope_are_merged_variable_by_variable() {
+        let set = |scope: &str, vars: serde_json::Value| {
+            let items = serde_json::json!({ "shellVariables": vars });
+            MetadataSet::from_raw((scope.into(), items.as_object().cloned().unwrap())).unwrap()
+        };
+        let language = serde_json::json!({ "TM_COMMENT_START": "// ", "TM_COMMENT_START_2": "/*", "TM_COMMENT_END_2": "*/" });
+        let metadata = Metadata {
+            scoped_metadata: vec![
+                set("source.pp", language),
+                set(
+                    "source.pp meta.inner",
+                    serde_json::json!({ "TM_COMMENT_START": "# " }),
+                ),
+                set(
+                    "source.pp meta.wrap",
+                    serde_json::json!({ "TM_COMMENT_START": "{/*", "TM_COMMENT_END": "*/}" }),
+                ),
+            ],
+        };
+        for (inside, expected) in [
+            ("meta.other", vec![("// ", None), ("/*", Some("*/"))]),
+            ("meta.inner", vec![("# ", None), ("/*", Some("*/"))]),
+            ("meta.wrap", vec![("{/*", Some("*/}")), ("/*", Some("*/"))]),
+        ] {
+            let scope = ["source.pp", inside].map(|name| Scope::new(name).unwrap());
+            let scoped = metadata.metadata_for_scope(&scope);
+            let read: Vec<_> = scoped.comments().map(|c| (c.start, c.end)).collect();
+            assert_eq!(read, expected, "{inside}");
+        }
+    }
+
+    /// Whatever the alphabet says of the selectors: what is loaded over a set is
+    /// there to change what it answers.
+    #[test]
+    fn metadata_merged_into_a_set_answers_where_both_match_equally() {
+        let raw = |scope: &str, start: &str| {
+            RawMetadataEntry {
+            path: PathBuf::from("a.tmPreferences"),
+            scope: scope.to_string(),
+            settings: serde_json::json!({ "shellVariables": [{ "name": "TM_COMMENT_START", "value": start }] })
+                .as_object()
+                .cloned()
+                .unwrap(),
+        }
+        };
+        let mut warnings = Vec::new();
+        for held in ["source.a, source.x", "source.x, source.z", "source.x"] {
+            let of = |loaded| LoadMetadata { loaded };
+            let merged = of(vec![raw(held, "held")])
+                .into_metadata(&mut warnings)
+                .merged_with_raw(
+                    of(vec![raw("source.x", "added"), raw("source", "vaguer")]),
+                    &mut warnings,
+                );
+            let scope = [Scope::new("source.x").unwrap()];
+            assert_eq!(
+                merged.metadata_for_scope(&scope).line_comment(),
+                Some("added"),
+                "{held}"
+            );
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
     #[test]
     fn metadata_merged_into_a_set_keeps_what_it_does_not_say() {
         let raw = |settings: serde_json::Value| {

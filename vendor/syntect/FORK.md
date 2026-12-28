@@ -370,6 +370,27 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
     diffed against `testdata/known_engine_differences.txt`, with load time,
     parse time, peak memory and the slowest files on stderr. Not vendored
     here, like the rest of `examples/` and `testdata/`.
+  - Nested branches cost a few readings and not twice as many a level: an
+    alternative that failed at a place is not read again there when what
+    holds the branch is the same. Arrow functions in the defaults of one
+    another went from seconds to milliseconds.
+  - A branch's later alternative is entered by the code that enters the first,
+    so a `\1` in it finds what the branch matched and the match keeps the same
+    scopes. It used to be written out by hand, with no captures.
+  - `captures` over the same text nest by number, and a version 1 `pop: N` with
+    an `embed` or several targets keeps the scope it fires from on its match,
+    as version 2 did.
+  - `- (b | c)` in a selector excludes both and not either, and an empty member
+    of a list selects nothing.
+  - `ScopedMetadata::comments`: every comment declared for a scope, merged
+    variable by variable. A definition with a `#` in its file name is found.
+  - Seen in Sublime Text and not taken, being its mistakes: a trigger's
+    `clear_scopes` counted twice or taking the match's own scope off when
+    contexts are popped too, the scopes of a context shown twice when every
+    alternative failed, the `embed_scope` of whichever embed of a syntax came
+    first in the text, the `meta_content_scope` of a pushed syntax's `main`
+    lost, and a trailing comma in a selector matching everything. Nothing in
+    the corpus pops through an `embed`; there each reads its own way.
   - `SyntaxSet::warm` and `Regex::compile_for`: a syntax unpacked whole and
     every match pattern compiled ahead of use, with the escapes of its embeds,
     from another thread. Compiling

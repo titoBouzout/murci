@@ -272,6 +272,9 @@ pub struct ParseState {
     ///
     /// This is #664 against issue #631, taken without the rest of its stack.
     skipped_branches: Vec<(usize, String)>,
+    /// The readings of this line that a `fail` ended, by where they start.
+    /// See [`FailedReading`].
+    failed_readings: HashMap<usize, Vec<FailedReading>>,
     /// While a cross-line `fail` is replaying a buffered
     /// line, the line that line actually *is*.
     ///
@@ -374,6 +377,35 @@ struct LineWalk {
     res: Vec<(usize, ScopeStackOp)>,
     /// The caller's `skipped_branches`, given back when the line is done.
     outer_skipped: Vec<(usize, String)>,
+    /// And its `failed_readings`, which are of its own line.
+    outer_failed: HashMap<usize, Vec<FailedReading>>,
+}
+
+/// Alternatives of a branch that failed on the line they were opened on.
+///
+/// While an alternative is on the stack nothing below it is read, so the same
+/// branch at the same byte fails the same way whatever it is inside of. Without
+/// this, nested branches read what is in them once for each reading of what
+/// they are in: a time that doubles with every level.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct FailedReading {
+    alternatives: Vec<ContextReference>,
+    /// How many of them have failed.
+    failed: usize,
+    /// `LineWalk::non_consuming_actions` as the last of them left it.
+    actions: (usize, usize),
+    around: Surroundings,
+}
+
+/// What a branch's alternatives can tell of where they are read.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct Surroundings {
+    name: String,
+    escapes: Vec<Regex>,
+    /// The frames below whose `with_prototype` is in force.
+    prototypes: Vec<StateLevel>,
+    /// The branch points a `fail` could go back to instead, each name once.
+    outer: Vec<String>,
 }
 
 /// A resolved escape pattern from an `embed` operation, stored on the escape stack.
@@ -447,6 +479,9 @@ struct BranchPoint {
     /// (where `alt[0]` `data-signature` fails into `alt[1]` `data-context`)
     /// drops the keyword scope from the `data` token.
     capture_ops: Vec<(usize, ScopeStackOp)>,
+    /// What the groups of the branch's match took, for an alternative that
+    /// refers back to them.
+    regions: Region,
 }
 
 /// A branch point's `prefix_ops`, copied out of the line's ops
@@ -540,6 +575,25 @@ fn mcs_replaced_by_embed_scope(
     usize::from(context.meta_content_scope.first() == Some(&scope))
 }
 
+/// What a context entered by this match keeps of it: its groups, if the context
+/// or a prototype put into it refers back to them.
+fn captures_for(
+    context: &Context,
+    prototypes: &[ContextId],
+    regions: &Region,
+    line: &str,
+    syntax_set: &SyntaxSet,
+) -> Result<Option<(Region, String)>, ParsingError> {
+    let mut uses_backrefs = context.uses_backrefs;
+    for id in prototypes {
+        if uses_backrefs {
+            break;
+        }
+        uses_backrefs = syntax_set.get_context(id)?.uses_backrefs;
+    }
+    Ok(uses_backrefs.then(|| (regions.clone(), line.to_owned())))
+}
+
 /// Whether a branch point's alternative is still on the stack.
 ///
 /// `stack_depth` is snapshotted *before* a `pop: N + branch:` does its pop, so
@@ -555,6 +609,35 @@ fn mcs_replaced_by_embed_scope(
 fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
     // A pop count past the bottom stops at the root frame.
     stack_len > bp.stack_depth.saturating_sub(bp.pop_count).max(1)
+}
+
+impl BranchPoint {
+    /// `outer` are the branch points opened before this one.
+    fn surroundings(&self, outer: &[BranchPoint]) -> Surroundings {
+        let below = &self.stack_snapshot[..self.stack_depth.saturating_sub(self.pop_count)];
+        let depth = below.len();
+        let mut starts = self.proto_starts_snapshot.iter().rev();
+        let from = starts.find(|start| **start <= depth).copied().unwrap_or(0);
+        let mut names: Vec<String> = outer.iter().map(|bp| bp.name.clone()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let is_kept = |entry: &&EscapeEntry| entry.stack_depth <= depth;
+        Surroundings {
+            name: self.name.clone(),
+            escapes: self
+                .escape_stack_snapshot
+                .iter()
+                .filter(is_kept)
+                .map(|entry| entry.regex.clone())
+                .collect(),
+            prototypes: below[from..]
+                .iter()
+                .filter(|level| !level.prototypes.is_empty())
+                .cloned()
+                .collect(),
+            outer: names,
+        }
+    }
 }
 
 /// Which line a cross-line replay is currently re-reading.
@@ -1103,11 +1186,12 @@ fn build_capture_ops(
     //
     // Version 2 applies all of them, which is what this did unconditionally.
     // The mapping is in the order the YAML hash was read, so the walk sorts by
-    // capture index rather than trusting it, and only the groups that carry
+    // capture index rather than trusting it: of two groups over the same text the
+    // lower is outside, in both versions. Only the groups that carry
     // scopes take part — an unscoped group is not something ST could report a
     // position for either.
     let sorted;
-    let in_order = version >= 2 || capture_map.is_sorted_by_key(|(cap_index, _)| *cap_index);
+    let in_order = capture_map.is_sorted_by_key(|(cap_index, _)| *cap_index);
     let ordered = match in_order {
         true => capture_map,
         false => {
@@ -1273,6 +1357,7 @@ impl ParseState {
             pending_lines: Vec::new(),
             zero_width_escape_fires: HashMap::new(),
             skipped_branches: Vec::new(),
+            failed_readings: HashMap::new(),
             replay_line: None,
             replay_pending: None,
             flushed_ops: Vec::new(),
@@ -1677,6 +1762,7 @@ impl ParseState {
             line_number: _,
             // Reset at the start of every line.
             zero_width_escape_fires: _,
+            failed_readings: _,
             replays: _,
             // Told apart by branch points only.
             reading: _,
@@ -1801,6 +1887,7 @@ impl ParseState {
         // of a shorter one. See `skipped_branches`.
         let outer_skipped = std::mem::take(&mut self.skipped_branches);
         self.skipped_branches.extend(skip);
+        let outer_failed = std::mem::take(&mut self.failed_readings);
 
         self.readings += 1;
         let walk = LineWalk {
@@ -1815,6 +1902,7 @@ impl ParseState {
             non_consuming_actions: (start_at, 0),
             res,
             outer_skipped,
+            outer_failed,
         };
         self.finish_line(line, syntax_set, walk, budget)
     }
@@ -1883,6 +1971,7 @@ impl ParseState {
 
         // See `outer_skipped` in `parse_line_inner_from`.
         self.skipped_branches = walk.outer_skipped;
+        self.failed_readings = walk.outer_failed;
 
         self.scratch.ops = walk.res.len();
         Ok(walk.res)
@@ -2047,6 +2136,7 @@ impl ParseState {
                     start,
                     non_consuming_push_at,
                     ops,
+                    non_consuming_actions,
                     budget,
                 );
             }
@@ -2174,6 +2264,7 @@ impl ParseState {
                 start,
                 non_consuming_push_at,
                 ops,
+                non_consuming_actions,
                 budget,
             )?;
 
@@ -2633,6 +2724,7 @@ impl ParseState {
         start: &mut usize,
         non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
+        non_consuming_actions: &mut (usize, usize),
         budget: &mut TokenBudget<'_>,
     ) -> Result<bool, ParsingError> {
         let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
@@ -2668,6 +2760,7 @@ impl ParseState {
                     non_consuming_push_at,
                     ops,
                     syntax_set,
+                    non_consuming_actions,
                     budget,
                 );
             }
@@ -2737,6 +2830,7 @@ impl ParseState {
                         capture_ops(&mut own, self);
                         own
                     },
+                    regions: reg_match.regions.clone().into_owned(),
                 };
                 self.branch_points.push(bp);
                 // `pop: N + branch:` is a lookahead, like
@@ -2781,7 +2875,88 @@ impl ParseState {
             op_to_use,
             pat.with_prototype.as_deref(),
             syntax_set,
-        )
+        )?;
+        if is_branch {
+            if let Some((failed, actions)) = self.known_to_fail() {
+                // As if they had been read again, to the same end.
+                *non_consuming_actions = actions;
+                let opened = self.branch_points.last_mut().expect("just opened");
+                opened.next_alternative = failed;
+                let name = opened.name.clone();
+                return self.handle_fail(
+                    &name,
+                    line,
+                    start,
+                    non_consuming_push_at,
+                    ops,
+                    syntax_set,
+                    non_consuming_actions,
+                    budget,
+                );
+            }
+        }
+        Ok(true)
+    }
+
+    /// How many alternatives of the branch just opened have failed here before,
+    /// and `FailedReading::actions`.
+    fn known_to_fail(&self) -> Option<(usize, (usize, usize))> {
+        let (opened, outer) = self.branch_points.split_last()?;
+        let readings = self.failed_readings.get(&opened.match_start)?;
+        let around = opened.surroundings(outer);
+        let is_it = |reading: &&FailedReading| {
+            reading.around == around && reading.alternatives == opened.alternatives
+        };
+        readings
+            .iter()
+            .find(is_it)
+            .map(|reading| (reading.failed, reading.actions))
+    }
+
+    /// Remember that the alternative the branch point is on failed.
+    fn remember_failed(
+        &mut self,
+        bp_index: usize,
+        syntax_set: &SyntaxSet,
+        at: usize,
+        actions: (usize, usize),
+    ) -> Result<(), ParsingError> {
+        let (outer, rest) = self.branch_points.split_at(bp_index);
+        let bp = &rest[0];
+        // One that read nothing is a step of what may be a loop, and those are
+        // counted: see `NON_CONSUMING_ACTION_LIMIT`.
+        if at == bp.match_start {
+            return Ok(());
+        }
+        // One that reads what its trigger captured, or has rules put into it, is
+        // told more than where it is.
+        if bp.with_prototype.is_some() {
+            return Ok(());
+        }
+        for tried in &bp.alternatives[..bp.next_alternative] {
+            if syntax_set.get_context(&tried.id()?)?.uses_backrefs {
+                return Ok(());
+            }
+        }
+        let around = bp.surroundings(outer);
+        let readings = self.failed_readings.entry(bp.match_start).or_default();
+        let is_it = |reading: &&mut FailedReading| {
+            reading.around == around && reading.alternatives == bp.alternatives
+        };
+        match readings.iter_mut().find(is_it) {
+            Some(reading) if reading.failed >= bp.next_alternative => {}
+            Some(reading) => {
+                reading.failed = bp.next_alternative;
+                reading.actions = actions;
+            }
+            None => readings.push(FailedReading {
+                alternatives: bp.alternatives.clone(),
+                failed: bp.next_alternative,
+                actions,
+                around,
+            }),
+        }
+        Ok(())
     }
 
     /// Whether a `fail` naming this branch point has anywhere to rewind to.
@@ -2808,6 +2983,7 @@ impl ParseState {
         non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
         syntax_set: &SyntaxSet,
+        non_consuming_actions: &mut (usize, usize),
         budget: &mut TokenBudget<'_>,
     ) -> Result<bool, ParsingError> {
         // Find the branch point by name (most recent first), skipping
@@ -2866,7 +3042,11 @@ impl ParseState {
                 return Ok(false);
             }
             self.replays += 1;
+        } else {
+            self.remember_failed(bp_index, syntax_set, *start, *non_consuming_actions)?;
         }
+        // What was opened inside the reading given up on went with it.
+        self.branch_points.truncate(bp_index + 1);
         let bp = &self.branch_points[bp_index];
 
         // Check if there are more alternatives
@@ -3002,6 +3182,7 @@ impl ParseState {
         let trigger_match_start = bp.trigger_match_start;
         let trigger_pat_scope = bp.pat_scope.clone();
         let trigger_capture_ops = bp.capture_ops.clone();
+        let trigger_regions = bp.regions.clone();
         let stack_snapshot = bp.stack_snapshot.clone();
         let proto_starts_snapshot = bp.proto_starts_snapshot.clone();
         let first_line_snapshot = bp.first_line_snapshot;
@@ -3025,14 +3206,40 @@ impl ParseState {
         // (must happen before the pop which may invalidate indices).
         self.branch_points[bp_index].next_alternative = next_alt_index + 1;
 
-        // the ops for that unwinding, counted here because
-        // this is the last moment the frames it is about are on the stack — the
-        // re-emit below happens with the alternative already pushed over them.
-        // See `lookahead_unwind_ops`.
-        let mut unwind_ops = Vec::new();
-        if pop_count > 0 {
-            self.lookahead_unwind_ops(pop_count, trigger_match_start, syntax_set, &mut unwind_ops)?;
+        // The trigger again, now entering this alternative, worked out while the
+        // frames it fires from are on the stack: the same ops as the first
+        // alternative's.
+        let entering = MatchOperation::Push {
+            ctx_refs: vec![next_alt.clone()],
+            pop_count,
+        };
+        let firing = match self.stack.last() {
+            Some(level) => syntax_set.get_context(&level.context)?,
+            None => return Ok(false),
+        };
+        let mut trigger = Vec::new();
+        self.push_meta_ops(
+            true,
+            trigger_match_start,
+            firing,
+            &entering,
+            syntax_set,
+            &mut trigger,
+        )?;
+        let push = |scope: &Scope| (trigger_match_start, ScopeStackOp::Push(*scope));
+        trigger.extend(trigger_pat_scope.iter().map(push));
+        trigger.extend(trigger_capture_ops);
+        if !trigger_pat_scope.is_empty() {
+            trigger.push((match_start_pos, ScopeStackOp::Pop(trigger_pat_scope.len())));
         }
+        self.push_meta_ops(
+            false,
+            match_start_pos,
+            firing,
+            &entering,
+            syntax_set,
+            &mut trigger,
+        )?;
 
         // For pop + branch: re-pop the contexts (snapshot was taken pre-pop).
         if pop_count > 0 {
@@ -3043,12 +3250,21 @@ impl ParseState {
         let with_prototype = self.branch_points[bp_index].with_prototype.clone();
         let context_id = next_alt.id()?;
         let context = syntax_set.get_context(&context_id)?;
-        let captures = None; // no captures available at rewind time
-
         let proto_ids = match with_prototype {
             Some(ref p) => vec![p.id()?],
             None => Vec::new(),
         };
+        let trigger_line = match is_cross_line {
+            true => self.pending_lines[pending_lines_snapshot_len].as_ref(),
+            false => line,
+        };
+        let captures = captures_for(
+            context,
+            &proto_ids,
+            &trigger_regions,
+            trigger_line,
+            syntax_set,
+        )?;
 
         self.stack.push(StateLevel {
             context: context_id,
@@ -3088,28 +3304,7 @@ impl ParseState {
             // a line already in the list simply wins, which is how the reading
             // chosen last is the one that survives.
             let mut prefix = prefix_ops.ops();
-            // the trigger's own unwinding comes first, exactly
-            // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
-            prefix.extend(unwind_ops.iter().cloned());
-            if let Some(clear_amount) = context.clear_scopes {
-                prefix.push((trigger_match_start, ScopeStackOp::Clear(clear_amount)));
-            }
-            for scope in context.meta_scope.iter() {
-                prefix.push((trigger_match_start, ScopeStackOp::Push(*scope)));
-            }
-            for scope in &trigger_pat_scope {
-                prefix.push((trigger_match_start, ScopeStackOp::Push(*scope)));
-            }
-            // See the matching comment in the same-line branch below — re-emit
-            // the trigger match's captures inside the pat_scope brackets so
-            // they survive the branch swap.
-            prefix.extend(trigger_capture_ops.iter().cloned());
-            if !trigger_pat_scope.is_empty() {
-                prefix.push((match_start_pos, ScopeStackOp::Pop(trigger_pat_scope.len())));
-            }
-            for scope in context.meta_content_scope.iter() {
-                prefix.push((match_start_pos, ScopeStackOp::Push(*scope)));
-            }
+            prefix.extend(trigger);
             let request = ReplayRequest {
                 from: pending_lines_snapshot_len,
                 prefix,
@@ -3181,50 +3376,10 @@ impl ParseState {
             // panics in `easy.rs` because position goes backwards.
             self.branch_points[bp_index].ops_snapshot_len = self.ops_base() + ops.len();
 
-            // the trigger's own unwinding comes first, exactly
-            // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
-            ops.extend(unwind_ops.iter().cloned());
-
-            // Re-emit the branch_point match's own scopes over their
-            // original span. Without this, keywords that trigger a
-            // branch (e.g. `LIKE` with
-            // `scope: keyword.operator.comparison.sql`) lose their
-            // scope whenever alt[0] fails and alt[1..] succeeds,
-            // because the original Push/Pop pair was truncated off
-            // `ops` together with alt[0]'s subsequent work.
-            //
-            // The new alternative's `clear_scopes` and `meta_scope`
-            // are emitted at `trigger_match_start` *before* the
-            // trigger's `pat.scope`, mirroring the non-fail push path
-            // in `push_meta_ops` (initial phase): meta_scope sits
-            // below the match scope on the stack so the matched text
-            // sees both. Placing them at `match_start_pos` would mean
-            // the trigger character (e.g. `(` of `for (var i = 0; …)`)
-            // never sees the alternative's `meta_scope`. The
-            // `meta_content_scope` legitimately stays at
-            // `match_start_pos` — mcs only applies after the matched
-            // text.
-            if let Some(clear_amount) = context.clear_scopes {
-                ops.push((trigger_match_start, ScopeStackOp::Clear(clear_amount)));
-            }
-            for scope in context.meta_scope.iter() {
-                ops.push((trigger_match_start, ScopeStackOp::Push(*scope)));
-            }
-            for scope in &trigger_pat_scope {
-                ops.push((trigger_match_start, ScopeStackOp::Push(*scope)));
-            }
-            // Captures emitted alongside the original pat.scope (e.g.
-            // `keyword.declaration.data.haskell` on the first capture of
-            // `(data)(?:\s+(family|instance))?`) were truncated off with
-            // alt[0]'s ops. Re-emit them inside the pat_scope brackets so
-            // the keyword scope survives the branch swap.
-            ops.extend(trigger_capture_ops.iter().cloned());
-            if !trigger_pat_scope.is_empty() {
-                ops.push((match_start_pos, ScopeStackOp::Pop(trigger_pat_scope.len())));
-            }
-            for scope in context.meta_content_scope.iter() {
-                ops.push((match_start_pos, ScopeStackOp::Push(*scope)));
-            }
+            // The match keeps its own scopes under the new alternative: `LIKE`
+            // stays a `keyword.operator.comparison.sql`, though what the one that
+            // failed made of it was cut off with the rest.
+            ops.extend(trigger);
         }
 
         Ok(true)
@@ -3366,23 +3521,12 @@ impl ParseState {
         }
     }
 
-    /// the ops a `pop: N + push:`/`branch:`/`embed:` emits
-    /// for the frames it unwinds, before its trigger takes its own scope.
+    /// The ops that take off the frames a `pop: N + push:`/`branch:`/`embed:`
+    /// unwinds, once its trigger is past.
     ///
-    /// The count is a *lookahead* — "the match will not receive the
-    /// `meta_scope` of the contexts that are popped" — so the frames come off
-    /// in the initial phase, where a `set` leaves the same work until after.
     /// What a frame cleared is put back once its own atoms are off and before
     /// those of the frame under it, which they are among: `clear_scopes` "is
     /// applied before `meta_scope` and `meta_content_scope`".
-    ///
-    /// Two callers, and the second is why this is a function: `push_meta_ops`
-    /// emits it when the branch first fires, and `handle_fail` re-emits it when
-    /// an alternative is swapped in, because the rewind truncates `ops` back to
-    /// *before* the trigger and re-emits the trigger by hand. The unwind is the
-    /// trigger's, not the alternative's — `handle_fail` re-pops the same
-    /// `pop_count` off the restored stack — so leaving it out of the re-emit
-    /// left the ops one reading and the parser's own stack another.
     fn lookahead_unwind_ops(
         &self,
         pop_count: usize,
@@ -3802,14 +3946,14 @@ impl ParseState {
                     MatchOperation::Set { pop_count, .. } => self.poppable(pop_count).max(1),
                     _ => 1,
                 };
-                // `pop: N + push:` is a *lookahead*: a version 1 one unwinds its
-                // frames before the trigger; `enter_targets` says version 2's.
+                // `pop: N + push:` is a *lookahead*: `enter_targets` says how.
                 let push_pop_count = match *match_op {
                     MatchOperation::Push { pop_count, .. } => pop_count,
                     _ => 0,
                 };
-                // Version 1's own rules are for a `set` and for several targets.
-                if version >= 2 || (push_pop_count > 0 && context_refs.len() == 1) {
+                // Version 1's own rules are for a `set` and for several targets
+                // pushed over the context that fires.
+                if version >= 2 || push_pop_count > 0 {
                     return self.enter_targets(
                         initial,
                         index,
@@ -3818,9 +3962,6 @@ impl ParseState {
                         syntax_set,
                         ops,
                     );
-                }
-                if initial && push_pop_count > 0 {
-                    self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
                 }
                 // A version 1 `push:` of several contexts clears their sum,
                 // once, for its trigger; see `summed_push_clear`.
@@ -4232,20 +4373,7 @@ impl ParseState {
             }
             let context_id = r.id()?;
             let context = syntax_set.get_context(&context_id)?;
-            let captures = {
-                let mut uses_backrefs = context.uses_backrefs;
-                for id in &proto_ids {
-                    if uses_backrefs {
-                        break;
-                    }
-                    uses_backrefs = syntax_set.get_context(id)?.uses_backrefs;
-                }
-                if uses_backrefs {
-                    Some((regions.clone(), line.to_owned()))
-                } else {
-                    None
-                }
-            };
+            let captures = captures_for(context, &proto_ids, regions, line, syntax_set)?;
             let mcs_skipped = mcs_replaced_by_embed_scope(
                 prev_embed_scope_replaces,
                 &context_id,
@@ -6889,6 +7017,70 @@ contexts:
         );
     }
 
+    /// Each level is a group until its `=>` says it was a list of parameters,
+    /// and is then read again, with all of those in it.
+    #[test]
+    fn nested_branches_are_read_a_few_times_and_not_twice_a_level() {
+        const NESTED: &str = "name: N
+scope: source.n
+contexts:
+  main:
+    - match: (?=\\()
+      branch_point: arrow
+      branch: [group, params]
+    - match: \\w
+      scope: word.n
+    - match: \\)
+      pop: 1
+  group:
+    - match: \\(
+      set: [after-group, group-body]
+  after-group:
+    - match: (?==>)
+      fail: arrow
+    - match: ''
+      pop: 1
+  group-body:
+    - meta_scope: meta.group.n
+    - include: main
+  params:
+    - match: \\(
+      set: params-body
+  params-body:
+    - meta_scope: meta.params.n
+    - include: main
+";
+        let ss = link(SyntaxDefinition::load_from_str(NESTED, None).unwrap());
+        let read = |line: &str| {
+            let mut state = ParseState::new(&ss.syntaxes()[0]);
+            let read = state.parse_line_with_limit(line, &ss, std::num::NonZeroUsize::new(20_000));
+            stack_states(
+                read.expect("no reading for each choice of the outer ones")
+                    .ops,
+            )
+        };
+        let levels = 40;
+        let states = read(&format!(
+            "{}a{}\n",
+            "(".repeat(levels),
+            ")=>".repeat(levels)
+        ));
+        let deepest = states
+            .iter()
+            .map(|state| state.matches("meta.params.n").count())
+            .max();
+        assert_eq!(deepest, Some(levels), "all of them have an arrow");
+        assert!(!states.iter().any(|state| state.contains("meta.group.n")));
+
+        // What failed at one place is no answer for another.
+        let states = read("((a)(b)=>)=> (c)\n");
+        let any = |is_in_params: bool| {
+            let mut groups = states.iter().filter(|state| state.contains("meta.group.n"));
+            groups.any(|state| state.contains("meta.params.n") == is_in_params)
+        };
+        assert!(any(true) && any(false), "{states:?}");
+    }
+
     #[test]
     fn branch_fail_after_partial_match() {
         // "let hello;" — starts like a let-stmt ('let' matches) but no '=' follows, so fail
@@ -7703,6 +7895,127 @@ contexts:
         );
         assert_eq!(v1, pushed(2, nested, "ab\n"));
     }
+    /// Every column of `text` in this definition, the file's scope left out.
+    fn columns_in(definition: &str, text: &str) -> Vec<String> {
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(SyntaxDefinition::load_from_str(definition, None).unwrap());
+        let set = builder.build();
+        let mut state = ParseState::new(&set.syntaxes()[0]);
+        let mut lines: Vec<(&str, Vec<(usize, ScopeStackOp)>)> = Vec::new();
+        for line in text.split_inclusive('\n') {
+            let parsed = state.parse_line(line, &set).unwrap();
+            for (number, ops) in parsed.replayed {
+                lines[number - 1].1 = ops;
+            }
+            lines.push((line, parsed.ops));
+        }
+        let mut stack = ScopeStack::new();
+        let mut columns = Vec::new();
+        for (line, ops) in &lines {
+            let mut ops = ops.iter().peekable();
+            for at in 0..line.len() {
+                while let Some((_, op)) = ops.next_if(|(position, _)| *position <= at) {
+                    stack.apply(op).unwrap();
+                }
+                let scopes = stack.scopes[1..].iter().map(|scope| scope.build_string());
+                columns.push(scopes.collect::<Vec<_>>().join(" "));
+            }
+            for (_, op) in ops {
+                stack.apply(op).unwrap();
+            }
+        }
+        columns
+    }
+
+    /// The alternative taken after another failed is entered like the first
+    /// one: with what the branch's match captured, for a `\1` in it, and with
+    /// the same scopes on that match. Asked of Sublime Text, in both versions.
+    #[test]
+    fn a_later_alternative_is_entered_like_the_first() {
+        for version in [1, 2] {
+            for (pop, around) in [("", "mm mc "), ("pop: 1", "")] {
+                let definition = format!(
+                    r"
+name: Doc
+scope: source.doc
+version: {version}
+contexts:
+  main:
+    - match: '<'
+      push: mid
+  mid:
+    - meta_scope: mm
+    - meta_content_scope: mc
+    - match: '(x|y)'
+      scope: k.trig
+      {pop}
+      branch_point: b
+      branch: [one, two]
+  one:
+    - meta_scope: m1
+    - match: '\1'
+      scope: k.back1
+      pop: 1
+    - match: '!'
+      fail: b
+  two:
+    - meta_scope: m2
+    - match: '\1'
+      scope: k.back2
+      pop: 1
+"
+                );
+                // What the popped context shows of itself on the match.
+                let kept = if pop.is_empty() { "mm mc " } else { "mc " };
+                let first = columns_in(&definition, "<xox\n");
+                assert_eq!(first[1], format!("{kept}m1 k.trig"));
+                assert_eq!(first[3], format!("{around}m1 k.back1"));
+                for text in ["<xo!yx\n", "<x\n!yx\n"] {
+                    let columns = columns_in(&definition, text);
+                    assert_eq!(columns[1], format!("{kept}m2 k.trig"), "{text:?}");
+                    assert_eq!(columns[4], format!("{around}m2"), "{text:?}");
+                    assert_eq!(columns[5], format!("{around}m2 k.back2"), "{text:?}");
+                }
+            }
+        }
+    }
+
+    /// Of two groups that took the same text the lower is outside, however the
+    /// definition lists them, in both versions.
+    #[test]
+    fn captures_over_the_same_text_nest_by_number() {
+        for version in [1, 2] {
+            let definition = format!(
+                "name: Doc\nscope: source.doc\nversion: {version}\ncontexts:\n  main:\n    - match: '((a))'\n      captures:\n        2: g2\n        1: g1\n        0: g0\n"
+            );
+            assert_eq!(
+                columns_in(&definition, "a\n")[0],
+                "g0 g1 g2",
+                "version {version}"
+            );
+        }
+    }
+
+    /// `pop: N` with several targets, or with an `embed`, hides from its match
+    /// what it hides with one, in version 1 as in 2.
+    #[test]
+    fn a_popping_match_keeps_the_content_scope_it_fires_from() {
+        for version in [1, 2] {
+            for action in [
+                "push: inner",
+                "push: [bare, inner]",
+                "embed: inner\n      escape: X",
+            ] {
+                let definition = format!(
+                    "name: Doc\nscope: source.doc\nversion: {version}\ncontexts:\n  main:\n    - match: '<'\n      push: mid\n  mid:\n    - meta_scope: mm\n    - meta_content_scope: mc\n    - match: 'a'\n      scope: k\n      pop: 1\n      {action}\n  bare: []\n  inner:\n    - meta_scope: im\n"
+                );
+                let columns = columns_in(&definition, "<ab\n");
+                assert_eq!(columns[1], "mc im k", "version {version}, {action}");
+                assert_eq!(columns[2], "im", "version {version}, {action}");
+            }
+        }
+    }
+
     /// A version 1 `push:` of several contexts clears their `clear_scopes`
     /// added up, for the trigger token and for nothing after it.
     ///

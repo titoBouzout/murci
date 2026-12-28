@@ -4,8 +4,8 @@
     hidden-sublime.py CASES.json ANSWERS.json
 
 A definition Sublime refuses puts up a dialog. This runs a copy of Sublime on a
-virtual KWin screen in a sandbox, with a home, settings, bus and processes of its
-own and no network, so the dialog is on no screen anybody sees and the Sublime
+virtual KWin screen in a sandbox, with a home, settings and processes of its
+own, no bus and no network, so the dialog is on no screen anybody sees and the Sublime
 somebody has open is never asked. It runs under that person's own license, which
 it needs; the copy is a temporary folder, deleted after.
 
@@ -156,9 +156,12 @@ def ask(cases, limit=110):
             "LANG": "C.UTF-8",
             "GTK_USE_PORTAL": "0",
             "GDK_BACKEND": "x11",
+            # A bus of its own is a program SELinux keeps from starting here, with an alert each time.
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            "NO_AT_BRIDGE": "1",
         }.items():
             command += ["--setenv", name, value]
-        command += ["dbus-run-session", "--", "kwin_wayland", "--virtual", "--xwayland"]
+        command += ["kwin_wayland", "--virtual", "--xwayland"]
         command += ["--no-lockscreen", "--no-global-shortcuts"]
         command += ["--exit-with-session", "sh /mnt/probe/child.sh"]
         log = open(root / "log", "w")

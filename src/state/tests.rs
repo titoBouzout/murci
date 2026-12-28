@@ -239,10 +239,8 @@
     /// carries its trailing space and the patterns are Oniguruma.
     fn c_rules() -> crate::syntax::SyntaxRules {
         crate::syntax::SyntaxRules {
-            line_comment: Some("// ".into()),
-            line_comment_at_margin: false,
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/*".into(), "*/".into())), ..Default::default() },
             text_scope: false,
-            block_comment: Some(("/*".into(), "*/".into())),
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
             // Cut down from C's own, which is fifty lines of `(?x)` with a
@@ -269,7 +267,7 @@
     #[test]
     fn a_comment_is_what_the_language_says_it_is() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("-- ".into()),
+            comments: crate::syntax::Comments { line: vec!["-- ".into()], ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -284,12 +282,54 @@
         assert_eq!(text, "keep\n");
     }
 
+    /// Whatever the language calls a comment comes off, in any case, and a word
+    /// that only starts like one is no comment.
+    #[test]
+    fn every_marker_of_a_language_comes_off() {
+        let rules = crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["rem ".into(), ":: ".into(), "@rem ".into()], ..Default::default() },
+            ..Default::default()
+        };
+        for (text, expected) in [
+            ("REM echo\n", "echo\n"),
+            (":: echo\n", "echo\n"),
+            ("  @Rem echo\n", "  echo\n"),
+            ("rem a\n:: b\n", "a\nb\n"),
+            ("rem\n", "\n"),
+            ("remove x\n", "rem remove x\n"),
+            ("rem a\nb\n", "rem rem a\nrem b\n"),
+        ] {
+            let end = text.chars().count() - 1;
+            let (out, _) = at_carets_of(text, &[(0, end)], EditOp::ToggleComment, Some(rules.clone()));
+            assert_eq!(out, expected, "{text:?}");
+        }
+    }
+
+    /// A caret in a script comments as the script does, one in the page around it
+    /// as the page: each its own way in the same keystroke.
+    #[test]
+    fn each_caret_comments_in_the_language_of_its_line() {
+        let page = crate::syntax::Comments { block: Some(("<!-- ".into(), " -->".into())), ..Default::default() };
+        let script = crate::syntax::Comments { line: vec!["// ".into()], ..Default::default() };
+        let rules = crate::syntax::SyntaxRules { comments: page, ..Default::default() };
+        let mut doc = Document::new(None, Rope::from_str("<p>\nlet a;\n"));
+        doc.syntax_rules = Some(std::sync::Arc::new(rules.clone()));
+        let map = crate::syntax::HighlightMap { comments: vec![(1, std::sync::Arc::new(script))], ..Default::default() };
+        assert!(doc.highlights.accept(0, map));
+        let caret = |cursor| Caret { anchor: cursor, cursor, goal_col: None, primary: false };
+        let carets = [caret(0), caret(4)];
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, Some(rules));
+        let (edits, _) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &EditOp::ToggleComment, &prefs).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(doc.text.to_string(), "<!-- <p> -->\n// let a;\n");
+    }
+
     /// A language with no line comment at all says so by shipping only a block
     /// one, and then Ctrl+/ wraps rather than prefixes. CSS is the case.
     #[test]
     fn a_language_with_only_a_block_comment_wraps_the_line() {
         let rules = crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -451,8 +491,7 @@
     #[test]
     fn a_comment_marker_can_belong_at_the_margin() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
-            line_comment_at_margin: true,
+            comments: crate::syntax::Comments { line: vec!["# ".into()], line_at_margin: true, ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -479,7 +518,7 @@
     #[test]
     fn a_caret_on_a_blank_line_moves_with_the_lines_above_it() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         // Three lines, the middle one blank, selected end to end. Two `# ` go
@@ -513,7 +552,7 @@
         );
         assert_eq!(doc.language, crate::syntax::Language::Css);
         doc.syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         }));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
@@ -536,7 +575,7 @@
     #[test]
     fn uncommenting_never_deletes_a_marker_out_of_the_middle_of_a_line() {
         let rules = crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -553,7 +592,7 @@
     #[test]
     fn commenting_happens_at_every_caret() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -679,7 +718,7 @@
     #[test]
     fn a_list_is_a_list_in_prose_and_not_in_code() {
         let yaml = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             increase_indent: Some(r"^.*[:\[{]\s*$".into()),
             indent_parens: true,
             text_scope: false,
@@ -693,7 +732,7 @@
         // Markdown answers through HTML's patterns, which know about braces and
         // tags and nothing about lists. The marker is what this line is.
         let markdown = crate::syntax::SyntaxRules {
-            block_comment: Some(("<!-- ".into(), " -->".into())),
+            comments: crate::syntax::Comments { block: Some(("<!-- ".into(), " -->".into())), ..Default::default() },
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^\s*\}".into()),
             text_scope: true,
@@ -956,8 +995,7 @@
     #[test]
     fn a_wrapped_line_is_wrapped_even_when_its_marker_starts_it() {
         let lua = crate::syntax::SyntaxRules {
-            line_comment: Some("-- ".into()),
-            block_comment: Some(("--[[".into(), "]]".into())),
+            comments: crate::syntax::Comments { line: vec!["-- ".into()], block: Some(("--[[".into(), "]]".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -1110,7 +1148,7 @@
     #[test]
     fn the_block_comment_command_does_nothing_without_one() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         let mut doc = Document::new(None, Rope::from_str("x = 1\n"));

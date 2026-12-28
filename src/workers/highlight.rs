@@ -33,7 +33,7 @@ use crate::state::document::{DocId, BYTE_ORDER_MARK};
 use crate::syntax::blocks::{self, Blocks, Marker, Marks, Open};
 use crate::syntax::embed::{self, Carry, Embeds, Read, Reader, Role};
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
-use crate::syntax::{Colored, HighlightMap, Inline, Language, Prose, Segment, SyntaxRules, Span};
+use crate::syntax::{Colored, Comments, HighlightMap, Inline, Language, Prose, Segment, SyntaxRules, Span};
 use syntect::parsing::Scope;
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
@@ -378,6 +378,8 @@ struct DocCache {
     rules: std::sync::Arc<crate::syntax::SyntaxRules>,
     /// What opens and closes its blocks, whatever language they are in.
     marker: Marker,
+    /// What comments are written with inside each stack a line has started in.
+    comments: rustc_hash::FxHashMap<Box<[Scope]>, std::sync::Arc<Comments>>,
     /// Ascending by line, and the first is always line zero. Laid a
     /// [`STRIDE`] or more apart, at the first line past that where no branch
     /// is open, since a `fail` can re-read any line after an open one.
@@ -446,6 +448,7 @@ impl DocCache {
             embeds: embeds.clone(),
             rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
             marker: Marker::new(syntaxes.folds()),
+            comments: Default::default(),
             checkpoints: vec![Checkpoint::top(syntax)],
             candidates: Vec::new(),
             uses: Vec::new(),
@@ -1115,10 +1118,12 @@ fn highlight(
     match window(syntaxes, docs, req, walk, lines, out_of_time) {
         Pass::Preview { mut map, syntax, rules, req, walk } => {
             mark_heads(docs, &again, &mut map);
+            mark_comments(syntaxes, docs, &again, &mut map);
             Pass::Preview { map, syntax, rules, req, walk }
         }
         Pass::Done(mut map, Some(syntax), Some(rules)) => {
             mark_heads(docs, &again, &mut map);
+            mark_comments(syntaxes, docs, &again, &mut map);
             match pin(syntaxes, docs, &again, &mut map, out_of_time) {
                 true => Pass::Done(map, Some(syntax), Some(rules)),
                 // The window is kept line by line: the next pass takes it as it is.
@@ -1137,6 +1142,37 @@ fn mark_heads(docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: 
     for line in &mut map.lines {
         if let [visible @ .., last] = &line[..] && last.start == last.end {
             *line = visible.into();
+        }
+    }
+}
+
+/// The most stacks [`DocCache::comments`] remembers, a bound for a long session.
+const COMMENTS_KEPT: usize = 4096;
+
+/// Say which lines of the window start in a language whose comments are not the
+/// file's: the script of a page, the code in a Markdown fence. By the first
+/// character that is no blank, as Sublime Text asks.
+fn mark_comments(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: &mut HighlightMap) {
+    let Some(cache) = docs.get_mut(&req.doc) else { return };
+    let mut by_stack: Vec<Option<std::sync::Arc<Comments>>> = vec![None; map.stacks.len()];
+    for (line, spans) in (map.first..).zip(&map.lines) {
+        let Some(text) = req.text.get_line(line) else { break };
+        let start = text.chars().take_while(|c| c.is_whitespace()).count() as u32;
+        let Some(span) = spans.get(spans.partition_point(|span| span.end <= start)) else { continue };
+        let comments = by_stack[span.scope as usize].get_or_insert_with(|| {
+            let stack = &map.stacks[span.scope as usize];
+            if let Some(known) = cache.comments.get(stack) {
+                return known.clone();
+            }
+            if cache.comments.len() >= COMMENTS_KEPT {
+                cache.comments.clear();
+            }
+            let found = std::sync::Arc::new(syntaxes.comments_at(stack));
+            cache.comments.insert(stack.clone(), found.clone());
+            found
+        });
+        if **comments != cache.rules.comments {
+            map.comments.push((line, comments.clone()));
         }
     }
 }
@@ -3246,6 +3282,28 @@ mod tests {
             .iter()
             .map(|span| stack_of(map, span))
             .collect()
+    }
+
+    /// Asked of Sublime Text, place by place.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_line_is_commented_as_the_language_it_starts_in() {
+        let ways = |source: &str, language: Language| -> Vec<Option<String>> {
+            let lines = source.lines().count();
+            let map = map_of(source, language, (0, lines));
+            let written = |comments: &Comments| match (comments.prefix(), comments.pair()) {
+                (Some(prefix), _) => prefix.to_string(),
+                (None, Some((open, _))) => open.to_string(),
+                (None, None) => String::new(),
+            };
+            (0..lines).map(|line| map.comments_on(line).map(written)).collect()
+        };
+        let other = |marker: &str| Some(marker.to_string());
+        let page = "<p>text</p>\n<script>\n  let a = 1;\n</script>\n<style>\n  a { b: c }\n</style>\n";
+        assert_eq!(ways(page, Language::Html), [None, None, other("//"), None, None, other("/*"), None]);
+        let notes = "text\n\n```js\nlet a = 1;\n```\n";
+        assert_eq!(ways(notes, Language::Markdown)[3], other("//"));
+        assert_eq!(ways(notes, Language::Markdown)[0], None);
     }
 
     fn stack_of(map: &HighlightMap, span: &Span) -> String {

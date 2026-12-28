@@ -357,23 +357,6 @@ impl AppState {
     pub fn comment_caption(&self, view: TabId, block_row: bool) -> Option<String> {
         let view = self.views.get(&view)?;
         let doc = self.docs.get(view.doc)?;
-        // Resolved exactly as `EditOp::ToggleComment` resolves it — the
-        // language's own `.tmPreferences` when it has answered, and the
-        // hand-written table only for a document nothing has answered about.
-        let rules = doc
-            .syntax_rules
-            .as_deref()
-            .filter(|rules| rules.line_comment.is_some() || rules.block_comment.is_some());
-        let prefix = match rules {
-            Some(rules) => rules.line_comment.as_deref(),
-            None => doc.language.line_comment(),
-        }
-        .map(str::trim_end)
-        .filter(|prefix| !prefix.is_empty());
-        let pair = rules
-            .and_then(|rules| rules.block_comment.as_ref())
-            .map(|(open, close)| (open.trim(), close.trim()));
-        let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
         // Which of the two operations this row is, asked before the next line
         // blurs them: only the block command reaches out to the comment a
         // caret is standing inside, and the caption has to ask about exactly
@@ -384,8 +367,9 @@ impl AppState {
         };
         // A language with no line comment — CSS, every XML dialect — has the
         // line row wrap instead, so it says what the block row says.
-        let block_row = block_row || prefix.is_none();
-        if block_row && pair.is_none() {
+        let mut wraps = view.comments_at_carets(doc).map(|comments| (block_row || comments.prefix().is_none(), comments.pair().is_none()));
+        let (block_row, has_no_pair) = wraps.next()?;
+        if block_row && has_no_pair || wraps.any(|(wraps, _)| wraps != block_row) {
             return None;
         }
 
@@ -422,7 +406,7 @@ impl AppState {
             if last - first >= budget {
                 return None;
             }
-            let found = comment_shape(doc, first, last, prefix, pair, margin, budget)?;
+            let found = comment_shape(doc, first, last, &comments_of(doc, first, last), budget)?;
             budget -= last - first + 1;
             if found == CommentShape::Nothing {
                 continue;
