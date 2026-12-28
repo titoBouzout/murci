@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle
+.PHONY: help all build run check test desktop-windows x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -348,6 +348,15 @@ corpus: ## one language of the corpus: make corpus LANG=Java
 	@MURCI_CORPUS="$(LANG)" $(BUDGET) $(CORPUS_BUDGET) "corpus $(LANG)" \
 	  $(CARGO) test --release -- --ignored --nocapture --exact $(CORPUS_TEST) \
 	  || echo "*** $(LANG) failed, or failed the >150-files assertion a single language cannot meet"
+
+#> Releasing
+
+# What is released is what GitHub has, so that has to be what is here.
+release: ## publish what master has on GitHub as the next version — needs `gh`
+	@git fetch --quiet origin master
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse FETCH_HEAD)" || { \
+	  echo "make release: this commit is not GitHub's master. Push or pull first."; exit 2; }
+	gh workflow run release.yml --ref master
 
 #> Housekeeping
 

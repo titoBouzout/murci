@@ -6,14 +6,26 @@ package managers there are, and which are to come.
 
 ## Releasing a version
 
-Push to master. **That is releasing it**: there is no other step, and no taking it
-back. Whatever the push holds, it is a version.
+```sh
+make release
+```
 
-`check.yml` does the rest. When everything passed, on Macs too, its job `tag` counts
-one more than the last tag (`AGENTS.md`, the version rule), writes that number in a
-commit that only the new tag has, and the tag publishes: the release with its downloads, and every package
-below but `npm/` and `store/`. Nothing is given to anybody before that. A job that failed for a reason of its own is run again
-with `gh run rerun ID --failed`; the tag stays where it is.
+It releases what master has on GitHub, and there is no taking it back. A push by
+itself releases nothing: `check.yml` only tests it.
+
+`release.yml` counts one more than the last tag (`AGENTS.md`, the version rule),
+builds and tries every package, and has `check.yml` test the commit unless it had
+passed. Only when all of it went well does its job `tag` write the number in a commit
+that only the new tag has. The tag starts `publish.yml`, which gives out those same
+files: the release with its downloads, and every package below but `npm/` and
+`store/`. A job that failed for a reason of its own is run again with
+`gh run rerun ID --failed`, within the days the files are kept (`retention-days`).
+
+To rehearse it on another branch, everything but the tag:
+
+```sh
+gh workflow run release.yml --ref BRANCH
+```
 
 ## Secrets
 
@@ -39,7 +51,8 @@ keep a copy. `sign.sh` signs with it.
 
 ## What each folder does
 
-`fill.sh` puts a version and its sums in the recipes.
+`fill.sh` puts a version and its sums in the recipes, and `set-version.sh` the
+version in Cargo's files.
 
 ### `pacman/`: Arch Linux
 
@@ -64,7 +77,7 @@ A repository of our own. `build.sh` makes the package, which is a file of its
 version's release. `index.sh` makes the index, which is on GitHub Pages, since it
 wants folders and a release has none.
 
-Red Hat has to be 10 or later, for the C library `check.yml` builds with. On
+Red Hat has to be 10 or later, for the C library `release.yml` builds with. On
 openSUSE nobody has tried it: it would be `zypper addrepo` with the address of
 `murci.repo`, and `zypper install murci`.
 

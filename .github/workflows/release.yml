@@ -1,0 +1,203 @@
+name: release
+
+# A version, when somebody asks for one: `make release`. Of another branch than
+# master it is a rehearsal: everything but the tag.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  # One after the last tag, and whether its commit passed `check.yml` already.
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      checked: ${{ steps.next.outputs.checked }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git tag --list 'v*' --sort=-version:refname | head -1)
+          if git merge-base --is-ancestor "$GITHUB_SHA" "$last"; then
+            echo "::error::$last has all of this already"
+            exit 1
+          fi
+          version=${last#v}
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?event=push&status=success&head_sha=$GITHUB_SHA" --jq '.total_count > 0')
+          echo "version=${version%.*}.$((${version##*.} + 1))" >> "$GITHUB_OUTPUT"
+          echo "checked=$passed" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: version
+    if: needs.version.outputs.checked != 'true'
+    uses: ./.github/workflows/check.yml
+
+  # As people get it, beside the tests: only `tag` waits for both. None for a Mac,
+  # where Homebrew builds it: what a Mac did not build itself, it refuses to open.
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          # The oldest there is: a build runs on its system's libc and newer.
+          - { os: ubuntu-22.04, name: linux, target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, name: windows, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The C runtime inside: not every Windows has it installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: distribution/set-version.sh "$VERSION"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - name: Build and pack
+        env:
+          target: ${{ matrix.target }}
+        run: |
+          cargo build --release --locked --target "$target"
+          name=murci-${{ matrix.name }}-${target%%-*}
+          rm -rf murci && mkdir murci
+          cp README.md COPYING LICENSE.md THIRD-PARTY.md assets/desktop/murci.svg murci/
+          case "$target" in
+            *windows*)
+              cp "target/$target/release/murci.exe" murci/
+              7z a "$name.zip" murci
+              ;;
+            *)
+              cp "target/$target/release/murci" murci/
+              # For what installs it where the system looks for programs.
+              sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop
+              tar -czf "$name.tar.gz" murci
+              ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: murci-${{ matrix.name }}
+          path: murci-${{ matrix.name }}-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # Every package, not signed yet.
+  packages:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: murci-*
+          path: files
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: >-
+          docker run --rm -v "$PWD:/murci" -w /murci archlinux:base-devel
+          distribution/pacman/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/pacman
+      - run: sudo chown -R "$USER" out
+      - run: distribution/rpm/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/rpm
+      - run: distribution/apt/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/apt
+      - run: sudo apt-get install -y ./out/apt/*.deb && test -x /usr/bin/murci
+      - run: |
+          distribution/fill.sh "$VERSION" files out/winget distribution/winget/*.yaml
+          distribution/fill.sh "$VERSION" files out/homebrew distribution/homebrew/murci.rb
+          distribution/fill.sh "$VERSION" files out/chocolatey distribution/chocolatey/murci.nuspec
+          distribution/fill.sh "$VERSION" files out/chocolatey/tools distribution/chocolatey/tools/*.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+
+  # The recipes that only name a download install the one made here, since there
+  # is no release to take it from yet.
+  try-homebrew:
+    needs: packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: murci-*, path: files, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: packages, path: out }
+      - run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git try/murci
+          formula=$(brew --repository try/murci)/Formula/murci.rb
+          cp out/homebrew/murci.rb "$formula"
+          brew style try/murci/murci
+          sed -i "s|https://.*/murci-linux|file://$PWD/files/murci-linux|" "$formula"
+          brew install try/murci/murci
+          brew test try/murci/murci
+
+  try-chocolatey:
+    needs: packages
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: murci-*, path: files, merge-multiple: true }
+      - uses: actions/download-artifact@v8
+        with: { name: packages, path: out }
+      - run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $script = 'out/chocolatey/tools/chocolateyinstall.ps1'
+          (Get-Content $script) -replace 'https://.*/murci-windows', "$PWD\files\murci-windows" | Set-Content $script
+          cd out/chocolatey
+          choco pack
+          choco install murci --yes --no-progress --source .
+          if (-not (Test-Path "$env:ChocolateyInstall\bin\murci.exe")) { throw 'there is no murci command' }
+          choco uninstall murci --yes
+
+  # The number goes in a commit of its own that only the tag has, so that nobody has
+  # to pull it, and that says which run made its files, for `publish.yml`. With a
+  # key, since what is pushed with GitHub's own token starts nothing.
+  tag:
+    needs: [version, check, try-homebrew, try-chocolatey]
+    # `check` is skipped when it had passed, which would skip this one too.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/master'
+      && needs.try-homebrew.result == 'success' && needs.try-chocolatey.result == 'success'
+      && (needs.check.result == 'success' || needs.version.outputs.checked == 'true')
+    runs-on: ubuntu-latest
+    # Holds the key, for master only.
+    environment: tag
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ssh-key: ${{ secrets.TAG_KEY }}
+      - run: |
+          distribution/set-version.sh "$VERSION"
+          git config user.name 'Tito Bouzout'
+          git config user.email tito.bouzout@gmail.com
+          git commit -m "Murci $VERSION" -m "Run: $GITHUB_RUN_ID" -- Cargo.toml Cargo.lock
+          git tag -m "Murci $VERSION" "v$VERSION"
+          git push origin "v$VERSION"

@@ -1,17 +1,23 @@
 name: check
 
+# Says whether a commit is good, and gives nothing to anybody: `release.yml` does.
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
-# A newer push takes the place of one still running, but never of a release.
+# A newer push takes the place of one still running, but not of a release's, whose
+# event is another.
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
+# Every `save-if` below: a branch reads master's caches, and its own would push
+# them out of the room there is.
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -21,20 +27,44 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: sudo apt-get update && sudo apt-get install -y mold
       - run: make check
       - run: make syntax-tests SYNTAX_ALSO_SKIP="--skip an_adopted_process_is"
 
-  # Nobody works on it every day, so this is what says it still builds.
-  windows:
-    runs-on: windows-latest
+  # Clippy needs no machine of the system it looks at, and Macs are waited for.
+  clippy:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-pc-windows-msvc]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: ${{ matrix.target }}
+      - run: cargo clippy --all-targets --target ${{ matrix.target }}
+
+  # Nobody works on it every day, so this is what says it still builds.
+  windows:
+    runs-on: windows-latest
+    # What runs outside `make` has no budget, and GitHub's own is hours.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: cargo test
       # As `make syntax-tests`, on a machine with no `make`.
       - run: >-
@@ -46,25 +76,10 @@ jobs:
       # machine of ours says what that costs there.
       - run: cargo test -- --ignored --nocapture what_a_check_costs
 
-  # Only the tag waits for the Macs, which may be long in coming. A tag's commit
-  # had them when it was pushed.
-  mac-clippy:
-    if: github.ref_type != 'tag'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-      - run: cargo clippy --all-targets
-
   # Each step runs whatever the ones before it said: a run is waited for.
   mac-tests:
-    if: github.ref_type != 'tag'
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -72,6 +87,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: true
       - run: make test
       # A race is lost only now and then: what goes while the watching changes, over and over.
@@ -90,7 +106,6 @@ jobs:
 
   # The editor itself, its windows, and what Finder and the Dock do with it.
   mac-desktop:
-    if: github.ref_type != 'tag'
     runs-on: macos-latest
     env:
       # Sooner built, and as fast as a window drawn without a graphics card can be.
@@ -101,6 +116,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: true
       # As README.md has it, from a clean copy.
       - run: ./install.sh INSTALL_DIR="$RUNNER_TEMP/murci"
@@ -113,312 +129,3 @@ jobs:
           name: desktop
           path: target/desktop-mac
           if-no-files-found: ignore
-
-  # What passed above, built as people get it. Of master too, where nobody is
-  # given it: a version whose build fails is a number lost. None for a Mac, where
-  # Homebrew builds it: what a Mac did not build itself, it refuses to open.
-  build:
-    needs: [linux, windows]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
-    strategy:
-      matrix:
-        include:
-          # The oldest there is: a build runs on its system's libc and newer.
-          - { os: ubuntu-22.04, name: linux, target: x86_64-unknown-linux-gnu }
-          - { os: windows-latest, name: windows, target: x86_64-pc-windows-msvc }
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    env:
-      # The C runtime inside: not every Windows has it installed.
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
-    steps:
-      - uses: actions/checkout@v7
-      - name: The tag is the version in Cargo.toml
-        if: github.ref_type == 'tag'
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mold
-      - name: Build and pack
-        env:
-          target: ${{ matrix.target }}
-        run: |
-          cargo build --release --locked --target "$target"
-          name=murci-${{ matrix.name }}-${target%%-*}
-          rm -rf murci && mkdir murci
-          cp README.md COPYING LICENSE.md THIRD-PARTY.md assets/desktop/murci.svg murci/
-          case "$target" in
-            *windows*)
-              cp "target/$target/release/murci.exe" murci/
-              7z a "$name.zip" murci
-              ;;
-            *)
-              cp "target/$target/release/murci" murci/
-              # For what installs it where the system looks for programs.
-              sed 's|@BIN@|murci|' assets/desktop/murci.desktop > murci/murci.desktop
-              tar -czf "$name.tar.gz" murci
-              ;;
-          esac
-      - uses: actions/upload-artifact@v7
-        with:
-          name: murci-${{ matrix.name }}
-          path: murci-${{ matrix.name }}-*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  # Every package, not signed yet.
-  packages:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          path: files
-          merge-multiple: true
-      - run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
-      - run: sudo apt-get update && sudo apt-get install -y rpm
-      - run: >-
-          docker run --rm -v "$PWD:/murci" -w /murci archlinux:base-devel
-          distribution/pacman/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/pacman
-      - run: sudo chown -R "$USER" out
-      - run: distribution/rpm/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/rpm
-      - run: distribution/apt/build.sh "$VERSION" files/murci-linux-x86_64.tar.gz out/apt
-      - run: sudo apt-get install -y ./out/apt/*.deb && test -x /usr/bin/murci
-      - run: |
-          distribution/fill.sh "$VERSION" files out/winget distribution/winget/*.yaml
-          distribution/fill.sh "$VERSION" files out/homebrew distribution/homebrew/murci.rb
-          distribution/fill.sh "$VERSION" files out/chocolatey distribution/chocolatey/murci.nuspec
-          distribution/fill.sh "$VERSION" files out/chocolatey/tools distribution/chocolatey/tools/*.ps1
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages
-          path: out
-          if-no-files-found: error
-          retention-days: 7
-
-  # The recipes that only name a download install the one made here, since there
-  # is no release to take it from yet.
-  try-homebrew:
-    needs: packages
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with: { pattern: murci-*, path: files, merge-multiple: true }
-      - uses: actions/download-artifact@v8
-        with: { name: packages, path: out }
-      - run: |
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          brew tap-new --no-git try/murci
-          formula=$(brew --repository try/murci)/Formula/murci.rb
-          cp out/homebrew/murci.rb "$formula"
-          brew style try/murci/murci
-          sed -i "s|https://.*/murci-linux|file://$PWD/files/murci-linux|" "$formula"
-          brew install try/murci/murci
-          brew test try/murci/murci
-
-  try-chocolatey:
-    needs: packages
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/download-artifact@v8
-        with: { pattern: murci-*, path: files, merge-multiple: true }
-      - uses: actions/download-artifact@v8
-        with: { name: packages, path: out }
-      - run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $script = 'out/chocolatey/tools/chocolateyinstall.ps1'
-          (Get-Content $script) -replace 'https://.*/murci-windows', "$PWD\files\murci-windows" | Set-Content $script
-          cd out/chocolatey
-          choco pack
-          choco install murci --yes --no-progress --source .
-          if (-not (Test-Path "$env:ChocolateyInstall\bin\murci.exe")) { throw 'there is no murci command' }
-          choco uninstall murci --yes
-
-  # Every push to master is a version, one after the last tag. Its number goes in a
-  # commit of its own that only the tag has, so that nobody has to pull it. With a
-  # key, since what is pushed with GitHub's own token starts nothing.
-  tag:
-    needs: [try-homebrew, try-chocolatey, mac-clippy, mac-tests, mac-desktop]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    # Holds the key, for master only.
-    environment: tag
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ssh-key: ${{ secrets.TAG_KEY }}
-      - run: |
-          last=$(git tag --list 'v*' --sort=-version:refname | head -1)
-          # A run that is run again, of what was released already.
-          if git merge-base --is-ancestor "$GITHUB_SHA" "$last"; then exit 0; fi
-          version=${last#v}
-          version=${version%.*}.$((${version##*.} + 1))
-          sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
-          sed -i "/^name = \"murci\"$/{n;s/.*/version = \"$version\"/}" Cargo.lock
-          git config user.name 'Tito Bouzout'
-          git config user.email tito.bouzout@gmail.com
-          git commit -m "Murci $version" -- Cargo.toml Cargo.lock
-          git tag -m "Murci $version" "v$version"
-          git push origin "v$version"
-
-  # From here on, only what a `v…` tag asks for. Everything is signed before any
-  # of it is given out.
-  publish:
-    needs: [packages, try-homebrew, try-chocolatey]
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    # Holds the keys, for `v…` tags only.
-    environment: packages
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    concurrency: publish
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: murci-*
-          path: files
-          merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: out
-      - run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c apt-utils
-      - env:
-          PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
-        run: |
-          distribution/sign.sh out/pacman/*.pkg.tar.zst out/pacman/murci.db out/pacman/murci.files out/rpm/*.rpm
-          # The indexes name what is signed already.
-          distribution/rpm/index.sh out/rpm "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/" pages/rpm
-          distribution/apt/index.sh out/apt pages/apt
-          distribution/sign.sh pages/rpm/repodata/repomd.xml pages/apt/dists/stable/Release
-      - run: |
-          cp out/rpm/*.rpm out/apt/*.deb out/pacman/PKGBUILD files/
-          cd files && sha256sum -- * | tee ../SHA256SUMS && mv ../SHA256SUMS .
-          ../tools/release-notes.sh "$GITHUB_REF_NAME" > ../notes.md
-      # Says that these files came out of here: `gh attestation verify` asks.
-      - uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: files/murci*
-      - run: |
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Murci ${GITHUB_REF_NAME#v}" --notes-file notes.md
-          gh release upload "$GITHUB_REF_NAME" files/* --clobber
-          # What `pacman` installs from, which each version replaces: the package
-          # before the index that names it.
-          gh release upload pacman out/pacman/*.pkg.tar.zst out/pacman/*.pkg.tar.zst.sig --clobber
-          gh release upload pacman out/pacman/murci.* --clobber
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: pages
-
-  # The indexes of `dnf` and `apt`, which want folders.
-  pages:
-    needs: publish
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    permissions:
-      pages: write
-      id-token: write
-    concurrency: pages
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@v5
-
-  homebrew:
-    needs: publish
-    runs-on: ubuntu-latest
-    environment: packages
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: out
-      - env:
-          KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::warning::not sent to Homebrew: there is no HOMEBREW_TAP_KEY (distribution/README.md)"
-            exit 0
-          fi
-          eval "$(ssh-agent -s)"
-          ssh-add - <<< "$KEY"
-          mkdir -p ~/.ssh
-          gh api meta --jq '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
-          git clone git@github.com:titoBouzout/homebrew-murci.git tap
-          mkdir -p tap/Formula && cp out/homebrew/murci.rb tap/Formula/
-          cd tap
-          git add Formula/murci.rb
-          git diff --cached --quiet && exit 0
-          git -c user.name='Tito Bouzout' -c user.email=tito.bouzout@gmail.com commit -m "Murci ${GITHUB_REF_NAME#v}"
-          git push
-
-  # Microsoft's people let each version in. Needs a token of a person's, since
-  # what asks is a pull request from their fork.
-  winget:
-    needs: publish
-    runs-on: ubuntu-latest
-    environment: packages
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: out
-      - env:
-          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::not sent to winget: there is no WINGET_TOKEN (distribution/README.md)"
-            exit 0
-          fi
-          distribution/winget/submit.sh "${GITHUB_REF_NAME#v}" out/winget
-
-  # Its people let each version in.
-  chocolatey:
-    needs: publish
-    runs-on: windows-latest
-    environment: packages
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: out
-      - env:
-          KEY: ${{ secrets.CHOCOLATEY_KEY }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          if (-not $env:KEY) {
-            echo '::warning::not sent to Chocolatey: there is no CHOCOLATEY_KEY (distribution/README.md)'
-            exit 0
-          }
-          cd out/chocolatey
-          choco pack
-          choco push (Get-Item *.nupkg) --source https://push.chocolatey.org/ --api-key $env:KEY

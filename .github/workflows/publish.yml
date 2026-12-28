@@ -1,0 +1,176 @@
+name: publish
+
+# Gives out what `release.yml` made, tried and tagged. Apart from it because only a
+# `v…` tag may read the keys.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything is signed before any of it is given out.
+  publish:
+    runs-on: ubuntu-latest
+    # Holds the keys, for `v…` tags only.
+    environment: packages
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    concurrency: publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: made
+        run: |
+          run=$(git log -1 --format='%(trailers:key=Run,valueonly,separator=)')
+          test -n "$run" || { echo "::error::$GITHUB_REF_NAME was not made by release.yml"; exit 1; }
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: murci-*
+          path: files
+          merge-multiple: true
+          run-id: ${{ steps.made.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+          run-id: ${{ steps.made.outputs.run }}
+          github-token: ${{ github.token }}
+      # Homebrew's names the tag's commit, which was not there when it was tried.
+      - run: distribution/fill.sh "${GITHUB_REF_NAME#v}" files out/homebrew distribution/homebrew/murci.rb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: out
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - run: sudo apt-get update && sudo apt-get install -y rpm createrepo-c apt-utils
+      - env:
+          PACKAGES_KEY: ${{ secrets.PACKAGES_KEY }}
+        run: |
+          distribution/sign.sh out/pacman/*.pkg.tar.zst out/pacman/murci.db out/pacman/murci.files out/rpm/*.rpm
+          # The indexes name what is signed already.
+          distribution/rpm/index.sh out/rpm "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/" pages/rpm
+          distribution/apt/index.sh out/apt pages/apt
+          distribution/sign.sh pages/rpm/repodata/repomd.xml pages/apt/dists/stable/Release
+      - run: |
+          cp out/rpm/*.rpm out/apt/*.deb out/pacman/PKGBUILD files/
+          cd files && sha256sum -- * | tee ../SHA256SUMS && mv ../SHA256SUMS .
+          ../tools/release-notes.sh "$GITHUB_REF_NAME" > ../notes.md
+      # Says that these files came out of here: `gh attestation verify` asks.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: files/murci*
+      - run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Murci ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber
+          # What `pacman` installs from, which each version replaces: the package
+          # before the index that names it.
+          gh release upload pacman out/pacman/*.pkg.tar.zst out/pacman/*.pkg.tar.zst.sig --clobber
+          gh release upload pacman out/pacman/murci.* --clobber
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages
+
+  # The indexes of `dnf` and `apt`, which want folders.
+  pages:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+  homebrew:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: packages
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::not sent to Homebrew: there is no HOMEBREW_TAP_KEY (distribution/README.md)"
+            exit 0
+          fi
+          eval "$(ssh-agent -s)"
+          ssh-add - <<< "$KEY"
+          mkdir -p ~/.ssh
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          git clone git@github.com:titoBouzout/homebrew-murci.git tap
+          mkdir -p tap/Formula && cp out/homebrew/murci.rb tap/Formula/
+          cd tap
+          git add Formula/murci.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name='Tito Bouzout' -c user.email=tito.bouzout@gmail.com commit -m "Murci ${GITHUB_REF_NAME#v}"
+          git push
+
+  # Microsoft's people let each version in. Needs a token of a person's, since
+  # what asks is a pull request from their fork.
+  winget:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: packages
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::not sent to winget: there is no WINGET_TOKEN (distribution/README.md)"
+            exit 0
+          fi
+          distribution/winget/submit.sh "${GITHUB_REF_NAME#v}" out/winget
+
+  # Its people let each version in.
+  chocolatey:
+    needs: publish
+    runs-on: windows-latest
+    environment: packages
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: out
+      - env:
+          KEY: ${{ secrets.CHOCOLATEY_KEY }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:KEY) {
+            echo '::warning::not sent to Chocolatey: there is no CHOCOLATEY_KEY (distribution/README.md)'
+            exit 0
+          }
+          cd out/chocolatey
+          choco pack
+          choco push (Get-Item *.nupkg) --source https://push.chocolatey.org/ --api-key $env:KEY
