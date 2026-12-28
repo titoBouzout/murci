@@ -12,7 +12,7 @@ jobs:
       matrix:
         first: [0, 1, 2]
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16

@@ -60,36 +60,46 @@ def in_murci():
 def in_textedit():
     c.stop()
     subprocess.run(["killall", "-9", "TextEdit"], capture_output=True)
-    time.sleep(1)
-    script('tell application "TextEdit"', "activate", "make new document", "end tell")
-    time.sleep(1.5)
-    take_hold(lambda: script('tell application "TextEdit" to activate'))
+    file = DROP / f"{time.time_ns()}.txt"
+    DROP.mkdir(parents=True, exist_ok=True)
+    file.write_text("")
+    subprocess.run(["open", "-a", "TextEdit", str(file)], check=True)
+    time.sleep(4)
+    pid = int(subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True).stdout.split()[0])
+    take_hold(lambda: subprocess.run(["open", "-a", "TextEdit"], check=True))
     word()
     time.sleep(1)
-    said = script('tell application "TextEdit" to get text of front document')
+    said = [word for one in hand("named", pid) if one["role"] == "AXTextArea" for word in one["says"]]
     subprocess.run(["killall", "-9", "TextEdit"], capture_output=True)
-    return said
+    return said[0] if said else "nothing"
 
 
-def cold():
-    subprocess.run(["pkill", "-9", "-f", "Input Methods/JapaneseIM"], capture_output=True)
+def whole():
+    fresh()
+    start()
+    c.CHECKS["Korean and Japanese are composed, and none of it is lost on the way"]()
+    return "\u65e5\u672c\u8a9e"
 
 
 before = hand("layout")
 told(f"methods {methods()}")
-ways = [("murci", in_murci, False), ("murci cold", in_murci, True), ("textedit cold", in_textedit, True)]
+ways = [(f"{name}, load {load}", way, load) for load in (0, 6, 20) for name, way in (("murci", in_murci), ("whole", whole), ("textedit", in_textedit))]
 tally = {}
-end = time.monotonic() + 15 * 60
-n = FIRST
+end = time.monotonic() + 22 * 60
+n = 0
 while time.monotonic() < end:
-    name, way, is_cold = ways[n % 3]
+    name, way, load = ways[(FIRST * 3 + n) % len(ways)]
     n += 1
     print(f"== {n} {name}", flush=True)
     try:
         hand("layout", before)
-        if is_cold:
-            cold()
-        said = way()
+        busy = [subprocess.Popen(["yes"], stdout=subprocess.DEVNULL) for _ in range(load)]
+        try:
+            said = way()
+        finally:
+            for one in busy:
+                one.kill()
+                one.wait()
     except Exception as why:
         said = f"{type(why).__name__}: {why}"
     print(f"RESULT {n} {name}: {said!r} {'ok' if said == '日本語' else 'WRONG'}", flush=True)

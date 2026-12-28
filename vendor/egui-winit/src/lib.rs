@@ -1354,6 +1354,7 @@ impl State {
                 // TODO(umajho): use a more proper way to interrupt composition
                 // if `winit` provides one in the future.
 
+                eprintln!("    egui interrupts");
                 window.set_ime_allowed(false);
                 window.set_ime_allowed(true);
                 self.ime_cursor_rect_px = None;
