@@ -10,9 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [1, 2]
+        first: [1]
     runs-on: macos-latest
-    timeout-minutes: 50
+    timeout-minutes: 40
     env:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
