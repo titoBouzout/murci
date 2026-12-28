@@ -142,7 +142,7 @@ func point(_ kind: CGEventType, _ which: CGMouseButton = .left) {
     usleep(12_000)
 }
 
-/// `to:x,y`, `down`, `up`, `click`, `right`, `twice`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
+/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
 func mouse(_ step: String) {
     if let place = step.dropping("to:") {
         let parts = place.split(separator: ",").map { CGFloat(Double(String($0)) ?? 0) }
@@ -162,6 +162,7 @@ func mouse(_ step: String) {
     } else if !waited(step) {
         switch step {
         case "down": button = .left; point(.leftMouseDown); usleep(80_000)
+        case "held": button = .left
         case "up": button = nil; point(.leftMouseUp)
         case "click": mouse("down"); mouse("up")
         case "twice": mouse("click"); clicks = 2; mouse("click"); clicks = 1
