@@ -252,7 +252,7 @@ impl Syntaxes {
         let set = compiled();
         let user_from = set.syntaxes().len();
         let Some(dir) = user
-            .map(|user| user.join("syntaxes"))
+            .map(|user| user.join(crate::user::SYNTAXES_DIR))
             .filter(|dir| has_definitions(dir))
         else {
             let folds = AllRules::of(set.metadata()).into();
@@ -740,7 +740,13 @@ pub fn compiled_set() -> SyntaxSet {
 /// Where a user drops `.sublime-syntax` files of their own. A language the
 /// editor has never heard of is a file copied into a folder, not a rebuild.
 pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
-    crate::user::dir().map(|d| d.join("syntaxes"))
+    crate::user::dir().map(|d| d.join(crate::user::SYNTAXES_DIR))
+}
+
+/// Whether a file of that folder is read into the set: a definition, or what a
+/// language calls a comment and how it indents.
+pub fn is_definition(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sublime-syntax" || e == "tmPreferences")
 }
 
 /// The binary's size and modification time, and the same for every definition
@@ -792,10 +798,7 @@ fn has_definitions(dir: &std::path::Path) -> bool {
         // Or a `.tmPreferences`: a folder holding only one of those is somebody
         // saying what their comment token is for a language the set already
         // colours, and merging is what puts it in front of the set's answer.
-        if path
-            .extension()
-            .is_some_and(|e| e == "sublime-syntax" || e == "tmPreferences")
-        {
+        if is_definition(&path) {
             return true;
         }
         entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)

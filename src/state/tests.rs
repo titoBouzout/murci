@@ -17188,6 +17188,41 @@ fn main(el: DOMElement)
         assert_eq!(state.settings().word_wrap, wrapped);
     }
 
+    /// A definition of the user's that is changed, taken away or renamed is read
+    /// again without a restart, and those that change during a read are one more.
+    #[test]
+    fn a_definition_of_the_users_is_read_again_when_it_changes() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else { return };
+        let (mine, nested) = (dir.join("mine.sublime-syntax"), dir.join("Pack/Comments.tmPreferences"));
+        let listed = || Action::SyntaxesListed { names: Vec::new(), identity: None, warnings: Vec::new() };
+        // Marks nothing was read with, or a change is taken for our own write.
+        let mut marks = 1..;
+        let mut mark = || marks.next();
+        for action in [
+            Action::FileDiffers { path: mine.clone(), disk: mark() },
+            Action::FileGone { path: nested.clone() },
+            Action::PathMoved { from: mine.clone(), to: dir.join("mine.off") },
+        ] {
+            state.apply(action, &w);
+            assert!(state.syntaxes_due);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_loading && !state.syntaxes_due);
+
+            state.apply(Action::FileDiffers { path: mine.clone(), disk: mark() }, &w);
+            state.apply(Action::FileDiffers { path: nested.clone(), disk: mark() }, &w);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_due, "one read at a time");
+            state.apply(listed(), &w);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_loading && !state.syntaxes_due);
+            state.apply(listed(), &w);
+        }
+        state.apply(Action::FileDiffers { path: dir.join("README.md"), disk: mark() }, &w);
+        assert!(!state.syntaxes_due, "a note is no definition");
+    }
+
     /// A file read off the UI thread is put on when it lands, unless the user
     /// moved what it replaces meanwhile — theirs is the newer answer, and is
     /// on its way to the file — or the file changed again, which is read once

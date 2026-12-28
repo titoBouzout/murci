@@ -140,6 +140,7 @@ pub const SESSION: &str = "session/session.json";
 /// Where the user drops `.sublime-syntax` files of their own. A folder rather
 /// than a file, so adding a language is copying something in.
 pub const SYNTAXES_README: &str = "syntaxes/README.md";
+pub const SYNTAXES_DIR: &str = "syntaxes";
 /// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
 /// by `settings.json`; a name nothing answers to leaves the built-in font in
 /// force rather than being an error, because the editor still has to be
@@ -865,6 +866,9 @@ pub enum UserFile {
     Colors(colors::Shade),
     /// A scheme under `color-schemes/`: how the code and its page look.
     ColorScheme,
+    /// A definition under `syntaxes/`, at any depth: one set, read whole by the
+    /// colourer.
+    Syntaxes,
     /// `keymap.json` or `mousemap.json`: what an input means.
     Keymap,
     /// One of `menus/`.
@@ -888,7 +892,7 @@ pub enum UserFile {
 
 impl UserFile {
     /// Every one of them, in the order a whole reload puts them in force.
-    pub const ALL: [UserFile; 14] = [
+    pub const ALL: [UserFile; 15] = [
         UserFile::Keymap,
         UserFile::Menus,
         UserFile::LanguageTool,
@@ -903,6 +907,7 @@ impl UserFile {
         UserFile::Colors(colors::Shade::Light),
         UserFile::Settings,
         UserFile::ColorScheme,
+        UserFile::Syntaxes,
     ];
 
 }
@@ -976,6 +981,11 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     {
         return Some(UserFile::ColorScheme);
     }
+    if crate::syntax::sublime::is_definition(path)
+        && crate::syntax::sublime::user_syntaxes_dir().is_some_and(|dir| path.starts_with(dir))
+    {
+        return Some(UserFile::Syntaxes);
+    }
     // Every layer's files are one reload (`Keymaps::load`): which of them
     // moved is not worth telling apart, because re-reading a map costs a few
     // small files and throws nothing derived away.
@@ -1024,7 +1034,7 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
 
 /// The folders of the user folder that hold files of ours, each watched
 /// (never recursively) while the editor runs.
-pub const WATCHED: &[&str] = &["settings", "theme", "session", "shortcuts", "menus", color_scheme::DIR];
+pub const WATCHED: &[&str] = &["settings", "theme", "session", "shortcuts", "menus", color_scheme::DIR, SYNTAXES_DIR];
 
 /// Make the folder and the folders inside it, and hand back the folder. No
 /// file of answers is written: those exist only once the user has one.
@@ -1051,9 +1061,7 @@ fn make_folders(dir: &Path) -> Result<bool, String> {
         Ok(true)
     };
     let mut made = make(dir)?;
-    for folder in WATCHED {
-        made |= make(&dir.join(folder))?;
-    }
+    // First: a folder made without its note would never get it.
     for (note, text) in DROP_INS {
         let path = dir.join(note);
         let Some(folder) = path.parent() else { continue };
@@ -1061,6 +1069,9 @@ fn make_folders(dir: &Path) -> Result<bool, String> {
             made = true;
             crate::disk::write(&path, text.as_bytes())?;
         }
+    }
+    for folder in WATCHED {
+        made |= make(&dir.join(folder))?;
     }
     Ok(made)
 }
@@ -1228,11 +1239,12 @@ mod tests {
             ("menus/tab.json", Some(UserFile::Menus)),
             ("menus/anything-a-menu-included.json", Some(UserFile::Menus)),
             ("color-schemes/Dracula.tmTheme", Some(UserFile::ColorScheme)),
-            // Not ours to reload: the note in that folder, a syntax
-            // definition (the worker rebuilds its set for those), and a file
-            // of the user's that merely lives nearby.
+            ("syntaxes/mine.sublime-syntax", Some(UserFile::Syntaxes)),
+            ("syntaxes/Packages/Mine/Comments.tmPreferences", Some(UserFile::Syntaxes)),
+            // Not ours to reload: the notes in those folders, and a file of
+            // the user's that merely lives nearby.
             (color_scheme::README, None),
-            ("syntaxes/mine.sublime-syntax", None),
+            (SYNTAXES_README, None),
             ("theme/notes.txt", None),
         ] {
             assert_eq!(user_file(&dir.join(name)), kind, "{name}");
@@ -1257,7 +1269,9 @@ mod tests {
         for folder in WATCHED {
             assert!(dir.join(folder).is_dir(), "{folder} was not made");
         }
-        assert!(dir.join(SYNTAXES_README).exists());
+        for (note, _) in DROP_INS {
+            assert!(dir.join(note).exists(), "{note} was not written");
+        }
 
         crate::workers::delete::file(&dir.join(SYNTAXES_README)).unwrap();
         assert!(!make_folders(&dir).unwrap());

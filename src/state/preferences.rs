@@ -65,6 +65,10 @@ impl AppState {
             self.reload_scheme();
             return;
         }
+        if kind == crate::user::UserFile::Syntaxes {
+            self.reload_syntaxes();
+            return;
+        }
         let Some(last) = self.in_force(kind) else { return };
         if let Some(reading) = self.user_reads.get_mut(&kind) {
             reading.again = true;
@@ -81,7 +85,8 @@ impl AppState {
     }
 
     /// A file's answers as they stand, for a read of it to start from: what
-    /// cannot be read stays as it is. `None` for a scheme, which is read by name.
+    /// cannot be read stays as it is. `None` for a scheme, which is read by name,
+    /// and for the definitions, which are the colourer's.
     fn in_force(&self, kind: crate::user::UserFile) -> Option<crate::user::Read> {
         use crate::user::{Read, UserFile};
         let none = Vec::new;
@@ -100,7 +105,7 @@ impl AppState {
             UserFile::Format => Read::Format((*self.format_settings).clone(), none()),
             UserFile::External => Read::External((*self.external).clone(), none()),
             UserFile::Folders => Read::Folders(self.folders.clone(), none()),
-            UserFile::ColorScheme => return None,
+            UserFile::ColorScheme | UserFile::Syntaxes => return None,
         })
     }
 
@@ -118,7 +123,7 @@ impl AppState {
             UserFile::Format => Held::Format(self.format_settings.clone()),
             UserFile::External => Held::External(self.external.clone()),
             UserFile::Folders => Held::Folders(self.folders.clone()),
-            UserFile::Keymap | UserFile::Menus | UserFile::ColorScheme => Held::Fixed,
+            UserFile::Keymap | UserFile::Menus | UserFile::ColorScheme | UserFile::Syntaxes => Held::Fixed,
         }
     }
 
@@ -287,6 +292,22 @@ impl AppState {
     pub(super) fn reload_scheme(&mut self) {
         let name = self.settings.scheme(self.theme.shade).to_string();
         self.show_scheme(&name);
+    }
+
+    /// Have the user's definitions read again: one of them changed, came or went.
+    pub(super) fn reload_syntaxes(&mut self) {
+        self.syntaxes_due = true;
+    }
+
+    /// Send the colourer to read them, once a frame and one read at a time: a
+    /// folder of them dropped in is a read or two, not one for each.
+    pub fn sync_syntaxes(&mut self, w: &Workers) {
+        if self.syntaxes_loading || !std::mem::take(&mut self.syntaxes_due) {
+            return;
+        }
+        self.syntaxes_loading = true;
+        w.highlight.reload();
+        self.recolour_all(w);
     }
 
     /// Put a named scheme on the editor, whether the settings name it yet or

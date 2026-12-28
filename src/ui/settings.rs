@@ -1780,6 +1780,7 @@ mod tests {
             UserFile::Colors(Shade::Dark),
             UserFile::Colors(Shade::Light),
             UserFile::ColorScheme,
+            UserFile::Syntaxes,
             UserFile::Keymap,
             UserFile::Menus,
             UserFile::LanguageTool,
@@ -1807,8 +1808,8 @@ mod tests {
                 // Not answers. A chord is a grammar and a menu is a tree,
                 // both of them written in a file and opened by name; and the
                 // folders on offer are where you have been, not a preference
-                // about anything.
-                UserFile::Keymap | UserFile::Menus | UserFile::Folders => &[],
+                // about anything. Nor is a definition of a language.
+                UserFile::Keymap | UserFile::Menus | UserFile::Folders | UserFile::Syntaxes => &[],
             };
             for name in names {
                 assert!(

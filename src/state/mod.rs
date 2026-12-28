@@ -892,6 +892,10 @@ pub struct AppState {
     /// What identifies the colourer's set (`Syntaxes::identity`), told with
     /// the names. `None` until then, and nothing kept is drawn before it.
     syntaxes_identity: Option<u64>,
+    /// The user's definitions are to be read again (`sync_syntaxes`), and
+    /// whether the colourer is reading them now.
+    syntaxes_due: bool,
+    syntaxes_loading: bool,
     /// The last warnings said of the user's syntaxes, not to say them twice.
     syntax_warnings: Vec<String>,
     /// Colours kept from the last run for files not yet opened in this one;
@@ -1365,6 +1369,8 @@ impl Default for AppState {
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             syntaxes_identity: None,
+            syntaxes_due: false,
+            syntaxes_loading: false,
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
@@ -3137,6 +3143,10 @@ impl AppState {
                 if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
                     doc.gone = true;
                 }
+                // Its rules went with it, and what it stood in for is back.
+                if crate::user::user_file(&path) == Some(crate::user::UserFile::Syntaxes) {
+                    self.reload_syntaxes();
+                }
             }
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
@@ -3297,6 +3307,7 @@ impl AppState {
                 });
             }
             Action::SyntaxesListed { names, identity, warnings } => {
+                self.syntaxes_loading = false;
                 self.say_syntax_warnings(warnings);
                 self.syntax_names = names;
                 self.syntaxes_identity = identity;
@@ -5507,6 +5518,9 @@ impl AppState {
     fn retarget(&mut self, from: &Path, to: &Path, w: &Workers) {
         if from == to {
             return;
+        }
+        if [from, to].iter().any(|path| crate::user::user_file(path) == Some(crate::user::UserFile::Syntaxes)) {
+            self.reload_syntaxes();
         }
         // The sidebar first, because it is true whether or not anything under
         // the moved path is open: a folder renamed while it was expanded must
