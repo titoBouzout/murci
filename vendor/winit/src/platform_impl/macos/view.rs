@@ -125,6 +125,9 @@ pub struct ViewState {
     /// MURCI PATCH: what the input method inserted for the key being read.
     inserted: RefCell<String>,
 
+    /// MURCI PATCH: what became text by `settle_marked_text`, until the next key.
+    settled: RefCell<String>,
+
     /// True iff the application wants IME events.
     ///
     /// Can be set using `set_ime_allowed`
@@ -299,6 +302,11 @@ declare_class!(
             };
 
             told(&format!("marked {string:?}"));
+            if self.is_said_again(&string.to_string()) {
+                return;
+            }
+
+            // Update marked text.
             *self.ivars().marked_text.borrow_mut() = marked_text;
 
             // Notify IME is active if application still doesn't know it.
@@ -409,6 +417,9 @@ declare_class!(
                 unsafe { &*string }.to_string()
             };
 
+            if self.is_said_again(&string) {
+                return;
+            }
             self.ivars().inserted.borrow_mut().push_str(&string);
             told(&format!("inserted {string:?}"));
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
@@ -449,6 +460,7 @@ declare_class!(
         fn key_down(&self, event: &NSEvent) {
             trace_scope!("keyDown:");
             told(&format!("key down {} state {:?} allowed {} source {}", unsafe { event.keyCode() }, self.ivars().ime_state.get(), self.ivars().ime_allowed.get(), self.current_input_source()));
+            self.ivars().settled.borrow_mut().clear();
             {
                 let mut prev_input_source = self.ivars().input_source.borrow_mut();
                 let current_input_source = self.current_input_source();
@@ -825,6 +837,7 @@ impl WinitView {
             ime_state: Default::default(),
             input_source: Default::default(),
             inserted: Default::default(),
+            settled: Default::default(),
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),
             marked_text: Default::default(),
@@ -911,8 +924,20 @@ impl WinitView {
         }
         self.inputContext().expect("input context").discardMarkedText();
         self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
-        self.queue_event(WindowEvent::Ime(Ime::Commit(text)));
+        self.queue_event(WindowEvent::Ime(Ime::Commit(text.clone())));
+        *self.ivars().settled.borrow_mut() = text;
         self.ivars().ime_state.set(ImeState::Ground);
+    }
+
+    /// MURCI PATCH: whether this is an input method that was left handing over,
+    /// late, what is text already: it marks it, inserts it and marks nothing.
+    fn is_said_again(&self, text: &str) -> bool {
+        let settled = self.ivars().settled.borrow();
+        let again = !settled.is_empty() && (text.is_empty() || text == *settled);
+        if again {
+            told(&format!("SAID AGAIN {text:?}"));
+        }
+        again
     }
 
     pub(super) fn set_ime_allowed(&self, ime_allowed: bool) {

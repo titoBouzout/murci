@@ -27,11 +27,20 @@ def fresh():
         write(PROJECT / file, "")
 
 
+STALLED = False
+
+
 def word():
     for key in "nihongo":
         told(f"strikes {key}")
         hand("keys", key)
         hand("keys", "wait:150")
+        # As a machine that is late to draw, at any place of a frame.
+        for _ in range(3 if STALLED else 0):
+            subprocess.run(["kill", "-STOP", str(c.murci.pid)])
+            time.sleep(0.35)
+            subprocess.run(["kill", "-CONT", str(c.murci.pid)])
+            time.sleep(0.03)
     hand("keys", "wait:1000")
     told(f"methods {methods()}")
     hand("keys", "enter")
@@ -83,12 +92,18 @@ def whole():
 
 before = hand("layout")
 told(f"methods {methods()}")
-ways = [(f"{name}, load {load}", way, load) for load in (0, 6, 20) for name, way in (("murci", in_murci), ("whole", whole), ("textedit", in_textedit))]
+NEW, OLD = c.MURCI, str(Path("target/old/release/murci").resolve())
+ways = [
+    ("new, stalled", in_murci, 0, NEW, True), ("old, stalled", in_murci, 0, OLD, True),
+    ("new, whole, load 20", whole, 20, NEW, False), ("new, whole", whole, 0, NEW, False),
+    ("old, load 20", in_murci, 20, OLD, False), ("textedit, load 20", in_textedit, 20, NEW, False),
+]
+first = [("first, textedit", in_textedit, 20, NEW, False), ("first, new", in_murci, 20, NEW, False), ("first, textedit", in_textedit, 20, NEW, False)][FIRST]
 tally = {}
 end = time.monotonic() + 22 * 60
 n = 0
 while time.monotonic() < end:
-    name, way, load = ways[(FIRST * 3 + n) % len(ways)]
+    name, way, load, c.MURCI, STALLED = first if n == 0 else ways[(FIRST * 2 + n) % len(ways)]
     n += 1
     print(f"== {n} {name}", flush=True)
     try:

@@ -18,6 +18,8 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -25,6 +27,7 @@ jobs:
           save-if: ${{ matrix.first == 0 }}
           cache-on-failure: true
       - run: make app
+      - run: git worktree add "$RUNNER_TEMP/old" 0822718f && cd "$RUNNER_TEMP/old" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/old" cargo build --release
       - run: |
           swiftc -suppress-warnings -o "$RUNNER_TEMP/hand" tools/desktop-mac/hand.swift
           PYTHONPATH=tools/desktop-mac PYTHONDONTWRITEBYTECODE=1 python3 -u tools/try.py "$RUNNER_TEMP/hand" "$PWD/target/release/murci" "$PWD/target/Murci.app" "" ${{ matrix.first }} 2>&1
