@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Ask a hidden Sublime Text what definitions produce, the refused ones too.
 
-    hidden-sublime.py CASES.json ANSWERS.json
+    hidden-sublime.py CASES.json ANSWERS.json [SECONDS]
 
 A definition Sublime refuses puts up a dialog. This runs a copy of Sublime on a
 virtual KWin screen in a sandbox, with a home, settings and processes of its
 own, no bus and no network, so the dialog is on no screen anybody sees and the Sublime
 somebody has open is never asked. It runs under that person's own license, which
 it needs; the copy is a temporary folder, deleted after.
+There is no answer after SECONDS: a definition can make Sublime loop for ever.
 
 CASES is `{id: {"files": {"X.sublime-syntax": text}, "syntax": "X.sublime-syntax",
 "text": "...", "names": ["a.ext"]}}`. `{DIR}` in a file is the package path the case
@@ -189,7 +190,7 @@ def ask(cases, limit=60):
 
 if __name__ == "__main__":
     asked = json.loads(pathlib.Path(sys.argv[1]).read_text())
-    told = ask(asked)
+    told = ask(asked, *map(float, sys.argv[3:4]))
     pathlib.Path(sys.argv[2]).write_text(json.dumps(told, indent=1))
     loaded = sum(1 for a in told["answers"].values() if a.get("loaded"))
     print(f"Sublime Text {told['version']}: {len(asked)} cases, {loaded} loaded")

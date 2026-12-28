@@ -397,6 +397,10 @@ it for theirs; its test, `a_new_escape_in_an_old_place_is_searched_again`, stays
   - `pop: N` in what is embedded stops at the `embed`. Sublime Text takes it
     out of the host, whose rules are not read until the `escape` and which is a
     context short after it.
+  - The scope of an embedded syntax goes before the `meta_scope` of its `main`,
+    as in a file of its own, and stays on a match that pops or sets that
+    `main`; `FileScope` in `parser.rs` says where a frame holds it.
+  - Entering the file's `main` is no part of a loop that reads nothing.
   - A line given up on for a loop still ends an `embed` at its `escape`.
   - `SyntaxSet::warm` and `Regex::compile_for`: a syntax unpacked whole and
     every match pattern compiled ahead of use, with the escapes of its embeds,
