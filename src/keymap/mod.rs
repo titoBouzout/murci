@@ -1368,6 +1368,13 @@ mod tests {
             vendored.contains(r#"egui::Id::unique(("struck-at", self.viewport_id))"#) && vendored.contains("fn side_of("),
             "the patch is not in force: the keypad and the sides of modifiers are not told apart — see vendor/PATCH.md"
         );
+        // What it goes by: logic run without a ui completes no pass.
+        let undrawn = egui::Context::default().run_logic(&egui::RawInput::default(), |_| {});
+        assert!(
+            undrawn.platform_output.num_completed_passes == 0
+                && vendored.contains("if num_completed_passes == 0 {\n            return;"),
+            "the patch is not in force: what is being composed is lost when a frame is late — see vendor/PATCH.md"
+        );
         assert!(
             vendored.contains("self.modifiers.mac_cmd = super_;"),
             "the patch is not in force: Super is dropped off a Mac, and `super+` \

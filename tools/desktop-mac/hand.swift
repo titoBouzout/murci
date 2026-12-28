@@ -142,7 +142,7 @@ func point(_ kind: CGEventType, _ which: CGMouseButton = .left) {
     usleep(12_000)
 }
 
-/// `to:x,y`, `down`, `up`, `click`, `right`, `twice`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
+/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
 func mouse(_ step: String) {
     if let place = step.dropping("to:") {
         let parts = place.split(separator: ",").map { CGFloat(Double(String($0)) ?? 0) }
@@ -162,6 +162,7 @@ func mouse(_ step: String) {
     } else if !waited(step) {
         switch step {
         case "down": button = .left; point(.leftMouseDown); usleep(80_000)
+        case "held": button = .left
         case "up": button = nil; point(.leftMouseUp)
         case "click": mouse("down"); mouse("up")
         case "twice": mouse("click"); clicks = 2; mouse("click"); clicks = 1
@@ -214,6 +215,23 @@ func layout() -> String {
     return Unmanaged<CFString>.fromOpaque(name).takeUnretainedValue() as String
 }
 
+// MARK: something in front
+
+/// A window over that place, which takes neither the keyboard nor the front, as
+/// what another program shows by itself.
+func cover(_ rect: [Double], _ milliseconds: Double) {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    // The system counts from the bottom of the first screen, and its windows from the top.
+    let top = (NSScreen.screens.first?.frame.height ?? 0) - rect[1] - rect[3]
+    let window = NSPanel(contentRect: NSRect(x: rect[0], y: top, width: rect[2], height: rect[3]), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    window.backgroundColor = .gray
+    window.isOpaque = true
+    window.level = .floating
+    window.orderFrontRegardless()
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: milliseconds / 1000))
+}
+
 // MARK: Apple events
 
 func letters(_ code: String) -> UInt32 { code.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
@@ -237,6 +255,7 @@ case "named":
     say(found)
 case "keys": asked.dropFirst().forEach(key)
 case "mouse": asked.dropFirst().forEach(mouse)
+case "cover": cover(asked[1...4].map { Double($0)! }, Double(asked[5])!)
 case "layout": if asked.count > 1 { take(asked[1]) } else { say(layout()) }
 case "quit": quit(pid_t(asked[1])!, because: asked[2])
 case "screen": say(NSScreen.screens.map { box($0.frame) })
