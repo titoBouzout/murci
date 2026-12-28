@@ -6636,6 +6636,9 @@ fn compose(
     let mut end = at;
     if !text.is_empty() {
         let galley = painter.layout_no_wrap(text, font.clone(), g.foreground);
+        // For whoever reads the screen, `tools/desktop-mac` too: it is in no buffer yet.
+        ui.interact(Rect::from_min_size(at.min, galley.size()), composition(tab).with("said"), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text()));
         let over = Rect::from_min_size(at.min, Vec2::new(galley.size().x, at.height()));
         let x_of = |index| over.left() + galley.pos_from_cursor(egui::text::CCursor::new(index)).left();
         let part = active.map(|part| (x_of(part.start), x_of(part.end)));

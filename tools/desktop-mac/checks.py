@@ -359,16 +359,21 @@ def composed():
     word = ["d", "k", "s", "s", "u", "d"]
     typed = [part for key in "nihongo" for part in (key, "wait:150")]
     layout = ["layout"]
+
+    def composing(what):
+        """What would overtake the keys waits until they have been answered."""
+        return lambda: murci.said(what)
+
     try:
         for what, method, steps, says in [
             ("from the first letter on", korean, [*word, "space", *word, "space", "cmd+s"], "안녕 안녕\n"),
             ("saved in the middle", korean, [*word, "cmd+s"], "안녕\n"),
-            ("another layout in the middle", korean, [*word, layout, "x", "cmd+s"], "안녕x\n"),
-            ("a click in the middle", korean, ["d", "k", "s", "click", "d", "k", "s", "cmd+s"], "안안\n"),
-            ("another program in the middle", korean, [*word, "away", "cmd+s"], "안녕\n"),
+            ("another layout in the middle", korean, [*word, composing("녕"), layout, "x", "cmd+s"], "안녕x\n"),
+            ("a click in the middle", korean, ["d", "k", "s", composing("안"), "click", "d", "k", "s", "cmd+s"], "안안\n"),
+            ("another program in the middle", korean, [*word, composing("녕"), "away", "cmd+s"], "안녕\n"),
             # As the last letter lands: Space would take the next one, which it learns.
-            ("converted", japanese, [*typed, "wait:1000", "enter", "cmd+s"], "日本語\n"),
-            ("another layout, converting", japanese, [*typed, "wait:1000", layout, "x", "cmd+s"], "日本語x\n"),
+            ("converted", japanese, [*typed, composing("日本語"), "enter", "cmd+s"], "日本語\n"),
+            ("another layout, converting", japanese, [*typed, composing("日本語"), layout, "x", "cmd+s"], "日本語x\n"),
         ]:
             write(PROJECT / "two.txt", "")
             start()
@@ -380,7 +385,9 @@ def composed():
             to_front()
             time.sleep(1)
             for step in steps:
-                if step is layout:
+                if callable(step):
+                    step()
+                elif step is layout:
                     hand("layout", before)
                     time.sleep(0.5)
                 elif step == "click":
