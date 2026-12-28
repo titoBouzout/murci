@@ -603,7 +603,7 @@ mod tests {
         let doc = state.views[&view].doc;
         state.docs[doc].text = ropey::Rope::from_str("x = 1\n");
         state.docs[doc].syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         }));
 
@@ -637,8 +637,7 @@ mod tests {
         let doc = state.views[&view].doc;
         state.docs[doc].text = ropey::Rope::from_str("// let x = 1;\n");
         state.docs[doc].syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
-            line_comment: Some("// ".into()),
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         }));
 

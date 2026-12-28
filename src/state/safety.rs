@@ -1665,7 +1665,7 @@ fn any_text_can_be_read_for_what_is_in_it() {
             let _ = (diff::patch(&text, &other, "a", "b"), diff::hunks(&text, &other));
             let rope = Rope::from_str(&text);
             let mut span = (at.min(rope.len_chars()), at.min(rope.len_chars()));
-            while let Some(wider) = expand::grow(&rope, span.0, span.1, "./()", 4, &[]) {
+            while let Some(wider) = expand::grow(&rope, span.0, span.1, "./()", 4, &[], &|_| None) {
                 assert!(wider.0 <= span.0 && wider.1 >= span.1 && wider != span && wider.1 <= rope.len_chars(), "{span:?} to {wider:?}");
                 span = wider;
             }

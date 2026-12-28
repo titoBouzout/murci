@@ -106,8 +106,7 @@ impl AppState {
             Action::UnfoldAll { tab } => now(self.views.get(tab).is_some_and(|view| !view.folds.is_empty())),
             Action::Edit { op: EditOp::Conflict(_), .. } => ever(about.is_some_and(|about| about.in_conflict)),
             Action::Edit { tab, op: EditOp::ToggleComment } => ever(doc_in(tab).is_some_and(|doc| {
-                doc.language.line_comment().is_some()
-                    || doc.syntax_rules.as_deref().is_some_and(|rules| rules.line_comment.is_some() || rules.block_comment.is_some())
+                self.views[tab].comments_at_carets(doc).any(|comments| !comments.is_none())
             })),
             Action::LayOut { view } => ever(self.can_lay_out(*view)),
             Action::LspQuery { view, kind, .. } => ever(!self.server_declines(*view, *kind)),

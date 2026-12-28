@@ -1099,6 +1099,8 @@ impl eframe::App for App {
         write_what_paused(&ctx, state, workers);
         // A scheme asked for since the last frame, read off this thread.
         state.sync_scheme(workers);
+        // And the user's syntaxes, if one of them changed.
+        state.sync_syntaxes(workers);
         state.sync_icon(workers);
         // And what is on screen, for the colourer to put first, and what it
         // is to keep ready besides.

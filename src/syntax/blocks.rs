@@ -57,8 +57,9 @@ impl AllRules {
     /// there, as the selector matching deepest is the one of the innermost.
     fn at(&self, stack: &[Scope]) -> usize {
         let power = |rules: &Rules| rules.language.as_ref()?.does_match(stack);
-        let matching = self.0.iter().enumerate().filter_map(|(at, rules)| Some((power(rules)?, at)));
-        matching.max().map_or(0, |(_, at)| at)
+        // Of two that match equally the first, the user's being before ours.
+        let matching = self.0.iter().enumerate().filter_map(|(at, rules)| Some((power(rules)?, std::cmp::Reverse(at))));
+        matching.max().map_or(0, |(_, std::cmp::Reverse(at))| at)
     }
 }
 

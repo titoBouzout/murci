@@ -171,6 +171,17 @@ pub fn extent(text: &Rope, tab_width: usize, head: usize) -> Option<usize> {
     Some(end)
 }
 
+/// The head of the block `line` heads or is in, where the indentation of that
+/// block is not to be believed: it comes back to the head's at something that
+/// closes nothing, as the text of a string or a label at the margin.
+pub fn cut_short(text: &Rope, tab_width: usize, line: usize) -> Option<usize> {
+    let head = if foldable(text, tab_width, line) { line } else { enclosing(text, tab_width, line)? };
+    let (after, _) = next_indented(text, tab_width, extent(text, tab_width, head)?)?;
+    let opener = text.chars_at(line_end(text, head)).reversed().take(INDENT_SCAN).find(|c| !c.is_whitespace());
+    let closer = text.line(after).chars().take(INDENT_SCAN).find(|c| !c.is_whitespace());
+    (matches!(opener, Some('{' | '(' | '[')) && !matches!(closer, Some('}' | ')' | ']'))).then_some(head)
+}
+
 /// How far back a caret sitting inside a block will look for the line that
 /// heads it. A block deeper in the file than this is not one somebody meant to
 /// fold by putting a caret in the middle of it, and the alternative — walking
@@ -931,6 +942,17 @@ mod tests {
         assert!(!foldable(&text, 4, 1));
         assert_eq!(extent(&text, 4, 1), None);
         assert_eq!(extent(&text, 4, 3), None);
+    }
+
+    /// What closes the block may be believed, and what only stands at the margin not.
+    #[test]
+    fn a_block_is_cut_short_by_what_only_stands_at_the_margin() {
+        let short = |text: &str, line| cut_short(&Rope::from_str(text), 4, line) == Some(0);
+        assert!(short("f() {\n    s = `\ntext\n`;\n    g();\n}\n", 0));
+        assert!(short("f() {\n    a();\n#endif\n    b();\n}\n", 1));
+        assert!(!short("if (a) {\n    b();\n} else {\n    c();\n}\n", 0));
+        assert!(!short("def f():\n    pass\nx = 1\n", 0));
+        assert!(!short("f() {\n    a();\n", 0));
     }
 
     #[test]

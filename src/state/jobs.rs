@@ -696,18 +696,7 @@ impl AppState {
         if !ok {
             return;
         }
-        // The worker rebuilds its set and drops every checkpoint; the colours
-        // in hand were produced by the old definitions, so they go too.
-        w.highlight.reload();
-        let docs: Vec<DocId> = self.docs.keys().collect();
-        for id in docs {
-            if let Some(doc) = self.docs.get_mut(id) {
-                doc.highlights.clear();
-                doc.syntax = None;
-                doc.dirty.everything_from(0);
-            }
-            self.request_highlight(id, w);
-        }
+        self.reload_syntaxes();
     }
 
     pub(super) fn install_language_tool(&mut self, w: &Workers) {

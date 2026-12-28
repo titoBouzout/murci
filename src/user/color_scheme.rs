@@ -438,7 +438,7 @@ fn shipped(name: &str) -> Option<Arc<Source>> {
 /// The user's `.tmTheme` of this name, read, and what was wrong with it.
 /// `broken` when all of it was.
 fn user_theme(name: &str, errors: &mut Vec<String>, broken: &mut bool) -> Option<Arc<Source>> {
-    let path = user_path(name)?;
+    let path = Files::read().theme(name)?.path.clone();
     match Source::read_tmtheme(&path) {
         Ok((source, complaints)) => {
             errors.extend(complaints.into_iter().map(|c| format!("{}: {c}", path.display())));
@@ -668,18 +668,17 @@ impl SchemeFile {
     }
 }
 
-/// Where the `.sublime-color-scheme` of this name lives: the file there, in
-/// whatever case the listing accepts its extension, or where one would go.
+/// Where the `.sublime-color-scheme` of this name lives: the file there is, or
+/// where one would go. Never out of the folder, whatever the settings say.
 pub fn custom_path(name: &str) -> Option<PathBuf> {
-    // A scheme name is a file stem, never a path.
-    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+    let is_plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':']);
+    if !name.split('/').all(is_plain) {
         return None;
     }
-    let path = dir()?.join(format!("{name}.{EXTENSION}"));
-    if path.exists() {
-        return Some(path);
+    match Files::read().custom(name) {
+        Some(file) => Some(file.path.clone()),
+        None => Some(dir()?.join(format!("{name}.{EXTENSION}"))),
     }
-    Some(pick(name, user_files(EXTENSION)).unwrap_or(path))
 }
 
 /// What the scheme in force has said about each scope stack it was asked about,
@@ -747,13 +746,12 @@ fn built_in_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Every scheme there is, the built-ins first and then the user's, each sorted
-/// by name. One directory listing, and only when the switcher is opened.
+/// by name. The user's folder is read, and only when the switcher is opened.
 pub fn list() -> Vec<Entry> {
-    let stems = |extension| user_files(extension).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
-    entries(&stems("tmTheme"), &stems(EXTENSION))
+    Files::read().entries()
 }
 
-/// The switcher's rows, given the stems of the user's `.tmTheme` and
+/// The switcher's rows, given the names of the user's `.tmTheme` and
 /// `.sublime-color-scheme` files. A scheme the user has changed — replaced or
 /// customized — is offered twice: as shipped, and as changed.
 fn entries(themes: &[String], customs: &[String]) -> Vec<Entry> {
@@ -789,51 +787,84 @@ pub fn dir() -> Option<PathBuf> {
     super::dir().map(|d| d.join(DIR))
 }
 
-/// The files in it with this extension, in any case, by the name they go
-/// under — the file name without its extension.
-fn user_files(extension: &str) -> Vec<(String, PathBuf)> {
-    let Some(dir) = dir() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.extension()?.eq_ignore_ascii_case(extension) {
-                return None;
-            }
-            let name = path.file_stem()?.to_string_lossy().into_owned();
-            Some((name, path))
-        })
-        .collect()
-}
-
-/// The user's file for this name, if there is one.
+/// The user's scheme files, of the two kinds, each called by its path in the
+/// folder without its extension: `solarized`, `light/solarized`.
 ///
-/// The obvious spelling first, which is one stat and the answer almost always
-/// — and then the folder, because the switcher lists a `.tmtheme` as readily
-/// as a `.tmTheme` and a name that can be picked has to be a name that can be
-/// loaded. Two code paths that have to agree about what a scheme file is, so
-/// the second one asks the first.
-fn user_path(name: &str) -> Option<PathBuf> {
-    let path = dir()?.join(format!("{name}.tmTheme"));
-    if path.exists() {
-        return Some(path);
-    }
-    pick(name, user_files("tmTheme"))
+/// A scheme goes by its file name alone wherever it is, and by that path where
+/// another before it has the name. The path is always understood.
+#[derive(Default)]
+struct Files {
+    themes: Vec<super::Sorted>,
+    customs: Vec<super::Sorted>,
 }
 
-/// The file out of a listing that goes by this name. Split out so that the
-/// half which has to agree with [`user_files`] can be asked without a
-/// folder to put files in — the user folder is the user's, tests included.
-fn pick(name: &str, listed: Vec<(String, PathBuf)>) -> Option<PathBuf> {
-    listed
-        .into_iter()
-        .find(|(stem, _)| stem == name)
-        .map(|(_, path)| path)
+impl Files {
+    fn read() -> Files {
+        dir().map(|dir| Files::of(&dir)).unwrap_or_default()
+    }
+
+    fn of(dir: &std::path::Path) -> Files {
+        let of_kind = |extension: &str| {
+            let mut files = super::sorted_in(dir, &[extension]);
+            for file in &mut files {
+                file.within.truncate(file.within.len() - extension.len() - 1);
+            }
+            files.dedup_by(|b, a| a.within == b.within);
+            files
+        };
+        Files { themes: of_kind("tmTheme"), customs: of_kind(EXTENSION) }
+    }
+
+    /// The `.tmTheme` a name means.
+    fn theme(&self, name: &str) -> Option<&super::Sorted> {
+        match name.contains('/') {
+            true => self.themes.iter().find(|file| file.within == name),
+            false => self.themes.iter().find(|file| stem(&file.within) == name),
+        }
+    }
+
+    fn name_of_theme<'a>(&self, file: &'a super::Sorted) -> &'a str {
+        let name = stem(&file.within);
+        match self.theme(name).is_some_and(|first| first.within == file.within) {
+            true => name,
+            false => &file.within,
+        }
+    }
+
+    /// The `.sublime-color-scheme` a name means: the one beside its `.tmTheme`,
+    /// or one of its file name that is beside no other's.
+    fn custom(&self, name: &str) -> Option<&super::Sorted> {
+        let theme = self.theme(name);
+        let name = theme.map_or(name, |file| self.name_of_theme(file));
+        let beside = theme.map_or(name, |file| &file.within);
+        self.customs.iter().find(|file| file.within == beside).or_else(|| {
+            let is_free = |file: &&super::Sorted| self.themes.iter().all(|theme| theme.within != file.within);
+            self.customs.iter().filter(is_free).find(|file| stem(&file.within) == name)
+        })
+    }
+
+    fn name_of_custom<'a>(&'a self, file: &'a super::Sorted) -> &'a str {
+        if let Some(theme) = self.themes.iter().find(|theme| theme.within == file.within) {
+            return self.name_of_theme(theme);
+        }
+        let name = stem(&file.within);
+        match self.custom(name).is_some_and(|first| first.within == file.within) {
+            true => name,
+            false => &file.within,
+        }
+    }
+
+    /// The switcher's rows: see [`entries`].
+    fn entries(&self) -> Vec<Entry> {
+        let themes: Vec<String> = self.themes.iter().map(|file| self.name_of_theme(file).to_string()).collect();
+        let customs: Vec<String> = self.customs.iter().map(|file| self.name_of_custom(file).to_string()).collect();
+        entries(&themes, &customs)
+    }
+}
+
+/// What a file is called without the folders it is in.
+fn stem(within: &str) -> &str {
+    within.rsplit_once('/').map_or(within, |(_, name)| name)
 }
 
 /// Who the syntax definitions and the colour schemes belong to.
@@ -1136,9 +1167,44 @@ mod tests {
         assert!(!errors.is_empty());
     }
 
+    /// A scheme is its name, whatever folder it was sorted into and whatever
+    /// case its extension is in; and its path where another has the name.
+    #[test]
+    fn schemes_are_found_in_folders_of_the_users() {
+        let root = crate::testing::temp_path("sorted-schemes");
+        for file in [
+            "b.tmTheme", "dark/deep/a.tmtheme", "dark/b.tmTheme", ".git/c.tmTheme", "dark/note.md",
+            // Of the one beside it, of the one of its name, and of nobody.
+            "dark/b.sublime-color-scheme", "mine/a.sublime-color-scheme", "own.sublime-color-scheme", "mine/own.sublime-color-scheme",
+            "mine/Dracula.sublime-color-scheme",
+        ] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let files = Files::of(&root);
+        let at = |found: Option<&crate::user::Sorted>| found.map(|file| file.path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"));
+        for (name, theme, custom) in [
+            ("b", Some("b.tmTheme"), None),
+            ("dark/b", Some("dark/b.tmTheme"), Some("dark/b.sublime-color-scheme")),
+            ("a", Some("dark/deep/a.tmtheme"), Some("mine/a.sublime-color-scheme")),
+            ("dark/deep/a", Some("dark/deep/a.tmtheme"), Some("mine/a.sublime-color-scheme")),
+            ("own", None, Some("own.sublime-color-scheme")),
+            ("mine/own", None, Some("mine/own.sublime-color-scheme")),
+            ("Dracula", None, Some("mine/Dracula.sublime-color-scheme")),
+            ("c", None, None),
+            ("A", None, None),
+            ("../b", None, None),
+        ] {
+            assert_eq!((at(files.theme(name)).as_deref(), at(files.custom(name)).as_deref()), (theme, custom), "{name}");
+        }
+        let mine: Vec<_> = files.entries().into_iter().filter(|entry| entry.caption.starts_with(USER_PREFIX) || entry.name.starts_with("Dracula")).map(|entry| entry.name).collect();
+        assert_eq!(mine, ["Dracula (original)", "Dracula", "a (original)", "a", "b", "dark/b (original)", "dark/b", "mine/own", "own"]);
+        assert!(Files::of(&root.join("none")).entries().iter().all(|entry| !entry.caption.starts_with(USER_PREFIX)));
+    }
+
     #[test]
     fn a_scheme_path_stays_in_the_folder() {
-        for name in ["", "../x", "a/b", "a\\b", ".hidden"] {
+        for name in ["", "/", "/x", "x/", "../x", "a/../../x", "a\\b", "C:/x", ".hidden", "a/.hidden"] {
             assert_eq!(custom_path(name), None, "{name}");
         }
     }
@@ -1313,20 +1379,6 @@ mod tests {
         assert!(text.contains("## Colour schemes"));
         assert!(text.contains("sublimehq/Packages"));
         assert!(text.matches("```text").count() > 4, "{text}");
-    }
-
-    /// A scheme that can be picked has to be a scheme that can be loaded,
-    /// whatever case its extension is spelled in.
-    #[test]
-    fn a_scheme_the_switcher_offers_is_one_that_loads() {
-        let listed = vec![
-            ("solarized".to_string(), PathBuf::from("/x/solarized.tmtheme")),
-            ("Dracula".to_string(), PathBuf::from("/x/Dracula.tmTheme")),
-        ];
-        assert_eq!(pick("solarized", listed.clone()), Some(PathBuf::from("/x/solarized.tmtheme")));
-        assert_eq!(pick("Dracula", listed.clone()), Some(PathBuf::from("/x/Dracula.tmTheme")));
-        assert_eq!(pick("SOLARIZED", listed.clone()), None);
-        assert_eq!(pick("nothing", listed), None);
     }
 
     /// The interface's own scopes are ones a scheme can answer.

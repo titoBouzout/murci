@@ -1023,6 +1023,9 @@ pub enum Action {
     /// version of the document and one question; `None` when there is none.
     Sought { view: TabId, version: u64, query: crate::state::needle::Query, from: usize, hit: Option<(usize, usize)> },
     DirListed { path: PathBuf, listing: DirListing },
+    /// Every folder inside the user folder, itself included, and the files in
+    /// them that the editor holds the contents of (`user::user_file`).
+    UserFoldersFound { folders: Vec<PathBuf>, files: Vec<PathBuf> },
     /// The fonts the settings name, read off the UI thread (`workers::fonts`).
     /// Carries what it is the answer *for*, so a reply about a name the user
     /// has since typed past is dropped rather than installed.

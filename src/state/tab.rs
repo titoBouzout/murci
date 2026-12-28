@@ -478,6 +478,14 @@ impl EditorView {
     }
 
     /// The caret the view follows. The invariants guarantee it exists.
+    /// What comments are written with at the first carets, as many as a row of a
+    /// menu asks about.
+    pub fn comments_at_carets<'d>(&self, doc: &'d super::Document) -> impl Iterator<Item = std::borrow::Cow<'d, crate::syntax::Comments>> {
+        const ASKED: usize = 64;
+        let len = doc.text.len_chars();
+        self.carets.iter().take(ASKED).map(move |caret| doc.comments_on(doc.text.char_to_line(caret.cursor.min(len))))
+    }
+
     pub fn primary(&self) -> Caret {
         self.carets
             .iter()

@@ -53,6 +53,11 @@ impl<T> Derived<T> {
         self.value.as_ref()
     }
 
+    /// The version of what this was worked out from.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     pub fn is_stale(&self, current: u64) -> bool {
         self.version != current
     }

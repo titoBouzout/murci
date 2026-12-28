@@ -17,16 +17,12 @@
 //! UI thread except the small synchronous read that the settings reload already
 //! does for the keymap and the menus.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const FOLDERS: &str = "session/folders.json";
 
 pub fn path() -> Option<PathBuf> {
     super::dir().map(|d| d.join(FOLDERS))
-}
-
-pub fn is_folders_file(candidate: &Path) -> bool {
-    path().is_some_and(|p| p == candidate)
 }
 
 /// The list as it is on disk: sorted, without duplicates, and without the

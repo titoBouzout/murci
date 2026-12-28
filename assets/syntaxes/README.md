@@ -1,9 +1,10 @@
 # Your own syntaxes
 
 Drop `.sublime-syntax` files in this folder and the editor colours that
-language. Nothing to rebuild, nothing to register — the folder is read when the
-editor starts, so restart it and the language is there. A definition here wins
-over a built-in one of the same name, which is how you replace a syntax you
+language. Nothing to rebuild, nothing to register, nothing to restart: a file
+added, saved or deleted in this folder, or in any folder inside it, colours
+every open file again. Sort them into folders as you like; one whose name starts
+with a dot is not followed. A definition here wins over a built-in one of the same name, which is how you replace a syntax you
 dislike rather than only adding ones that are missing.
 
 These are Sublime Text syntax definitions: a YAML file describing a line-by-line
@@ -60,6 +61,6 @@ are what make embedded languages work, so the tree is copied as it stands
 rather than flattened.
 
 A file here that will not load costs that file and nothing else: it is
-skipped with a line on stderr naming it, and the rest of the folder loads. Only
+skipped with a line in the log naming it, and the rest of the folder loads. Only
 a folder that cannot be read at all falls back to the compiled-in set — the
 editor never comes up without colours.

@@ -252,7 +252,7 @@ impl Syntaxes {
         let set = compiled();
         let user_from = set.syntaxes().len();
         let Some(dir) = user
-            .map(|user| user.join("syntaxes"))
+            .map(|user| user.join(crate::user::SYNTAXES_DIR))
             .filter(|dir| has_definitions(dir))
         else {
             let folds = AllRules::of(set.metadata()).into();
@@ -371,14 +371,10 @@ impl Syntaxes {
     /// The answer to a scope, not to a name: a `.tmPreferences` is filed under
     /// a scope *selector*, so `source.c++` reaches the entry written for
     /// `source.c++, source.c` and a dialect reaches its parent's. Asked with
-    /// the syntax's own scope and nothing under it — a document is one language
-    /// as far as an edit is concerned, and the caret's full stack is a question
-    /// only the parser can answer, asynchronously, which is no use to a
-    /// keystroke that has to insert text now.
-    ///
-    /// So JavaScript inside a `<script>` block comments the way HTML does. That
-    /// is the known cost of the answer being exact and immediate rather than
-    /// right and a frame late, and it is written here rather than discovered.
+    /// the syntax's own scope and nothing under it: how a file indents is one
+    /// answer. What its comments are is asked line by line
+    /// ([`HighlightMap::comments`](crate::syntax::HighlightMap::comments)), and
+    /// this one is for the lines off the screen.
     ///
     /// Resolved once per document per syntax on the worker and sent over with
     /// the colours — see [`crate::syntax::SyntaxRules`] — because the metadata lives
@@ -459,16 +455,7 @@ impl Syntaxes {
             .is_ok_and(|text| text.is_prefix_of(syntax.scope));
 
         crate::syntax::SyntaxRules {
-            line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
-            line_comment_at_margin: scoped.line_comment_disables_indent(),
-            block_comment: scoped
-                .items
-                .iter()
-                .filter(|(_, set)| !set.selector_string.trim().is_empty())
-                .find_map(|(_, set)| match set.items.block_comment.as_ref() {
-                    Some((open, close)) => Some((usable(open)?, usable(close)?)),
-                    None => None,
-                }),
+            comments: self.comments_at(&[syntax.scope]),
             increase_indent: first(&|items| {
                 items
                     .increase_indent_pattern
@@ -505,6 +492,32 @@ impl Syntaxes {
             preserve_indent: flag(&|items| items.preserve_indent).unwrap_or(false),
             indent_on_paste: first(&|items| items.indent_on_paste.as_ref().and_then(usable)),
         }
+    }
+
+    /// What comments are written with inside these scopes.
+    ///
+    /// A `.tmPreferences` whose selector is empty matches every language and
+    /// answers for none of them, and a comment that is the empty string would
+    /// leave the line looking untouched.
+    pub fn comments_at(&self, stack: &[Scope]) -> crate::syntax::Comments {
+        let mut scoped = self.set.metadata().metadata_for_scope(stack);
+        scoped.items.retain(|(_, set)| !set.selector_string.trim().is_empty());
+        let mut found = crate::syntax::Comments::default();
+        for comment in scoped.comments().filter(|comment| !comment.start.trim().is_empty()) {
+            match comment.end {
+                None => {
+                    if found.line.is_empty() {
+                        found.line_at_margin = comment.disable_indent;
+                    }
+                    found.line.push(comment.start.to_string());
+                }
+                Some(end) if found.block.is_none() && !end.trim().is_empty() => {
+                    found.block = Some((comment.start.to_string(), end.to_string()));
+                }
+                Some(_) => {}
+            }
+        }
+        found
     }
 
     /// What is wrong with the user's own definitions, in `syntect`'s words.
@@ -693,11 +706,17 @@ impl Syntaxes {
                 return found;
             }
         if let Some(path) = path {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            // A name without dots is an extension only by chance: a script called
+            // `c` is what its first line runs it with.
+            if !name.contains('.') && first_line.starts_with("#!")
+                && let Some(syntax) = self.set.find_syntax_by_first_line(first_line) {
+                    return Resolved { set: &self.set, syntax };
+                }
             // As Sublime Text asks: the whole name, so `Cargo.lock` is matched
             // by it, then what follows each dot from the first, so `a.css.erb`
             // is CSS (Rails)'s before it is Rails HTML's; and each as it is
             // written before in any case, since `C` is C++ and `c` is C.
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let by_ext = |want: &str| {
                 let claims = |same: fn(&str, &str) -> bool| self.first(|s| s.file_extensions.iter().any(|e| same(e, want)));
                 claims(|a, b| a == b).or_else(|| claims(str::eq_ignore_ascii_case))
@@ -740,7 +759,13 @@ pub fn compiled_set() -> SyntaxSet {
 /// Where a user drops `.sublime-syntax` files of their own. A language the
 /// editor has never heard of is a file copied into a folder, not a rebuild.
 pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
-    crate::user::dir().map(|d| d.join("syntaxes"))
+    crate::user::dir().map(|d| d.join(crate::user::SYNTAXES_DIR))
+}
+
+/// Whether a file of that folder is read into the set: a definition, or what a
+/// language calls a comment and how it indents.
+pub fn is_definition(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sublime-syntax" || e == "tmPreferences")
 }
 
 /// The binary's size and modification time, and the same for every definition
@@ -792,10 +817,7 @@ fn has_definitions(dir: &std::path::Path) -> bool {
         // Or a `.tmPreferences`: a folder holding only one of those is somebody
         // saying what their comment token is for a language the set already
         // colours, and merging is what puts it in front of the set's answer.
-        if path
-            .extension()
-            .is_some_and(|e| e == "sublime-syntax" || e == "tmPreferences")
-        {
+        if is_definition(&path) {
             return true;
         }
         entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
@@ -1220,11 +1242,11 @@ mod tests {
             let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
             let rules = syntaxes.rules_for(found.syntax);
             assert_eq!(
-                rules.line_comment.as_deref().map(str::trim_end),
+                rules.comments.prefix(),
                 Some(token),
                 "{file} came out as {:?}, whose comment token is {:?}",
                 found.syntax.name,
-                rules.line_comment
+                rules.comments
             );
         }
     }
@@ -1251,7 +1273,7 @@ mod tests {
             .filter(|syntax| !syntax.hidden)
             .filter(|syntax| {
                 let rules = syntaxes.rules_for(syntax);
-                rules.line_comment.is_some() || rules.block_comment.is_some()
+                !rules.comments.is_none()
             })
             .count();
         assert!(
@@ -1266,7 +1288,7 @@ mod tests {
         let path = std::path::PathBuf::from("index.html");
         let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
         assert_eq!(
-            syntaxes.rules_for(found.syntax).block_comment,
+            syntaxes.rules_for(found.syntax).comments.block,
             Some(("<!-- ".to_string(), " -->".to_string())),
             "HTML's comment token came back empty: plist does not read CDATA"
         );
@@ -1295,7 +1317,7 @@ mod tests {
             let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
             let rules = syntaxes.rules_for(found.syntax);
             assert_eq!(
-                rules.line_comment_at_margin, margin,
+                rules.comments.line_at_margin, margin,
                 "{file} came out as {:?}",
                 found.syntax.name
             );
@@ -1311,9 +1333,9 @@ mod tests {
         let path = std::path::PathBuf::from("site.css");
         let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
         let rules = syntaxes.rules_for(found.syntax);
-        assert_eq!(rules.line_comment, None, "CSS has no line comment");
+        assert_eq!(rules.comments.prefix(), None, "CSS has no line comment");
         assert_eq!(
-            rules.block_comment,
+            rules.comments.block,
             Some(("/*".to_string(), "*/".to_string()))
         );
     }
@@ -2009,6 +2031,21 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_script_named_as_an_extension_is_what_runs_it() {
+        let syntaxes = syntaxes();
+        let named = |name: &str, first: &str| syntaxes.resolve(None, Language::PlainText, Some(Path::new(name)), first).syntax.name.clone();
+        let shell = named("a.sh", "");
+        for name in ["c", "r", "py", "run"] {
+            assert_eq!(named(name, "#!/bin/bash\n"), shell, "{name}");
+        }
+        // With a dot the extension says it, and without a program the name does.
+        assert_ne!(named("a.c", "#!/bin/bash\n"), shell);
+        assert_eq!(named("c", "int a;\n"), named("a.c", ""));
+        assert_eq!(named("Makefile", "#!/usr/bin/make -f\n"), named("Makefile", ""));
+    }
+
     /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section
     /// in it answers, rather than answering with nothing.
     ///
@@ -2051,7 +2088,7 @@ mod tests {
         let syntaxes = Syntaxes::load_from(Some(&root));
         let found = syntaxes.resolve(None, Language::Rust, None, "");
         assert_eq!(
-            syntaxes.rules_for(found.syntax).line_comment.as_deref(),
+            syntaxes.rules_for(found.syntax).comments.line.first().map(String::as_str),
             Some("<!-- "),
             "the user's comment token read back as nothing"
         );
@@ -2833,22 +2870,22 @@ contexts:
       push: holder
   holder:
     - meta_scope: meta.holder
+    - match: (?=E)
+      branch_point: BP
+      branch: [alt-one, alt-two]
+      pop: 2
+  alt-one:
+    - meta_scope: meta.alt-one
     - match: E
       scope: keyword.embed
       embed: guest
       escape: Q
-  guest:
-    - meta_scope: meta.guest
-    - match: (?=b)
-      branch_point: BP
-      branch: [alt-one, alt-two]
-      pop: 3
-  alt-one:
-    - meta_scope: meta.alt-one
-    - match: b
-      scope: keyword.b-one
     - match: F
       fail: BP
+  guest:
+    - meta_scope: meta.guest
+    - match: b
+      scope: keyword.b-one
   alt-two:
     - meta_scope: meta.alt-two
     - match: b

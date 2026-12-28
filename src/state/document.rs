@@ -2170,6 +2170,34 @@ impl Document {
         self.blocks.binary_search_by_key(&line, |(head, _)| *head).is_ok() || self.opens_by_scope(line)
     }
 
+    /// What comments are written with on `line`: what its own language says where
+    /// the colours have reached, what the file's says elsewhere, and before any
+    /// of that has arrived what is known of the language by its name.
+    pub fn comments_on(&self, line: usize) -> std::borrow::Cow<'_, crate::syntax::Comments> {
+        use std::borrow::Cow;
+        if let Some(own) = self.highlights.get().and_then(|map| map.comments_on(line)) {
+            return Cow::Borrowed(own);
+        }
+        match self.syntax_rules.as_deref() {
+            Some(rules) if !rules.comments.is_none() => Cow::Borrowed(&rules.comments),
+            _ => Cow::Owned(crate::syntax::Comments { line: self.language.line_comment().map(str::to_string).into_iter().collect(), ..Default::default() }),
+        }
+    }
+
+    /// Whether a character is of a string or a comment, or of the code around
+    /// them, where the colours have reached.
+    pub fn place_of(&self, at: usize) -> Option<super::brackets::Place> {
+        let line = self.text.try_char_to_line(at).ok()?;
+        self.highlights.get()?.place_of(line, at - self.text.line_to_char(line))
+    }
+
+    /// Whether a character is of a string, or of code in one, where the colours
+    /// have reached.
+    pub fn is_in_string(&self, at: usize) -> bool {
+        let line = self.text.char_to_line(at);
+        self.highlights.get().is_some_and(|map| map.is_in_string(line, at - self.text.line_to_char(line)))
+    }
+
     pub fn opens_by_scope(&self, line: usize) -> bool {
         self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }

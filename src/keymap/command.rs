@@ -2590,8 +2590,9 @@ impl Command {
             // there and not a key that quietly does nothing: an entry that will
             // never do anything here is left out, like every other one.
             Command::ToggleBlockComment => {
-                let doc = state.views.get(&view?).map(|v| v.doc)?;
-                state.docs.get(doc)?.syntax_rules.as_deref()?.block_comment.as_ref()?;
+                let shown = state.views.get(&view?)?;
+                let doc = state.docs.get(shown.doc)?;
+                shown.comments_at_carets(doc).any(|comments| comments.pair().is_some()).then_some(())?;
                 edit(EditOp::ToggleBlockComment)?
             }
             Command::Indent => edit(EditOp::Indent)?,

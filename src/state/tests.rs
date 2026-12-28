@@ -239,10 +239,8 @@
     /// carries its trailing space and the patterns are Oniguruma.
     fn c_rules() -> crate::syntax::SyntaxRules {
         crate::syntax::SyntaxRules {
-            line_comment: Some("// ".into()),
-            line_comment_at_margin: false,
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/*".into(), "*/".into())), ..Default::default() },
             text_scope: false,
-            block_comment: Some(("/*".into(), "*/".into())),
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
             // Cut down from C's own, which is fifty lines of `(?x)` with a
@@ -269,7 +267,7 @@
     #[test]
     fn a_comment_is_what_the_language_says_it_is() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("-- ".into()),
+            comments: crate::syntax::Comments { line: vec!["-- ".into()], ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -284,12 +282,109 @@
         assert_eq!(text, "keep\n");
     }
 
+    /// The rules of a language of braces and `/* */` comments.
+    fn braces() -> crate::syntax::SyntaxRules {
+        crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/* ".into(), " */".into())), ..Default::default() },
+            increase_indent: Some(r"\{\s*$".into()),
+            decrease_indent: Some(r"^\s*[\]})]".into()),
+            ..Default::default()
+        }
+    }
+
+    /// Whatever stands between, a closer goes under the line that opened it.
+    #[test]
+    fn a_closer_is_level_with_the_line_of_its_opener() {
+        let closed = |text: &str, c: &str| {
+            let mut doc = Document::new(None, Rope::from_str(text));
+            doc.syntax_rules = Some(std::sync::Arc::new(braces()));
+            let source = syntect::parsing::Scope::new("source").unwrap();
+            let lines = text.lines().map(|line| Box::from([crate::syntax::Span { start: 0, end: line.chars().count() as u32, scope: 0 }])).collect();
+            assert!(doc.highlights.accept(0, crate::syntax::HighlightMap { lines, stacks: vec![Box::from([source])], ..Default::default() }));
+            let at = doc.len_chars();
+            let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: false };
+            let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, Some(braces()));
+            apply_at_carets(&mut doc, &fold::Folds::default(), &[caret], &EditOp::Insert(c.into()), &prefs).unwrap();
+            doc.text.to_string().lines().last().unwrap().to_string()
+        };
+        assert_eq!(closed("f() {\n    a(b,\n        c);\n    ", "}"), "}");
+        assert_eq!(closed("    f(function () {\n        a = [\n            1,\n            ", "]"), "        ]");
+        assert_eq!(closed("a = [\n    b(1,\n      2),\n    ", "]"), "]");
+        // One that answers nothing goes a step out of the line above.
+        assert_eq!(closed("        a;\n        ", "}"), "    }");
+    }
+
+    #[test]
+    fn a_line_break_between_two_brackets_opens_a_block() {
+        let broken = |text: &str| {
+            let at = text.find('|').unwrap();
+            at_carets_of(&text.replace('|', ""), &[(at, at)], EditOp::Newline, Some(braces()))
+        };
+        assert_eq!(broken("a = [|];\n"), ("a = [\n    \n];\n".into(), vec![(10, 10)]));
+        assert_eq!(broken("  f(|)\n").0, "  f(\n      \n  )\n");
+        assert_eq!(broken("f(a|)\n").0, "f(a\n)\n");
+        // Under a comment, where its first line started.
+        assert_eq!(broken("  /**\n   * a\n   */|\n").0, "  /**\n   * a\n   */\n  \n");
+        assert_eq!(broken("  /**\n   * a|\n   */\n").0, "  /**\n   * a\n   \n   */\n");
+    }
+
+    #[test]
+    fn a_comment_is_begun_on_an_empty_line() {
+        let toggled = |text: &str, at, op| at_carets_of(text, &[(at, at)], op, Some(braces()));
+        assert_eq!(toggled("a\n    \n", 4, EditOp::ToggleComment), ("a\n    // \n".into(), vec![(9, 9)]));
+        assert_eq!(toggled("a\n    // \n", 9, EditOp::ToggleComment), ("a\n    \n".into(), vec![(6, 6)]));
+        assert_eq!(toggled("\n", 0, EditOp::ToggleBlockComment), ("/*  */\n".into(), vec![(3, 3)]));
+        assert_eq!(toggled("/*  */\n", 3, EditOp::ToggleBlockComment).0, "\n");
+    }
+
+    /// Whatever the language calls a comment comes off, in any case, and a word
+    /// that only starts like one is no comment.
+    #[test]
+    fn every_marker_of_a_language_comes_off() {
+        let rules = crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["rem ".into(), ":: ".into(), "@rem ".into()], ..Default::default() },
+            ..Default::default()
+        };
+        for (text, expected) in [
+            ("REM echo\n", "echo\n"),
+            (":: echo\n", "echo\n"),
+            ("  @Rem echo\n", "  echo\n"),
+            ("rem a\n:: b\n", "a\nb\n"),
+            ("rem\n", "\n"),
+            ("remove x\n", "rem remove x\n"),
+            ("rem a\nb\n", "rem rem a\nrem b\n"),
+        ] {
+            let end = text.chars().count() - 1;
+            let (out, _) = at_carets_of(text, &[(0, end)], EditOp::ToggleComment, Some(rules.clone()));
+            assert_eq!(out, expected, "{text:?}");
+        }
+    }
+
+    /// A caret in a script comments as the script does, one in the page around it
+    /// as the page: each its own way in the same keystroke.
+    #[test]
+    fn each_caret_comments_in_the_language_of_its_line() {
+        let page = crate::syntax::Comments { block: Some(("<!-- ".into(), " -->".into())), ..Default::default() };
+        let script = crate::syntax::Comments { line: vec!["// ".into()], ..Default::default() };
+        let rules = crate::syntax::SyntaxRules { comments: page, ..Default::default() };
+        let mut doc = Document::new(None, Rope::from_str("<p>\nlet a;\n"));
+        doc.syntax_rules = Some(std::sync::Arc::new(rules.clone()));
+        let map = crate::syntax::HighlightMap { comments: vec![(1, std::sync::Arc::new(script))], ..Default::default() };
+        assert!(doc.highlights.accept(0, map));
+        let caret = |cursor| Caret { anchor: cursor, cursor, goal_col: None, primary: false };
+        let carets = [caret(0), caret(4)];
+        let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, Some(rules));
+        let (edits, _) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &EditOp::ToggleComment, &prefs).unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(doc.text.to_string(), "<!-- <p> -->\n// let a;\n");
+    }
+
     /// A language with no line comment at all says so by shipping only a block
     /// one, and then Ctrl+/ wraps rather than prefixes. CSS is the case.
     #[test]
     fn a_language_with_only_a_block_comment_wraps_the_line() {
         let rules = crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -451,8 +546,7 @@
     #[test]
     fn a_comment_marker_can_belong_at_the_margin() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
-            line_comment_at_margin: true,
+            comments: crate::syntax::Comments { line: vec!["# ".into()], line_at_margin: true, ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -479,7 +573,7 @@
     #[test]
     fn a_caret_on_a_blank_line_moves_with_the_lines_above_it() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         // Three lines, the middle one blank, selected end to end. Two `# ` go
@@ -513,7 +607,7 @@
         );
         assert_eq!(doc.language, crate::syntax::Language::Css);
         doc.syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         }));
         let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
@@ -536,7 +630,7 @@
     #[test]
     fn uncommenting_never_deletes_a_marker_out_of_the_middle_of_a_line() {
         let rules = crate::syntax::SyntaxRules {
-            block_comment: Some(("/*".into(), "*/".into())),
+            comments: crate::syntax::Comments { block: Some(("/*".into(), "*/".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -553,7 +647,7 @@
     #[test]
     fn commenting_happens_at_every_caret() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -679,7 +773,7 @@
     #[test]
     fn a_list_is_a_list_in_prose_and_not_in_code() {
         let yaml = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             increase_indent: Some(r"^.*[:\[{]\s*$".into()),
             indent_parens: true,
             text_scope: false,
@@ -693,7 +787,7 @@
         // Markdown answers through HTML's patterns, which know about braces and
         // tags and nothing about lists. The marker is what this line is.
         let markdown = crate::syntax::SyntaxRules {
-            block_comment: Some(("<!-- ".into(), " -->".into())),
+            comments: crate::syntax::Comments { block: Some(("<!-- ".into(), " -->".into())), ..Default::default() },
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^\s*\}".into()),
             text_scope: true,
@@ -956,8 +1050,7 @@
     #[test]
     fn a_wrapped_line_is_wrapped_even_when_its_marker_starts_it() {
         let lua = crate::syntax::SyntaxRules {
-            line_comment: Some("-- ".into()),
-            block_comment: Some(("--[[".into(), "]]".into())),
+            comments: crate::syntax::Comments { line: vec!["-- ".into()], block: Some(("--[[".into(), "]]".into())), ..Default::default() },
             ..Default::default()
         };
         let (text, _) = at_carets_of(
@@ -1110,7 +1203,7 @@
     #[test]
     fn the_block_comment_command_does_nothing_without_one() {
         let rules = crate::syntax::SyntaxRules {
-            line_comment: Some("# ".into()),
+            comments: crate::syntax::Comments { line: vec!["# ".into()], ..Default::default() },
             ..Default::default()
         };
         let mut doc = Document::new(None, Rope::from_str("x = 1\n"));
@@ -1149,6 +1242,9 @@
         assert_eq!(typed("a = ;\n", 4, "\""), ("a = \"\";\n".into(), vec![(5, 5)]));
         // Before a word it is one character: the pair would split the word.
         assert_eq!(typed("f x\n", 2, "(").0, "f (x\n");
+        // The closer after it has no opener yet: this is the one.
+        assert_eq!(typed("f a]\n", 3, "[").0, "f a[]\n");
+        assert_eq!(typed("[a, ]\n", 4, "[").0, "[a, []]\n");
         // After a word a quote is an apostrophe, and after `&` a lifetime.
         assert_eq!(typed("don\n", 3, "'").0, "don'\n");
         assert_eq!(typed("&\n", 1, "'").0, "&'\n");
@@ -1421,6 +1517,23 @@
     }
 
     /// Undone to look at how it was, saved there, and wanted back.
+    /// The blanks a string ends its lines with are what it says.
+    #[test]
+    fn a_save_leaves_the_blanks_of_a_string() {
+        let mut doc = Document::new(None, Rope::from_str("s = `a  \nb`;  \n"));
+        assert_eq!(trailing_blanks(&doc).len(), 2, "nothing known of it");
+        let stack = |scopes: &str| scopes.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice().into();
+        let span = |start, end, scope| crate::syntax::Span { start, end, scope };
+        let map = crate::syntax::HighlightMap {
+            lines: vec![Box::from([span(0, 4, 0), span(4, 8, 1)]), Box::from([span(0, 2, 1), span(2, 5, 0)])],
+            stacks: vec![stack("source"), stack("source string")],
+            ..Default::default()
+        };
+        assert!(doc.highlights.accept(0, map));
+        let left: Vec<usize> = trailing_blanks(&doc).iter().map(|edit| edit.start).collect();
+        assert_eq!(left, [12]);
+    }
+
     #[test]
     fn what_was_undone_can_be_redone_after_a_save_that_tidies() {
         let (w, _rx) = Workers::new();
@@ -2289,7 +2402,7 @@
     fn close_tag_closes_what_is_still_open() {
         let at_end = |text: &str| {
             let rope = Rope::from_str(text);
-            unclosed_tag_before(&rope, rope.len_chars(), 20_000)
+            unclosed_tag_before(&rope, rope.len_chars(), 20_000, &|_| None)
         };
 
         assert_eq!(at_end("<div>"), Some("div".into()));
@@ -2303,7 +2416,7 @@
         assert_eq!(at_end("<div><span"), Some("div".into()));
         // And a search that would have to read further than it may finds
         // nothing rather than paying for it.
-        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4), None);
+        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4, &|_| None), None);
 
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -2330,7 +2443,7 @@
     #[test]
     fn a_caret_in_a_tag_name_finds_its_partner() {
         let text = Rope::from_str("<ul>\n  <li>a</li>\n</ul>\n");
-        let pair = |at: usize| tag_pair(&text, at, 20_000);
+        let pair = |at: usize| tag_pair(&text, at, 20_000, &|_| None);
 
         // In `ul`, either end of the name.
         assert_eq!(pair(2), Some(((1, 3), (20, 22))));
@@ -2344,21 +2457,28 @@
         assert_eq!(pair(11), None, "in the text");
         assert_eq!(pair(0), None, "before the `<`");
         assert_eq!(
-            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000),
+            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000, &|_| None),
             None,
             "in an attribute"
         );
         // A tag that answers itself has no partner to point at.
-        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000), None);
-        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000), None);
+        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000, &|_| None), None);
+        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000, &|_| None), None);
         // Unclosed is unmarked, and so is a partner further away than the
         // search may read.
-        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000), None);
-        assert_eq!(tag_pair(&text, 2, 4), None);
+        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000, &|_| None), None);
+        assert_eq!(tag_pair(&text, 2, 4, &|_| None), None);
+
+        // One in a comment answers nothing outside it, from either side.
+        let commented = Rope::from_str("<b>x<!-- </b> <b> -->y</b>");
+        let place = |at: usize| Some(if (4..21).contains(&at) { brackets::Place::Text } else { brackets::Place::Code });
+        assert_eq!(tag_pair(&commented, 1, 20_000, &place), Some(((1, 2), (24, 25))));
+        assert_eq!(tag_pair(&commented, 24, 20_000, &place), Some(((24, 25), (1, 2))));
+        assert_eq!(tag_pair(&commented, 11, 20_000, &place), None);
 
         // A pair inside a string is still a pair: this reads text, not syntax.
         let jsx = Rope::from_str("const s = \"<b>hi</b>\";");
-        assert_eq!(tag_pair(&jsx, 12, 20_000), Some(((12, 13), (18, 19))));
+        assert_eq!(tag_pair(&jsx, 12, 20_000, &|_| None), Some(((12, 13), (18, 19))));
     }
 
     /// Swap Quotes turns every quoted run on the lines the carets touch the
@@ -17188,6 +17308,118 @@ fn main(el: DOMElement)
         assert_eq!(state.settings().word_wrap, wrapped);
     }
 
+    /// A definition of the user's that is changed, taken away or renamed is read
+    /// again without a restart, and those that change during a read are one more.
+    #[test]
+    fn a_definition_of_the_users_is_read_again_when_it_changes() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else { return };
+        let (mine, nested) = (dir.join("mine.sublime-syntax"), dir.join("Pack/Comments.tmPreferences"));
+        let listed = || Action::SyntaxesListed { names: Vec::new(), identity: None, warnings: Vec::new() };
+        // Marks nothing was read with, or a change is taken for our own write.
+        let mut marks = 1..;
+        let mut mark = || marks.next();
+        for action in [
+            Action::FileDiffers { path: mine.clone(), disk: mark() },
+            Action::FileGone { path: nested.clone() },
+            Action::PathMoved { from: mine.clone(), to: dir.join("mine.off") },
+        ] {
+            state.apply(action, &w);
+            assert!(state.syntaxes_due);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_loading && !state.syntaxes_due);
+
+            state.apply(Action::FileDiffers { path: mine.clone(), disk: mark() }, &w);
+            state.apply(Action::FileDiffers { path: nested.clone(), disk: mark() }, &w);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_due, "one read at a time");
+            state.apply(listed(), &w);
+            state.sync_syntaxes(&w);
+            assert!(state.syntaxes_loading && !state.syntaxes_due);
+            state.apply(listed(), &w);
+        }
+        state.apply(Action::FileDiffers { path: dir.join("README.md"), disk: mark() }, &w);
+        assert!(!state.syntaxes_due, "a note is no definition");
+    }
+
+    /// With one of our files gone, one of its name in a folder is looked at,
+    /// though it was read before; what else was read of the folder is not.
+    #[test]
+    fn a_copy_in_a_folder_is_read_once_the_file_is_gone() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let Some(dir) = crate::user::dir() else { return };
+        let [usual, copy, other] = ["settings/editor.json", "settings/mine/editor.json", "settings/git.json"].map(|name| dir.join(name));
+        state.user_marks.extend([&usual, &copy, &other].map(|path| (path.clone(), 1)));
+        state.apply(Action::FileGone { path: usual.clone() }, &w);
+        assert_eq!(state.user_marks.keys().collect::<Vec<_>>(), [&other]);
+        assert!(state.user_folders.moved.contains(&dir.join("settings")));
+
+        state.user_folders.moved.clear();
+        state.apply(Action::PathMoved { from: dir.join("settings/off.json"), to: usual }, &w);
+        assert!(state.user_folders.moved.contains(&dir.join("settings")), "one that gets the name");
+    }
+
+    /// The user folder is followed to the bottom, however the disk is: a folder
+    /// of definitions that comes, goes or changes deep down is read again.
+    #[test]
+    fn a_folder_of_syntaxes_is_followed_to_the_bottom() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "user-folders", &["syntaxes/Old/Deep", "color-schemes"]);
+            let elsewhere = ShownFolder::followed(how, "user-folders-elsewhere", &["Pack/Inner/Deepest"]).root;
+            // Only for being the user's: the sidebar shows none of it.
+            shown.state.apply(Action::RemoveTreeRoot(shown.root.clone()), &shown.w);
+            shown.state.user_folders.root = Some(shown.root.clone());
+            shown.state.sync_user_watches(&shown.w);
+            let is_watched = |shown: &ShownFolder, dir: &str| shown.state.watching[&WatchScope::User].0.contains(&shown.root.join(dir));
+            shown.until("found", |shown| is_watched(shown, "syntaxes/Old/Deep"));
+            shown.settle();
+            assert!(!shown.state.syntaxes_due, "{how:?}: read at the start already");
+
+            let syntaxes = shown.root.join("syntaxes");
+            shown.state.scheme_wanted = None;
+            // A font that nothing answered to may be there now.
+            let wanted = crate::workers::fonts::Wanted { font: "Mine.ttf".into(), ..Default::default() };
+            shown.state.font_faces = Some((wanted, Default::default()));
+            std::fs::create_dir_all(shown.root.join("fonts/mono")).unwrap();
+            shown.until("the font asked for again", |shown| shown.state.font_faces.is_none());
+            std::fs::create_dir_all(shown.root.join("color-schemes/dark/deep")).unwrap();
+            shown.until("the scheme read again", |shown| shown.state.scheme_wanted.is_some());
+            shown.until("watched", |shown| is_watched(shown, "color-schemes/dark/deep"));
+            shown.settle();
+            assert!(!shown.state.syntaxes_due, "{how:?}: no syntax moved");
+
+            // What customizes a scheme, written and then deleted.
+            let custom = shown.root.join("color-schemes/dark/Mine.sublime-color-scheme");
+            shown.state.scheme_wanted = None;
+            std::fs::write(&custom, "{}").unwrap();
+            shown.until("read with it", |shown| shown.state.scheme_wanted.is_some());
+            shown.settle();
+            shown.state.scheme_wanted = None;
+            crate::workers::delete::file(&custom).unwrap();
+            shown.until("read without it", |shown| shown.state.scheme_wanted.is_some());
+            shown.settle();
+
+            crate::testing::rename(&elsewhere.join("Pack"), &syntaxes.join("Pack")).unwrap();
+            shown.until("read again for a folder", |shown| shown.state.syntaxes_due);
+            assert!(is_watched(&shown, "syntaxes/Pack/Inner/Deepest"), "{how:?}");
+
+            shown.state.syntaxes_due = false;
+            shown.settle();
+            crate::workers::delete::dir_all(&syntaxes.join("Pack")).unwrap();
+            shown.until("read again without it", |shown| shown.state.syntaxes_due);
+            assert!(!is_watched(&shown, "syntaxes/Pack/Inner"), "{how:?}");
+
+            shown.state.syntaxes_due = false;
+            shown.settle();
+            std::fs::create_dir_all(syntaxes.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(syntaxes.join("Old/Deep/New")).unwrap();
+            shown.until("watched", |shown| is_watched(shown, "syntaxes/Old/Deep/New"));
+            assert!(!is_watched(&shown, "syntaxes/.git"), "{how:?}: a hidden one");
+        }
+    }
+
     /// A file read off the UI thread is put on when it lands, unless the user
     /// moved what it replaces meanwhile — theirs is the newer answer, and is
     /// on its way to the file — or the file changed again, which is read once
@@ -19882,6 +20114,26 @@ fn main(el: DOMElement)
         assert_eq!(state.views[&tab].folds.fold_at(0), Some(2));
         state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Toggle }, &w);
         assert_eq!(state.views[&tab].folds.fold_at(0), None);
+    }
+
+    /// What the indentation cuts short waits for the scopes; a bracket nobody
+    /// closed, which they take to the end of the file, folds as it is indented.
+    #[test]
+    fn a_block_cut_by_the_margin_folds_to_its_bracket() {
+        let folded = |text: &str, end| {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &w);
+            let version = state.docs[doc].version;
+            let map = crate::syntax::HighlightMap { heads: vec![0], ..Default::default() };
+            state.apply(Action::Highlights { doc, version, syntax: None, rules: None, map, done: true }, &w);
+            state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Fold }, &w);
+            assert_eq!(state.views[&tab].folds.fold_at(0), None, "asked for");
+            state.apply(Action::BlocksFound { doc, version, view: tab, blocks: vec![(0, end)] }, &w);
+            state.views[&tab].folds.fold_at(0)
+        };
+        assert_eq!(folded("f() {\n    s = `\ntext\n`;\n    g();\n}\n", 4), Some(4));
+        assert_eq!(folded("f({\n    a: 1\n\nlet x = 1;\ny();\n", 4), Some(1));
     }
 
     /// The row rested on is asked about once, and what is said is kept with

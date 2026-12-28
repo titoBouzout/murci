@@ -648,8 +648,9 @@ impl Default for Settings {
             indent_brackets: true,
             reindent_paste: true,
             continue_lists: true,
-            // Two spaces at the end of a line are a line break there.
-            auto_edits_off: ["Markdown", "MultiMarkdown"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
+            // Two spaces at the end of a line are a line break in the first, and
+            // a blank is part of the line in the others.
+            auto_edits_off: ["Markdown", "MultiMarkdown", "Diff", "Diff (Basic)"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
             color_preview: true,
             color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -1479,7 +1480,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_brackets", "Indent the next line after one that ends with an unclosed bracket. The language decides which brackets count."),
     ("reindent_paste", "Lay out text pasted with indentation by the language's rules. Off, such a paste puts back exactly what was copied."),
     ("continue_lists", "Continue a list when you press Return: bullets, numbers, > quotes and [ ] tasks. Only in prose such as Markdown and plain text. Return on an empty item ends the list."),
-    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break. Set from the status bar's whitespace menu, under the language's own name."),
+    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break, and in patches, where a blank is part of the line. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Underline color values in the text with the color they name."),
     ("color_scopes", "Where to look for color values, as a scope selector. The default covers CSS and its relatives. Empty turns the preview off."),
     ("word_separators", "Characters that end a word, besides whitespace."),
@@ -1489,7 +1490,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("match_tags", "Mark the tag name at the caret and the tag that matches it. Works in every language; match_scan_limit is how far it looks."),
     ("place_lines", "How many lines count as one place for Back and Forward. Moving within one adds no step. Larger values make fewer, coarser steps."),
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
-    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown."),
+    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving, but for those in a string. Can be turned off per language with auto_edits_off, as it is for Markdown."),
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either. Can be turned off per language with auto_edits_off."),
     ("new_line_ending", "How lines end in a new file, and in one with a single line: \"lf\" as on Linux and macOS, \"crlf\" as on Windows. A file with more lines keeps the ending it has."),
     ("editorconfig", "Follow a project's .editorconfig: what its files indent with, how their lines end, what they are written in, and what saving tidies. What you choose for a file by hand comes first."),

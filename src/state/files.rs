@@ -1618,14 +1618,12 @@ impl AppState {
                         true => w.fs.check_file(path, binaries, encoding, known),
                     }
                 }
-                // And the editor's own files, which are in force whether or not
-                // a tab is showing them: a keymap edited during the events that
-                // were lost would otherwise stay unread until it was edited
-                // again. A handful of files, each answered only if it changed.
-                for path in crate::user::our_files() {
-                    let known = self.user_marks.get(&path).copied();
-                    w.fs.check_file(path, binaries, None, known);
+                // And everything in the user folder, which is in force whether or
+                // not a tab is showing it. Each answered only if it changed.
+                if let Some(root) = self.user_folders.root.clone() {
+                    self.user_folders.moved.extend(crate::user::WATCHED.iter().chain([&crate::user::FONTS_DIR]).map(|folder| root.join(folder)));
                 }
+                self.sync_user_watches(w);
     }
 
     /// The file really did change — the worker read it and compared it
@@ -1879,6 +1877,7 @@ impl AppState {
                 if touched.iter().any(|(_, touch)| *touch != crate::workers::lsp::Touch::Changed) {
                     self.files_moved += 1;
                 }
+                self.user_folders_touched(&touched, w);
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 // A folder that went, came or was replaced is told of alone, and

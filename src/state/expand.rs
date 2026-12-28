@@ -2,6 +2,7 @@
 //! inside the brackets, the brackets, the line, the indented block, the
 //! paragraph, the file. Whichever holds it most tightly is the next step.
 
+use super::brackets::{Places, belongs, partner};
 use ropey::Rope;
 
 /// How far a scan for a bracket or a paragraph's edge goes, in characters and
@@ -15,13 +16,13 @@ const QUOTES: [char; 3] = ['"', '\'', '`'];
 /// The next selection out from `from..to`, or `None` when it is the file.
 ///
 /// `more` are units somebody who parsed the text knows of.
-pub fn grow(text: &Rope, from: usize, to: usize, separators: &str, tab_width: usize, more: &[(usize, usize)]) -> Option<(usize, usize)> {
+pub fn grow(text: &Rope, from: usize, to: usize, separators: &str, tab_width: usize, more: &[(usize, usize)], place: Places<'_>) -> Option<(usize, usize)> {
     let len = text.len_chars();
     let (from, to) = (from.min(len), to.min(len));
     let mut found: Vec<(usize, usize)> = Vec::new();
     found.push(super::word_at(text, from, separators));
     found.extend(quoted(text, from, to));
-    found.extend(bracketed(text, from, to));
+    found.extend(bracketed(text, from, to, place));
     found.extend(lines(text, from, to));
     found.extend(blocks(text, from, to, tab_width));
     found.extend(paragraph(text, from, to));
@@ -59,7 +60,7 @@ fn quoted(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
 
 /// Whether nothing between two places closes the brackets `at` is in: `to` is
 /// in them too, or in others inside them. Too far to tell is no.
-pub fn in_same_brackets(text: &Rope, at: usize, to: usize) -> bool {
+pub fn in_same_brackets(text: &Rope, at: usize, to: usize, place: Places<'_>) -> bool {
     let len = text.len_chars();
     let (at, to) = (at.min(len), to.min(len));
     if at.abs_diff(to) > SCAN_CHARS {
@@ -69,23 +70,32 @@ pub fn in_same_brackets(text: &Rope, at: usize, to: usize) -> bool {
     let back = to < at;
     let mut chars = text.chars_at(at);
     let mut depth = 0usize;
-    for _ in 0..at.abs_diff(to) {
+    let in_text = place(at) == Some(super::brackets::Place::Text);
+    for step in 0..at.abs_diff(to) {
         let Some(c) = (if back { chars.prev() } else { chars.next() }) else { break };
         let (enters, leaves) = (PAIRS.iter().any(|(open, _)| *open == c), PAIRS.iter().any(|(_, close)| *close == c));
         let (enters, leaves) = if back { (leaves, enters) } else { (enters, leaves) };
+        let here = if back { at - step - 1 } else { at + step };
         match (enters, leaves, depth) {
+            (false, false, _) => {}
+            _ if !belongs(place, here, in_text) => {}
             (true, ..) => depth += 1,
             (_, true, 0) => return false,
             (_, true, _) => depth -= 1,
-            _ => {}
         }
     }
     true
 }
 
-/// Inside and around the nearest brackets of any kind that hold the selection.
-fn bracketed(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
-    let len = text.len_chars();
+/// Inside and around the nearest brackets of any kind that hold the selection:
+/// for one in a string, those of the string before those of the code around it.
+fn bracketed(text: &Rope, from: usize, to: usize, place: Places<'_>) -> Vec<(usize, usize)> {
+    let in_text = place(from) == Some(super::brackets::Place::Text);
+    let within = if in_text { held(text, from, to, place, true) } else { Vec::new() };
+    if within.is_empty() { held(text, from, to, place, false) } else { within }
+}
+
+fn held(text: &Rope, from: usize, to: usize, place: Places<'_>, in_text: bool) -> Vec<(usize, usize)> {
     let floor = from.saturating_sub(SCAN_CHARS);
     let mut pending: Vec<char> = Vec::new();
     let mut chars = text.chars_at(from);
@@ -93,11 +103,14 @@ fn bracketed(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
     while at > floor {
         let Some(c) = chars.prev() else { break };
         at -= 1;
-        if let Some(&(open, _)) = PAIRS.iter().find(|(_, close)| *close == c) {
+        let Some(&(open, close)) = PAIRS.iter().find(|(open, close)| c == *open || c == *close) else { continue };
+        if !belongs(place, at, in_text) {
+            continue;
+        }
+        if c == close {
             pending.push(open);
             continue;
         }
-        let Some(&(open, close)) = PAIRS.iter().find(|(open, _)| *open == c) else { continue };
         if pending.last() == Some(&open) {
             pending.pop();
             continue;
@@ -106,29 +119,12 @@ fn bracketed(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
             // Unbalanced in between; the text is not well formed here.
             return Vec::new();
         }
-        let Some(end) = closer(text, at, open, close, len) else { return Vec::new() };
+        let Some(end) = partner(text, at, (open, close), true, SCAN_CHARS, place) else { return Vec::new() };
         if end >= to {
             return vec![(at + 1, end), (at, end + 1)];
         }
     }
     Vec::new()
-}
-
-/// Where the bracket opened at `at` closes, counting only its own kind.
-fn closer(text: &Rope, at: usize, open: char, close: char, len: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let stop = (at + SCAN_CHARS).min(len);
-    for (index, c) in (at..stop).zip(text.chars_at(at)) {
-        if c == open {
-            depth += 1;
-        } else if c == close {
-            depth -= 1;
-            if depth == 0 {
-                return Some(index);
-            }
-        }
-    }
-    None
 }
 
 /// The last line a selection has text on: one ending at the start of a line
@@ -190,12 +186,26 @@ fn paragraph(text: &Rope, from: usize, to: usize) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
+    /// A bracket in a string closes none of the code's, nor leaves a call.
+    #[test]
+    fn a_bracket_in_a_string_is_not_one_of_the_code() {
+        use crate::state::brackets::Place;
+        let rope = Rope::from_str("f(a, \")\", (b)) g(\"(x)\")");
+        let place = |at: usize| Some(if (5..8).contains(&at) || (17..22).contains(&at) { Place::Text } else { Place::Code });
+        assert_eq!(bracketed(&rope, 2, 3, &place), [(2, 13), (1, 14)]);
+        assert!(in_same_brackets(&rope, 2, 9, &place));
+        assert!(!in_same_brackets(&rope, 2, 14, &place));
+        // In the string its own come first, and then those it is in.
+        assert_eq!(bracketed(&rope, 19, 20, &place), [(19, 20), (18, 21)]);
+        assert_eq!(bracketed(&rope, 6, 6, &place), [(2, 13), (1, 14)]);
+    }
+
     /// Every step out from a caret, as the text it selects.
     fn steps(text: &str, at: usize) -> Vec<String> {
         let rope = Rope::from_str(text);
         let (mut from, mut to) = (at, at);
         let mut out = Vec::new();
-        while let Some((start, end)) = grow(&rope, from, to, " .,()[]{}\"'`;:", 4, &[]) {
+        while let Some((start, end)) = grow(&rope, from, to, " .,()[]{}\"'`;:", 4, &[], &|_| None) {
             out.push(rope.slice(start..end).to_string());
             (from, to) = (start, end);
         }

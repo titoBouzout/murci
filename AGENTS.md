@@ -31,7 +31,9 @@ cite them, so they stay, and nothing new gets one.
 - **Never walk or watch recursively.** Directories are listed one level at a
   time; watches are non-recursive and only for directories on screen
   (`FileTree::visible_dirs`), added on expand, dropped on collapse — and the
-  folders above a root that is missing, until it is back.
+  folders above a root that is missing, until it is back. **The user folder is
+  the only exception**: every folder inside it is watched, one watch each
+  (`AppState::sync_user_watches`), so people can sort what is in it.
 - **On Windows nothing is watched**: a watch there keeps its folder open, and
   nobody could rename what is above it. The same folders and the open files are
   looked at every so often instead (`src/workers/check.rs`), with nothing left
@@ -396,6 +398,12 @@ the platform config dir only if the install folder is read-only), laid out as
 (`user::BUILT_IN`): a user file holds only what differs and is read over them
 (`user::overrides` writes it), except a menu, which replaces its built-in one.
 "Default …" in the palette shows the built-in file; nothing is migrated.
+
+**People sort what is in it into folders of their own**, and everything but
+`session/` is found there (`user::path_for`, `user::sorted_in`): one of our files
+by its name anywhere in the folder it belongs to, its usual place first; a
+scheme or a font by its file name, or by its path (`light/solarized`) where two
+share it. Both read the disk, so never on the UI thread; `user::user_file` does not.
 
 - `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,

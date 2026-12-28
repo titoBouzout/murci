@@ -15,6 +15,7 @@ mod sidebar;
 mod windows;
 pub mod action;
 pub mod anything;
+pub mod brackets;
 pub mod codec;
 pub mod completion;
 pub mod conflict;
@@ -621,6 +622,16 @@ struct Awaited {
     _waiter: action::Waiter,
 }
 
+/// The folders inside the user folder.
+struct UserFolders {
+    root: Option<PathBuf>,
+    /// As last found; `None` until they first are.
+    found: Option<Vec<PathBuf>>,
+    /// The outermost folders something came to or went from: what is in them is
+    /// read again once every folder is watched.
+    moved: std::collections::BTreeSet<PathBuf>,
+}
+
 pub struct AppState {
     /// One map for the whole program, not one per window: that is what makes a
     /// file open in two windows one rope rather than two, and it is why windows
@@ -892,6 +903,11 @@ pub struct AppState {
     /// What identifies the colourer's set (`Syntaxes::identity`), told with
     /// the names. `None` until then, and nothing kept is drawn before it.
     syntaxes_identity: Option<u64>,
+    /// The user's definitions are to be read again (`sync_syntaxes`), and
+    /// whether the colourer is reading them now.
+    syntaxes_due: bool,
+    syntaxes_loading: bool,
+    user_folders: UserFolders,
     /// The last warnings said of the user's syntaxes, not to say them twice.
     syntax_warnings: Vec<String>,
     /// Colours kept from the last run for files not yet opened in this one;
@@ -1365,6 +1381,9 @@ impl Default for AppState {
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             syntaxes_identity: None,
+            syntaxes_due: false,
+            syntaxes_loading: false,
+            user_folders: UserFolders { root: crate::user::dir(), found: None, moved: Default::default() },
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
@@ -1851,7 +1870,7 @@ impl AppState {
             .iter()
             .map(|caret| {
                 let (from, to) = caret.range();
-                match expand::grow(&doc.text, from, to, &separators, tab_width, holding) {
+                match expand::grow(&doc.text, from, to, &separators, tab_width, holding, &|at| doc.place_of(at)) {
                     Some((start, end)) => Caret { anchor: start, cursor: end, goal_col: None, primary: caret.primary },
                     None => *caret,
                 }
@@ -2528,25 +2547,94 @@ impl AppState {
         self.windows.iter().any(|win| win.tree.covered(path))
     }
 
-    /// The user folder itself, always: it is one directory, so one watch, and
-    /// it is what makes a keymap or a folder list edited from anywhere — this
-    /// editor, another one, a script — take effect without a restart.
+    /// The user folder and every folder inside it, always: it is what makes a
+    /// keymap, a syntax or a folder list edited from anywhere — this editor,
+    /// another one, a script — take effect without a restart.
+    ///
+    /// Followed to the bottom, the one exception to never doing it: it is small,
+    /// and people sort what they drop in into folders of their own. One watch a
+    /// folder, so it is the same wherever folders are looked at instead.
     fn sync_user_watches(&mut self, w: &Workers) {
-        // The folder and the folders inside it, named one by one: the
-        // preferences are in `settings/`, the geometry and the schemes in
-        // `theme/`, the maps in `shortcuts/`, the context menus in `menus/`,
-        // and watches here are never recursive. A handful of known directories
-        // is a handful of watches, not a walk. `session/` is here for
-        // `folders.json`: the list of projects is edited like any other file
-        // of the user's, and it takes effect without a restart.
-        let dirs: Vec<PathBuf> = crate::user::dir()
-            .into_iter()
-            .flat_map(|dir| {
-                std::iter::once(dir.clone())
-                    .chain(crate::user::WATCHED.iter().map(move |folder| dir.join(folder)))
-            })
-            .collect();
-        self.sync_watches(WatchScope::User, dirs, Vec::new(), w);
+        let Some(root) = self.user_folders.root.clone() else { return };
+        // Named besides what was found: one of them may not be there yet.
+        let named = crate::user::WATCHED.iter().map(|folder| root.join(folder));
+        let found = self.user_folders.found.iter().flatten().cloned();
+        let dirs: std::collections::BTreeSet<PathBuf> = std::iter::once(root.clone()).chain(named).chain(found).collect();
+        self.sync_watches(WatchScope::User, dirs.into_iter().collect(), Vec::new(), w);
+        // Asked once they are watched, so what is made meanwhile is seen.
+        w.fs.folders_in(root);
+    }
+
+    /// What came, went or was replaced inside the user folder may be a folder.
+    fn user_folders_touched(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)], w: &Workers) {
+        let Some(root) = self.user_folders.root.clone() else { return };
+        let mut is_asked = false;
+        for (path, touch) in touched {
+            let Ok(within) = path.strip_prefix(&root) else { continue };
+            let Some(folder) = within.components().next().map(|first| root.join(first)) else { continue };
+            // The editor's own memory is written all the time, and never in folders.
+            if within.starts_with(crate::user::SESSION_DIR) || crate::user::user_file(path).is_some() {
+                continue;
+            }
+            // Beside the folders what is only written to is a file, `log.txt` the most.
+            if *path == folder && *touch == crate::workers::lsp::Touch::Changed {
+                continue;
+            }
+            // The files in one that came or went whole are not named.
+            self.user_folders.moved.insert(folder);
+            is_asked = true;
+        }
+        if is_asked {
+            w.fs.folders_in(root);
+        }
+    }
+
+    /// One of the user's files went, or goes by another name.
+    fn user_file_moved(&mut self, path: &Path, w: &Workers) {
+        use crate::user::UserFile;
+        match crate::user::user_file(path) {
+            None => {}
+            Some(kind @ (UserFile::Syntaxes | UserFile::ColorScheme)) => self.reload_user_file(kind, w),
+            // One of its name in a folder may answer now, whatever was read of it
+            // before. With none, what was read stands: it may be a save half done.
+            Some(_) => {
+                let Some(root) = self.user_folders.root.clone() else { return };
+                let Some(folder) = path.strip_prefix(&root).ok().and_then(|within| within.components().next()) else { return };
+                self.user_marks.retain(|held, _| held.file_name() != path.file_name());
+                self.user_folders.moved.insert(root.join(folder));
+                w.fs.folders_in(root);
+            }
+        }
+    }
+
+    /// The folders inside the user folder as they are now, and the files of ours
+    /// in them. New folders are watched and asked about again, until there is
+    /// nothing in them that is not; then what moved is read.
+    fn user_folders_found(&mut self, found: Vec<PathBuf>, files: Vec<PathBuf>, w: &Workers) {
+        use crate::user::UserFile;
+        let folders = &mut self.user_folders;
+        if folders.found.as_ref() != Some(&found) {
+            folders.found = Some(found);
+            self.sync_user_watches(w);
+            return;
+        }
+        let Some(root) = folders.root.clone() else { return };
+        let moved = std::mem::take(&mut folders.moved);
+        for (folder, kind) in [(crate::user::SYNTAXES_DIR, UserFile::Syntaxes), (crate::user::color_scheme::DIR, UserFile::ColorScheme)] {
+            if moved.contains(&root.join(folder)) {
+                self.reload_user_file(kind, w);
+            }
+        }
+        if moved.contains(&root.join(crate::user::FONTS_DIR)) && self.font_faces.as_ref().is_some_and(|(wanted, _)| !wanted.is_none()) {
+            self.font_faces = None;
+        }
+        // Each answered only if it holds something else than what was read of it.
+        for path in files {
+            if moved.iter().any(|folder| path.starts_with(folder)) && !self.is_saving(&path) {
+                let known = self.user_marks.get(&path).copied();
+                w.fs.check_file(path, self.reads_binaries(), None, known);
+            }
+        }
     }
 
     /// A file open in a tab follows what is on disk whether or not the sidebar
@@ -3137,6 +3225,8 @@ impl AppState {
                 if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
                     doc.gone = true;
                 }
+                // What it said went with it, and what it stood in for is back.
+                self.user_file_moved(&path, w);
             }
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
@@ -3297,6 +3387,7 @@ impl AppState {
                 });
             }
             Action::SyntaxesListed { names, identity, warnings } => {
+                self.syntaxes_loading = false;
                 self.say_syntax_warnings(warnings);
                 self.syntax_names = names;
                 self.syntaxes_identity = identity;
@@ -3353,11 +3444,18 @@ impl AppState {
             Action::Fold { tab, at, how } => self.fold(tab, at, how, w),
             Action::BlocksFound { doc, version, view, blocks } => {
                 if self.docs.get(doc).is_some_and(|doc| doc.version == version) && self.views.get(&view).is_some_and(|view| view.doc == doc) {
-                    self.refold(view, |folds, text, version, _| {
+                    self.refold(view, |folds, text, version, tab_width| {
                         for (head, end) in blocks {
                             // Two carets may have been in one block.
-                            if folds.fold_at(head).is_none() {
-                                folds.fold_told(text, version, head, end);
+                            if folds.fold_at(head).is_some() {
+                                continue;
+                            }
+                            // One nobody closed goes to the end of the file, and
+                            // there the indentation knows better.
+                            let unclosed = crate::syntax::blocks::last_line(text, head, text.len_lines()) == Some(end);
+                            match fold::extent(text, tab_width, head) {
+                                Some(read) if unclosed || end <= read => folds.fold(text, version, head, read),
+                                _ => folds.fold_told(text, version, head, end),
                             }
                         }
                     });
@@ -3579,6 +3677,7 @@ impl AppState {
             // ---- worker replies ------------------------------------------
             Action::FontRead { wanted, faces } => self.font_read(wanted, faces),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
+            Action::UserFoldersFound { folders, files } => self.user_folders_found(folders, files, w),
             Action::DirListed { path, listing } => {
                 let missing = listing.is_missing();
                 let was = self.tree_cache.listing(&path).is_some_and(|listing| listing.is_missing());
@@ -4638,9 +4737,8 @@ impl AppState {
     fn save_language_tool(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::language_tool_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::language_tool_path(), &text),
             Err(err) => {
                 task.fail(format!("language-tool.json: {err}"));
             }
@@ -4655,9 +4753,8 @@ impl AppState {
     fn save_ignored_words(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::ignored_words_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::ignored_words_path(), &text),
             Err(err) => {
                 task.fail(format!("language-tool-ignore.json: {err}"));
             }
@@ -4668,9 +4765,8 @@ impl AppState {
     fn save_skipped_files(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::skipped_files_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::skipped_files_path(), &text),
             Err(err) => {
                 task.fail(format!("session/language-tool.json: {err}"));
             }
@@ -5508,6 +5604,8 @@ impl AppState {
         if from == to {
             return;
         }
+        self.user_file_moved(from, w);
+        self.user_file_moved(to, w);
         // The sidebar first, because it is true whether or not anything under
         // the moved path is open: a folder renamed while it was expanded must
         // not fold itself up, and a root that was renamed is still a root.
@@ -6537,12 +6635,12 @@ impl AppState {
         // What a server knows folds beside what the indentation says: a run of
         // imports, a comment.
         let doc = self.views.get(&tab).and_then(|view| self.docs.get(view.doc));
-        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)));
+        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)), doc.is_some_and(|doc| fold::cut_short(&doc.text, self.tab_width(doc), line).is_some_and(|head| doc.opens_by_scope(head))));
         let lines: Vec<_> = lines.into_iter().map(told).collect();
         // Those only the colourer can find the block of.
         let mut by_scope = Vec::new();
         self.refold(tab, |folds, text, version, tab_width| {
-            for (line, block, opens) in lines {
+            for (line, block, opens, short) in lines {
                 // A line already folded, or hidden inside a fold, names that
                 // fold: the arrow in the gutter and a caret parked on a head
                 // both mean "this one".
@@ -6557,6 +6655,10 @@ impl AppState {
                     continue;
                 }
                 if folded {
+                    continue;
+                }
+                if short && block.is_none() {
+                    by_scope.push(line);
                     continue;
                 }
                 // The block this line heads, or — with the caret out in the
@@ -7110,7 +7212,8 @@ fn trailing_blanks(doc: &Document) -> Vec<Edit> {
         while from > start && matches!(text.char(from - 1), ' ' | '\t') {
             from -= 1;
         }
-        if from == end {
+        // In a string they are part of what it says.
+        if from == end || doc.is_in_string(end - 1) {
             continue;
         }
         edits.push(Edit {
@@ -7315,7 +7418,7 @@ fn tag_at(text: &Rope, open: usize) -> Option<Tag> {
 /// Bounded by `budget` characters, and by nothing else: an unclosed `<div>` at
 /// the top of a large file is a search that finds nothing however far it runs,
 /// and this is a frame's work.
-fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize, in_text: bool, place: brackets::Places<'_>) -> Option<(usize, usize)> {
     let len = text.len_chars();
     let stop = (from + budget).min(len);
     let mut index = from;
@@ -7323,7 +7426,7 @@ fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Opt
     let mut depth = 1i32;
     while index < stop {
         let Some(c) = chars.next() else { break };
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             index += 1;
             continue;
         }
@@ -7351,15 +7454,16 @@ fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Opt
 /// The same question backwards: where the `<name>` that `</name>` at `from`
 /// closes is. `from` is the `<` of the closing tag, so the search starts
 /// before it.
-fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize, place: brackets::Places<'_>) -> Option<(usize, usize)> {
     let stop = from.saturating_sub(budget);
+    let in_text = place(from) == Some(brackets::Place::Text);
     let mut index = from;
     let mut chars = text.chars_at(from);
     let mut depth = 1i32;
     while index > stop {
         let Some(c) = chars.prev() else { break };
         index -= 1;
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             continue;
         }
         let Some(tag) = tag_at(text, index) else {
@@ -7411,7 +7515,7 @@ fn echoes(carets: &[Caret], names: &[tab::TagNames]) -> Vec<Caret> {
 /// Nothing is marked for a caret out among the attributes — the marking says
 /// "this name answers that one", which is a sentence about names — and nothing
 /// for a tag that answers itself, which has no partner to point at.
-pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize), (usize, usize))> {
+pub fn tag_pair(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<((usize, usize), (usize, usize))> {
     let at = at.min(text.len_chars());
     // Back to the `<` this tag starts with. A `>` on the way is the end of the
     // tag before it: the caret is in text, not in a tag.
@@ -7435,9 +7539,9 @@ pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize)
     }
     let here = (tag.name_start, tag.name_end);
     let there = if tag.closing {
-        opening_tag_before(text, open, &tag.name, budget)?
+        opening_tag_before(text, open, &tag.name, budget, place)?
     } else {
-        closing_tag_after(text, tag.end, &tag.name, budget)?
+        closing_tag_after(text, tag.end, &tag.name, budget, place(open) == Some(brackets::Place::Text), place)?
     };
     Some((here, there))
 }
@@ -7447,9 +7551,10 @@ pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize)
 ///
 /// Bounded by `budget` characters back, so an unclosed tag far above costs a
 /// keystroke rather than the file.
-fn unclosed_tag_before(text: &Rope, at: usize, budget: usize) -> Option<String> {
+fn unclosed_tag_before(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<String> {
     let at = at.min(text.len_chars());
     let stop = at.saturating_sub(budget);
+    let in_text = at.checked_sub(1).and_then(place) == Some(brackets::Place::Text);
     let mut index = at;
     let mut chars = text.chars_at(index);
     // The closing tags passed on the way back, innermost last: each one spends
@@ -7458,7 +7563,7 @@ fn unclosed_tag_before(text: &Rope, at: usize, budget: usize) -> Option<String> 
     while index > stop {
         let Some(c) = chars.prev() else { break };
         index -= 1;
-        if c != '<' {
+        if c != '<' || !brackets::belongs(place, index, in_text) {
             continue;
         }
         let Some(tag) = tag_at(text, index) else {
@@ -8140,17 +8245,23 @@ where
     serde_json::from_value(serde_json::Value::Object(map)).ok()
 }
 
+/// What comments are written with where `first..=last` starts to say something:
+/// a selection is one language, that of its first line with anything on it.
+fn comments_of(doc: &Document, first: usize, last: usize) -> std::borrow::Cow<'_, crate::syntax::Comments> {
+    let is_text = |line: &usize| doc.text.line(*line).chars().any(|c| !c.is_whitespace());
+    doc.comments_on((first..=last).find(is_text).unwrap_or(first))
+}
+
 fn comment_shape(
     doc: &Document,
     first: usize,
     last: usize,
-    prefix: Option<&str>,
-    block: Option<(&str, &str)>,
-    margin: bool,
+    comments: &crate::syntax::Comments,
     limit: usize,
 ) -> Option<CommentShape> {
     let text = &doc.text;
-    let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, prefix.is_some(), block.is_some());
+    let block = comments.pair();
+    let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, !comments.line.is_empty(), block.is_some());
     // And what it takes to be one comment spanning the lot: the first line
     // opens, the last closes, and neither marker appears anywhere else. Counted
     // rather than assumed, because two comments on separate lines open and
@@ -8168,14 +8279,11 @@ fn comment_shape(
         if lines > limit {
             return None;
         }
-        let indent = match margin {
-            true => 0,
-            false => body.chars().take_while(|c| c.is_whitespace()).count(),
+        let at: String = match comments.line_at_margin {
+            true => body.to_string(),
+            false => body.trim_start().to_string(),
         };
-        let at: String = body.chars().skip(indent).collect();
-        if let Some(prefix) = prefix {
-            all_prefixed &= at.starts_with(prefix);
-        }
+        all_prefixed &= comments.marker_on(&at).is_some();
         if let Some((open, close)) = block {
             all_wrapped &= unwrapped_block(at.trim(), open, close).is_some();
             let at = at.trim();
@@ -8201,6 +8309,23 @@ fn comment_shape(
     })
 }
 
+fn begins_comment(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
+    let (start, end) = caret.range();
+    let line = doc.text.char_to_line(start);
+    let (from, to) = doc.line_range(line);
+    matches!(op, EditOp::ToggleComment | EditOp::ToggleBlockComment)
+        && last_line_of(&doc.text, start, end) == line
+        && doc.text.slice(from..to).chars().all(char::is_whitespace)
+}
+
+/// A comment to write in on a line with nothing on it, the caret inside.
+fn begin_comment(doc: &Document, line: usize, at_margin: bool, open: &str, close: &str) -> (Vec<Edit>, usize) {
+    let (start, end) = doc.line_range(line);
+    let at = if at_margin { start } else { end };
+    let edit = Edit { start: at, removed: String::new(), inserted: format!("{open}{close}") };
+    (vec![edit], at + open.chars().count())
+}
+
 /// Comment the lines a caret touches with the language's block markers.
 ///
 /// Two callers and two shapes, which is what `whole` says. Ctrl+/ in a language
@@ -8219,38 +8344,22 @@ fn comment_shape(
 fn block_comment(
     doc: &Document,
     caret: &Caret,
-    (open, close): &(String, String),
     whole: bool,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
     let first = text.char_to_line(sel_start.min(text.len_chars()));
     let last = last_line_of(text, sel_start.min(text.len_chars()), sel_end.min(text.len_chars()));
-    let (open, close) = (open.trim(), close.trim());
-
-    // The other kind of comment, when the language has one. Lines already
-    // carrying its marker are *converted* rather than wrapped a second time:
-    // `// a` becomes `/* a */`, not `/* // a */`, which is the same thing the
-    // line toggle does with a wrapped line and is what asking for the other
-    // style means.
-    let line_prefix = doc
-        .syntax_rules
-        .as_deref()
-        .and_then(|rules| rules.line_comment.as_deref())
-        .map(str::trim_end)
-        .filter(|prefix| !prefix.is_empty());
-    let margin = doc
-        .syntax_rules
-        .as_deref()
-        .is_some_and(|rules| rules.line_comment_at_margin);
+    let comments = comments_of(doc, first, last);
+    let (open, close) = comments.pair()?;
 
     // Uncomment only when every line that has anything on it is already a
     // comment — each one its own, or all of them one — so a half-commented
     // selection comments the rest rather than unwrapping the ones that were
     // done.
-    let shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
+    let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
     if shape == CommentShape::Nothing {
-        return None;
+        return begins_comment(&EditOp::ToggleBlockComment, doc, caret).then(|| begin_comment(doc, first, false, &format!("{open} "), &format!(" {close}")));
     }
 
     // Which lines have anything on them, because the markers go on the first
@@ -8285,10 +8394,11 @@ fn block_comment(
             // one thing the user asked for once.
             CommentShape::Lines | CommentShape::Plain | CommentShape::Nothing => {
                 let bare = match shape {
-                    CommentShape::Lines => line_prefix
-                        .and_then(|prefix| inner.strip_prefix(prefix))
-                        .unwrap_or(inner)
-                        .trim_start(),
+                    // `// a` becomes `/* a */`, and not `/* // a */`.
+                    CommentShape::Lines => {
+                        let marked = comments.marker_on(inner).unwrap_or(0);
+                        inner[inner.char_indices().nth(marked).map_or(inner.len(), |(at, _)| at)..].trim_start()
+                    }
                     _ => inner,
                 };
                 match (whole, opening, closing) {
@@ -8358,27 +8468,20 @@ fn enclosing_comment(
     if !matches!(op, EditOp::ToggleBlockComment) {
         return None;
     }
-    let rules = doc.syntax_rules.as_deref()?;
-    let (open, close) = rules.block_comment.as_ref()?;
-    let (open, close) = (open.trim(), close.trim());
-    let prefix = rules
-        .line_comment
-        .as_deref()
-        .map(str::trim_end)
-        .filter(|prefix| !prefix.is_empty());
-    let margin = rules.line_comment_at_margin;
     let len = doc.text.len_chars();
     let first = doc.text.char_to_line(start.min(len));
     let last = last_line_of(&doc.text, start.min(len), end.min(len));
+    let comments = comments_of(doc, first, last);
+    let (open, close) = comments.pair()?;
     // Lines that are already a comment of some kind answer for themselves.
-    let here = comment_shape(doc, first, last, prefix, Some((open, close)), margin, usize::MAX)?;
+    let here = comment_shape(doc, first, last, &comments, usize::MAX)?;
     if here != CommentShape::Plain {
         return None;
     }
     let (top, bottom) = enclosing_block(doc, first, last, open, close, scan)?;
     // It only proposed a range; this is what says it is really one comment, so
     // a wrong guess costs nothing.
-    let found = comment_shape(doc, top, bottom, prefix, Some((open, close)), margin, usize::MAX);
+    let found = comment_shape(doc, top, bottom, &comments, usize::MAX);
     (found == Some(CommentShape::Wrapped))
         .then(|| (doc.line_range(top).0, doc.line_range(bottom).1))
 }
@@ -8536,7 +8639,9 @@ fn dedent_on_type(
         true => "\t".to_string(),
         false => " ".repeat(tab_width),
     };
-    let want = dedented_to(doc, rules, line, &step)?;
+    let closing = probe.trim_start().chars().next().unwrap_or_default();
+    let want = opener_line(doc, line_start + width, closing).map(|line| line_indent(doc, line));
+    let want = want.or_else(|| dedented_to(doc, rules, line, &step))?;
     if want == indent {
         return None;
     }
@@ -8550,6 +8655,18 @@ fn dedent_on_type(
         shift,
     ))
 }
+
+/// The line of the bracket that a closer written at `at` would answer, where
+/// the colours reach it: a brace in some string above would be taken for it.
+fn opener_line(doc: &Document, at: usize, close: char) -> Option<usize> {
+    let open = opener_of(close)?;
+    let place = |at: usize| doc.place_of(at);
+    let found = brackets::opener_before(&doc.text, at, (open, close), DEDENT_SCAN, &place).filter(|at| place(*at).is_some())?;
+    Some(doc.text.char_to_line(found))
+}
+
+/// How far back the opener of a bracket typed at the start of a line is looked for.
+const DEDENT_SCAN: usize = 100_000;
 
 /// Where a line that closes a block belongs: level with the line that opened
 /// it, or one step in from the line above.
@@ -8947,7 +9064,9 @@ fn apply_at_carets(
         // and per caret: `line_scoped` is what separates a selection that
         // shifts its lines from one a tab stop simply replaces. Not for what
         // leaves no such place: lines deleted, joined, sorted or dragged past.
+        // Nor for a comment begun on an empty line, which the caret goes into.
         let keeps = line_scoped(op, doc, &caret)
+            && !begins_comment(op, doc, &caret)
             && !matches!(op, EditOp::DeleteLines | EditOp::JoinLines | EditOp::SortLines | EditOp::Transpose(_));
         // A selection typed over with a bracket or quote is wrapped, and stays
         // selected inside the pair, so a second one wraps it again.
@@ -9189,6 +9308,10 @@ fn closer_of(open: char) -> Option<char> {
     }
 }
 
+fn opener_of(close: char) -> Option<char> {
+    ['(', '[', '{'].into_iter().find(|open| closer_of(*open) == Some(close))
+}
+
 /// What a view of composed text is drawn with: nothing to point at in one, and
 /// no room to spare.
 fn composed_prefs(wrap: bool) -> crate::user::session::ViewPrefs {
@@ -9224,7 +9347,7 @@ fn quote_open_before(text: &Rope, at: usize, c: char) -> bool {
 ///
 /// Read off the text, as `auto_close_tags` is: a quote is inside a string when
 /// an odd number of unescaped ones stand before it on its line.
-fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str) -> Option<(Vec<Edit>, usize)> {
+fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str, place: brackets::Places<'_>) -> Option<(Vec<Edit>, usize)> {
     let c = single_char(typed)?;
     let len = text.len_chars();
     let insert = |at: usize, what: String| Edit { start: at, removed: String::new(), inserted: what };
@@ -9248,6 +9371,10 @@ fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str) -> Option<(V
         if prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || matches!(p, '"' | '\'' | '`') || (c == '\'' && matches!(p, '<' | '&'))) {
             return None;
         }
+    }
+    // A closer with no opener is what this one was missing.
+    if !quote && next == Some(close) && brackets::opener_before(text, start, (c, close), DEDENT_SCAN, place).is_none() {
+        return None;
     }
     let free = next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | '>' | ';' | ',' | ':'));
     free.then(|| (vec![insert(start, format!("{c}{close}"))], start + 1))
@@ -9305,7 +9432,7 @@ fn build_edits(
             // rather than typed out again. Asked from the `<`, so the two
             // characters being finished are not themselves read as a tag.
             let finishing = (typed && s == "/" && sel_start > 0 && text.char(sel_start - 1) == '<')
-                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan))
+                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan, &|at| doc.place_of(at)))
                 .flatten();
             if let Some(name) = finishing {
                 let inserted = format!("/{name}>");
@@ -9321,7 +9448,7 @@ fn build_edits(
             }
             if auto.pairs
                 && matches!(op, EditOp::Insert(_))
-                && let Some(paired) = pair_on_type(text, sel_start, sel_end, s)
+                && let Some(paired) = pair_on_type(text, sel_start, sel_end, s, &|at| doc.place_of(at))
             {
                 return Some(paired);
             }
@@ -9531,7 +9658,7 @@ fn build_edits(
             let line = text.char_to_line(sel_start);
             let (line_start, line_end) = doc.line_range(line);
             // Only what is left of the caret: the rest goes down with the line.
-            let indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
+            let mut indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
             let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
@@ -9558,6 +9685,13 @@ fn build_edits(
             // if the `{` is above the caret and does not if it is below it.
             let before: String = text.slice(line_start..sel_start).chars().collect();
             let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().collect();
+            // Under a comment whose lines start with a star, level with its opener.
+            let body = before.trim();
+            if rules.is_some() && body.starts_with('*') && indent.ends_with(' ')
+                && doc.comments_on(line).pair().is_some_and(|(_, close)| body.ends_with(close))
+            {
+                indent.pop();
+            }
             // And about the line above, which is what says whether this line's
             // indent was hung on it by a braceless `if` — one line, and only
             // when there is one, so this is a lookup and not a walk.
@@ -9574,6 +9708,15 @@ fn build_edits(
                     step: &step,
                 })
             });
+
+            // Between a bracket and its own closer there is a block to open, also
+            // where the language says nothing of that bracket.
+            let between = rules.is_some_and(|rules| !rules.text_scope && !rules.is_unindented(&before))
+                && before.trim_end().chars().next_back().is_some_and(|open| {
+                    let named = open == '{' || auto.brackets && matches!(open, '(' | '[');
+                    named && closer_of(open).is_some_and(|close| trailing.trim_start().starts_with(close))
+                });
+            let deeper = deeper.or_else(|| between.then(|| format!("{indent}{step}")));
 
             // A list item carries its marker down — a bullet, the next number,
             // a quote, an unticked box — and in prose it beats what the
@@ -9649,7 +9792,7 @@ fn build_edits(
                 && deeper
                     .as_deref()
                     .is_some_and(|new| new.chars().count() > indent.chars().count());
-            if opened && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start())) {
+            if opened && (between || rules.is_some_and(|rules| rules.closes_block(trailing.trim_start()))) {
                 inserted.push_str(doc.line_ending.as_str());
                 inserted.push_str(&indent);
             }
@@ -10021,42 +10164,15 @@ fn build_edits(
         }
 
         EditOp::ToggleComment => {
-            // What *this* language calls a comment, out of the
-            // `.tmPreferences` the colourer resolved for it — three hundred
-            // languages rather than the seventeen `Language::line_comment` has
-            // an answer for.
-            //
-            // A language that has answered wins outright, **including when what
-            // it has is a block comment and no line comment**. The fallback may
-            // not be consulted for the line token alone and then talk over the
-            // language about the rest: `Language::Css` used to sit in the `//`
-            // row of that table, `//` is not a comment in CSS at any point, and
-            // that is exactly the shape of the mistake — the table knowing less
-            // and being asked anyway. It is for a document nothing has answered
-            // about yet: the frames before the first colours arrive, and a
-            // composed document, which is several languages and has no single
-            // answer.
-            let rules = doc
-                .syntax_rules
-                .as_deref()
-                .filter(|rules| rules.line_comment.is_some() || rules.block_comment.is_some());
-            let line_token = match rules {
-                Some(rules) => rules.line_comment.as_deref(),
-                None => doc.language.line_comment(),
-            };
+            let first = text.char_to_line(sel_start);
+            let last = last_line_of(text, sel_start, sel_end);
+            let comments = comments_of(doc, first, last);
             // A language with no line comment at all — CSS, every XML dialect —
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
-            let Some(prefix) = line_token else {
-                return block_comment(doc, caret, rules?.block_comment.as_ref()?, false);
+            let Some(prefix) = comments.prefix() else {
+                return block_comment(doc, caret, false);
             };
-            // Sublime writes the trailing space into the token itself (`"// "`)
-            // and this editor's own table does not (`"//"`), so the token is
-            // trimmed to recognise a comment and spaced to write one. Never
-            // both: `"//  "` on every toggle would walk the text right.
-            let prefix = prefix.trim_end();
-            let first = text.char_to_line(sel_start);
-            let last = last_line_of(text, sel_start, sel_end);
 
             // Uncomment only if every non-blank line is already commented.
             // Fixed-form Fortran's marker is a `C` in column one and is nothing
@@ -10064,8 +10180,7 @@ fn build_edits(
             // inside the tab a recipe line starts with. Everywhere else the
             // marker follows the code, which is what a reader of the diff
             // expects. `TM_COMMENT_DISABLE_INDENT` is the language saying which.
-            let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
-            let column = |body: &str| match margin {
+            let column = |body: &str| match comments.line_at_margin {
                 true => 0,
                 false => body.chars().take_while(|c| c.is_whitespace()).count(),
             };
@@ -10074,12 +10189,10 @@ fn build_edits(
             // because a selection that is wrapped in the *other* style is
             // converted rather than commented twice — the same swap the block
             // toggle makes the other way.
-            let block = rules
-                .and_then(|rules| rules.block_comment.as_ref())
-                .map(|(open, close)| (open.trim(), close.trim()));
-            let shape = comment_shape(doc, first, last, Some(prefix), block, margin, usize::MAX)?;
+            let block = comments.pair();
+            let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
             if shape == CommentShape::Nothing {
-                return None;
+                return begins_comment(op, doc, caret).then(|| begin_comment(doc, first, comments.line_at_margin, &format!("{prefix} "), ""));
             }
 
             let mut edits = Vec::new();
@@ -10100,7 +10213,7 @@ fn build_edits(
                 let (removed, inserted) = match shape {
                     CommentShape::Lines => {
                         let rest: String = body.chars().skip(indent).collect();
-                        let mut n = prefix.chars().count();
+                        let mut n = comments.marker_on(&rest)?;
                         if rest.chars().nth(n) == Some(' ') {
                             n += 1;
                         }
@@ -10151,7 +10264,7 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?, true);
+            return block_comment(doc, caret, true);
         }
 
         EditOp::SwapQuotes => {
@@ -10360,7 +10473,7 @@ fn build_edits(
         // catch-all that would swallow a real op somebody forgot.
         EditOp::Fill(_) => return None,
         EditOp::CloseTag => {
-            let name = unclosed_tag_before(text, sel_start, tags.scan)?;
+            let name = unclosed_tag_before(text, sel_start, tags.scan, &|at| doc.place_of(at))?;
             let inserted = format!("</{name}>");
             let after = sel_start + inserted.chars().count();
             (

@@ -55,8 +55,8 @@ pub enum WatchScope {
     /// a write to that file, and without this the status line goes on naming
     /// the branch you were on until something else happens to ask.
     Repos,
-    /// The user folder: one directory, watched for the whole run, so a config
-    /// file edited anywhere takes effect without a restart.
+    /// The user folder and every folder inside it, watched for the whole run,
+    /// so a file edited anywhere takes effect without a restart.
     User,
 }
 
@@ -83,6 +83,8 @@ impl WatchScope {
 
 pub enum FsRequest {
     ListDir(PathBuf),
+    /// Every folder inside this one: the user folder, which is followed whole.
+    FoldersIn(PathBuf),
     /// Read a file into a tab. `binary` says whether a file with a NUL in it
     /// is wanted anyway — the answer is a preference, and it is passed with the
     /// request rather than checked here so that a 4GB disk image nobody asked
@@ -328,6 +330,10 @@ impl Drop for Quiet {
 impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
         let _ = self.tree.send(FsRequest::ListDir(path));
+    }
+    /// Answered once what was asked to be watched before it is.
+    pub fn folders_in(&self, root: PathBuf) {
+        let _ = self.tree.send(FsRequest::FoldersIn(root));
     }
     pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool) {
         let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding, config });
@@ -834,6 +840,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     }
                 }
                 FsRequest::ListDir(path) => lanes.send(disk_of(&path), FsRequest::ListDir(path)),
+                FsRequest::FoldersIn(root) => lanes.send(disk_of(&root), FsRequest::FoldersIn(root)),
                 FsRequest::GitHead(dir) => lanes.send(disk_of(&dir), FsRequest::GitHead(dir)),
                 FsRequest::FindProject { path, language } => lanes.send(disk_of(&path), FsRequest::FindProject { path, language }),
                 req @ FsRequest::Probe { .. } => lanes.send(pointer.clone(), req),
@@ -1268,6 +1275,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<PathBuf> = Vec::new();
+        let mut within: Option<PathBuf> = None;
         // Dropped, which is the answer, once this burst is through.
         let mut quieted: Vec<Sender<()>> = Vec::new();
         let mut rearm = false;
@@ -1282,6 +1290,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                         listings.push(path);
                     }
                 }
+                FsRequest::FoldersIn(root) => within = Some(root),
                 FsRequest::Watch { scope, dirs, files } => {
                     if scope == WatchScope::Docs {
                         let _turn = take(&turn);
@@ -1407,6 +1416,14 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 list_dir(&path)
             };
             let _ = actions.send(Action::DirListed { path, listing });
+        }
+        if let Some(root) = within {
+            let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = {
+                let _turn = take(&turn);
+                crate::user::everything_in(&root).into_iter().partition(|path| path.is_dir())
+            };
+            let files = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
+            let _ = actions.send(Action::UserFoldersFound { folders, files });
         }
     }
 }
@@ -1608,6 +1625,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 }
                 // Listings and watches belong to the tree thread.
                 FsRequest::ListDir(_)
+                | FsRequest::FoldersIn(_)
                 | FsRequest::Watch { .. }
                 | FsRequest::Rewatch
                 | FsRequest::Check
