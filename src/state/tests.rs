@@ -17397,7 +17397,7 @@ fn main(el: DOMElement)
             shown.until("read with it", |shown| shown.state.scheme_wanted.is_some());
             shown.settle();
             shown.state.scheme_wanted = None;
-            std::fs::remove_file(&custom).unwrap();
+            crate::workers::delete::file(&custom).unwrap();
             shown.until("read without it", |shown| shown.state.scheme_wanted.is_some());
             shown.settle();
 
