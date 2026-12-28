@@ -3444,11 +3444,18 @@ impl AppState {
             Action::Fold { tab, at, how } => self.fold(tab, at, how, w),
             Action::BlocksFound { doc, version, view, blocks } => {
                 if self.docs.get(doc).is_some_and(|doc| doc.version == version) && self.views.get(&view).is_some_and(|view| view.doc == doc) {
-                    self.refold(view, |folds, text, version, _| {
+                    self.refold(view, |folds, text, version, tab_width| {
                         for (head, end) in blocks {
                             // Two carets may have been in one block.
-                            if folds.fold_at(head).is_none() {
-                                folds.fold_told(text, version, head, end);
+                            if folds.fold_at(head).is_some() {
+                                continue;
+                            }
+                            // One nobody closed goes to the end of the file, and
+                            // there the indentation knows better.
+                            let unclosed = crate::syntax::blocks::last_line(text, head, text.len_lines()) == Some(end);
+                            match fold::extent(text, tab_width, head) {
+                                Some(read) if unclosed || end <= read => folds.fold(text, version, head, read),
+                                _ => folds.fold_told(text, version, head, end),
                             }
                         }
                     });
@@ -6628,12 +6635,12 @@ impl AppState {
         // What a server knows folds beside what the indentation says: a run of
         // imports, a comment.
         let doc = self.views.get(&tab).and_then(|view| self.docs.get(view.doc));
-        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)));
+        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)), doc.is_some_and(|doc| fold::cut_short(&doc.text, self.tab_width(doc), line).is_some_and(|head| doc.opens_by_scope(head))));
         let lines: Vec<_> = lines.into_iter().map(told).collect();
         // Those only the colourer can find the block of.
         let mut by_scope = Vec::new();
         self.refold(tab, |folds, text, version, tab_width| {
-            for (line, block, opens) in lines {
+            for (line, block, opens, short) in lines {
                 // A line already folded, or hidden inside a fold, names that
                 // fold: the arrow in the gutter and a caret parked on a head
                 // both mean "this one".
@@ -6648,6 +6655,10 @@ impl AppState {
                     continue;
                 }
                 if folded {
+                    continue;
+                }
+                if short && block.is_none() {
+                    by_scope.push(line);
                     continue;
                 }
                 // The block this line heads, or — with the caret out in the
@@ -8297,6 +8308,23 @@ fn comment_shape(
     })
 }
 
+fn begins_comment(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
+    let (start, end) = caret.range();
+    let line = doc.text.char_to_line(start);
+    let (from, to) = doc.line_range(line);
+    matches!(op, EditOp::ToggleComment | EditOp::ToggleBlockComment)
+        && last_line_of(&doc.text, start, end) == line
+        && doc.text.slice(from..to).chars().all(char::is_whitespace)
+}
+
+/// A comment to write in on a line with nothing on it, the caret inside.
+fn begin_comment(doc: &Document, line: usize, at_margin: bool, open: &str, close: &str) -> (Vec<Edit>, usize) {
+    let (start, end) = doc.line_range(line);
+    let at = if at_margin { start } else { end };
+    let edit = Edit { start: at, removed: String::new(), inserted: format!("{open}{close}") };
+    (vec![edit], at + open.chars().count())
+}
+
 /// Comment the lines a caret touches with the language's block markers.
 ///
 /// Two callers and two shapes, which is what `whole` says. Ctrl+/ in a language
@@ -8330,7 +8358,7 @@ fn block_comment(
     // done.
     let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
     if shape == CommentShape::Nothing {
-        return None;
+        return begins_comment(&EditOp::ToggleBlockComment, doc, caret).then(|| begin_comment(doc, first, false, &format!("{open} "), &format!(" {close}")));
     }
 
     // Which lines have anything on them, because the markers go on the first
@@ -8610,7 +8638,9 @@ fn dedent_on_type(
         true => "\t".to_string(),
         false => " ".repeat(tab_width),
     };
-    let want = dedented_to(doc, rules, line, &step)?;
+    let closing = probe.trim_start().chars().next().unwrap_or_default();
+    let want = opener_line(doc, line_start + width, closing).map(|line| line_indent(doc, line));
+    let want = want.or_else(|| dedented_to(doc, rules, line, &step))?;
     if want == indent {
         return None;
     }
@@ -8624,6 +8654,18 @@ fn dedent_on_type(
         shift,
     ))
 }
+
+/// The line of the bracket that a closer written at `at` would answer, where
+/// the colours reach it: a brace in some string above would be taken for it.
+fn opener_line(doc: &Document, at: usize, close: char) -> Option<usize> {
+    let open = opener_of(close)?;
+    let place = |at: usize| doc.place_of(at);
+    let found = brackets::opener_before(&doc.text, at, (open, close), DEDENT_SCAN, &place).filter(|at| place(*at).is_some())?;
+    Some(doc.text.char_to_line(found))
+}
+
+/// How far back the opener of a bracket typed at the start of a line is looked for.
+const DEDENT_SCAN: usize = 100_000;
 
 /// Where a line that closes a block belongs: level with the line that opened
 /// it, or one step in from the line above.
@@ -9021,7 +9063,9 @@ fn apply_at_carets(
         // and per caret: `line_scoped` is what separates a selection that
         // shifts its lines from one a tab stop simply replaces. Not for what
         // leaves no such place: lines deleted, joined, sorted or dragged past.
+        // Nor for a comment begun on an empty line, which the caret goes into.
         let keeps = line_scoped(op, doc, &caret)
+            && !begins_comment(op, doc, &caret)
             && !matches!(op, EditOp::DeleteLines | EditOp::JoinLines | EditOp::SortLines | EditOp::Transpose(_));
         // A selection typed over with a bracket or quote is wrapped, and stays
         // selected inside the pair, so a second one wraps it again.
@@ -9263,6 +9307,10 @@ fn closer_of(open: char) -> Option<char> {
     }
 }
 
+fn opener_of(close: char) -> Option<char> {
+    ['(', '[', '{'].into_iter().find(|open| closer_of(*open) == Some(close))
+}
+
 /// What a view of composed text is drawn with: nothing to point at in one, and
 /// no room to spare.
 fn composed_prefs(wrap: bool) -> crate::user::session::ViewPrefs {
@@ -9298,7 +9346,7 @@ fn quote_open_before(text: &Rope, at: usize, c: char) -> bool {
 ///
 /// Read off the text, as `auto_close_tags` is: a quote is inside a string when
 /// an odd number of unescaped ones stand before it on its line.
-fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str) -> Option<(Vec<Edit>, usize)> {
+fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str, place: brackets::Places<'_>) -> Option<(Vec<Edit>, usize)> {
     let c = single_char(typed)?;
     let len = text.len_chars();
     let insert = |at: usize, what: String| Edit { start: at, removed: String::new(), inserted: what };
@@ -9322,6 +9370,10 @@ fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str) -> Option<(V
         if prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || matches!(p, '"' | '\'' | '`') || (c == '\'' && matches!(p, '<' | '&'))) {
             return None;
         }
+    }
+    // A closer with no opener is what this one was missing.
+    if !quote && next == Some(close) && brackets::opener_before(text, start, (c, close), DEDENT_SCAN, place).is_none() {
+        return None;
     }
     let free = next.is_none_or(|n| n.is_whitespace() || matches!(n, ')' | ']' | '}' | '>' | ';' | ',' | ':'));
     free.then(|| (vec![insert(start, format!("{c}{close}"))], start + 1))
@@ -9395,7 +9447,7 @@ fn build_edits(
             }
             if auto.pairs
                 && matches!(op, EditOp::Insert(_))
-                && let Some(paired) = pair_on_type(text, sel_start, sel_end, s)
+                && let Some(paired) = pair_on_type(text, sel_start, sel_end, s, &|at| doc.place_of(at))
             {
                 return Some(paired);
             }
@@ -9605,7 +9657,7 @@ fn build_edits(
             let line = text.char_to_line(sel_start);
             let (line_start, line_end) = doc.line_range(line);
             // Only what is left of the caret: the rest goes down with the line.
-            let indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
+            let mut indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
             let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
@@ -9632,6 +9684,13 @@ fn build_edits(
             // if the `{` is above the caret and does not if it is below it.
             let before: String = text.slice(line_start..sel_start).chars().collect();
             let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().collect();
+            // Under a comment whose lines start with a star, level with its opener.
+            let body = before.trim();
+            if rules.is_some() && body.starts_with('*') && indent.ends_with(' ')
+                && doc.comments_on(line).pair().is_some_and(|(_, close)| body.ends_with(close))
+            {
+                indent.pop();
+            }
             // And about the line above, which is what says whether this line's
             // indent was hung on it by a braceless `if` — one line, and only
             // when there is one, so this is a lookup and not a walk.
@@ -9648,6 +9707,15 @@ fn build_edits(
                     step: &step,
                 })
             });
+
+            // Between a bracket and its own closer there is a block to open, also
+            // where the language says nothing of that bracket.
+            let between = rules.is_some_and(|rules| !rules.text_scope && !rules.is_unindented(&before))
+                && before.trim_end().chars().next_back().is_some_and(|open| {
+                    let named = open == '{' || auto.brackets && matches!(open, '(' | '[');
+                    named && closer_of(open).is_some_and(|close| trailing.trim_start().starts_with(close))
+                });
+            let deeper = deeper.or_else(|| between.then(|| format!("{indent}{step}")));
 
             // A list item carries its marker down — a bullet, the next number,
             // a quote, an unticked box — and in prose it beats what the
@@ -9723,7 +9791,7 @@ fn build_edits(
                 && deeper
                     .as_deref()
                     .is_some_and(|new| new.chars().count() > indent.chars().count());
-            if opened && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start())) {
+            if opened && (between || rules.is_some_and(|rules| rules.closes_block(trailing.trim_start()))) {
                 inserted.push_str(doc.line_ending.as_str());
                 inserted.push_str(&indent);
             }
@@ -10123,7 +10191,7 @@ fn build_edits(
             let block = comments.pair();
             let shape = comment_shape(doc, first, last, &comments, usize::MAX)?;
             if shape == CommentShape::Nothing {
-                return None;
+                return begins_comment(op, doc, caret).then(|| begin_comment(doc, first, comments.line_at_margin, &format!("{prefix} "), ""));
             }
 
             let mut edits = Vec::new();

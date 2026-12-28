@@ -4064,6 +4064,11 @@ mod tests {
         assert_eq!(folding(python, Language::Python, &[0, 5]), (vec![0], vec![Some((0, 3)), None]));
         let script = "f(() => {\na();\nif (b) {\nc();\n}\n});\n";
         assert_eq!(folding(script, Language::JavaScript, &[0, 2, 3]), (vec![0, 2], vec![Some((0, 4)), Some((2, 3)), Some((2, 3))]));
+        // Where the indentation of what is inside comes back to the head's.
+        let template = "function f() {\n    s = `\ntext\n`;\n    g();\n}\n";
+        assert_eq!(folding(template, Language::JavaScript, &[0]), (vec![0], vec![Some((0, 4))]));
+        let labels = "void f() {\n    a();\n#ifdef X\n    b();\n#endif\nout:\n    c();\n}\n";
+        assert_eq!(folding(labels, Language::Cpp, &[0]), (vec![0], vec![Some((0, 6))]));
         let toml = "[a]\nb = 1\n\n[c]\nd = 2\n";
         assert_eq!(folding(toml, Language::Toml, &[0, 4]), (vec![0, 3], vec![Some((0, 1)), Some((3, 4))]));
     }

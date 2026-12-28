@@ -282,6 +282,61 @@
         assert_eq!(text, "keep\n");
     }
 
+    /// The rules of a language of braces and `/* */` comments.
+    fn braces() -> crate::syntax::SyntaxRules {
+        crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/* ".into(), " */".into())), ..Default::default() },
+            increase_indent: Some(r"\{\s*$".into()),
+            decrease_indent: Some(r"^\s*[\]})]".into()),
+            ..Default::default()
+        }
+    }
+
+    /// Whatever stands between, a closer goes under the line that opened it.
+    #[test]
+    fn a_closer_is_level_with_the_line_of_its_opener() {
+        let closed = |text: &str, c: &str| {
+            let mut doc = Document::new(None, Rope::from_str(text));
+            doc.syntax_rules = Some(std::sync::Arc::new(braces()));
+            let source = syntect::parsing::Scope::new("source").unwrap();
+            let lines = text.lines().map(|line| Box::from([crate::syntax::Span { start: 0, end: line.chars().count() as u32, scope: 0 }])).collect();
+            assert!(doc.highlights.accept(0, crate::syntax::HighlightMap { lines, stacks: vec![Box::from([source])], ..Default::default() }));
+            let at = doc.len_chars();
+            let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: false };
+            let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, Some(braces()));
+            apply_at_carets(&mut doc, &fold::Folds::default(), &[caret], &EditOp::Insert(c.into()), &prefs).unwrap();
+            doc.text.to_string().lines().last().unwrap().to_string()
+        };
+        assert_eq!(closed("f() {\n    a(b,\n        c);\n    ", "}"), "}");
+        assert_eq!(closed("    f(function () {\n        a = [\n            1,\n            ", "]"), "        ]");
+        assert_eq!(closed("a = [\n    b(1,\n      2),\n    ", "]"), "]");
+        // One that answers nothing goes a step out of the line above.
+        assert_eq!(closed("        a;\n        ", "}"), "    }");
+    }
+
+    #[test]
+    fn a_line_break_between_two_brackets_opens_a_block() {
+        let broken = |text: &str| {
+            let at = text.find('|').unwrap();
+            at_carets_of(&text.replace('|', ""), &[(at, at)], EditOp::Newline, Some(braces()))
+        };
+        assert_eq!(broken("a = [|];\n"), ("a = [\n    \n];\n".into(), vec![(10, 10)]));
+        assert_eq!(broken("  f(|)\n").0, "  f(\n      \n  )\n");
+        assert_eq!(broken("f(a|)\n").0, "f(a\n)\n");
+        // Under a comment, where its first line started.
+        assert_eq!(broken("  /**\n   * a\n   */|\n").0, "  /**\n   * a\n   */\n  \n");
+        assert_eq!(broken("  /**\n   * a|\n   */\n").0, "  /**\n   * a\n   \n   */\n");
+    }
+
+    #[test]
+    fn a_comment_is_begun_on_an_empty_line() {
+        let toggled = |text: &str, at, op| at_carets_of(text, &[(at, at)], op, Some(braces()));
+        assert_eq!(toggled("a\n    \n", 4, EditOp::ToggleComment), ("a\n    // \n".into(), vec![(9, 9)]));
+        assert_eq!(toggled("a\n    // \n", 9, EditOp::ToggleComment), ("a\n    \n".into(), vec![(6, 6)]));
+        assert_eq!(toggled("\n", 0, EditOp::ToggleBlockComment), ("/*  */\n".into(), vec![(3, 3)]));
+        assert_eq!(toggled("/*  */\n", 3, EditOp::ToggleBlockComment).0, "\n");
+    }
+
     /// Whatever the language calls a comment comes off, in any case, and a word
     /// that only starts like one is no comment.
     #[test]
@@ -1187,6 +1242,9 @@
         assert_eq!(typed("a = ;\n", 4, "\""), ("a = \"\";\n".into(), vec![(5, 5)]));
         // Before a word it is one character: the pair would split the word.
         assert_eq!(typed("f x\n", 2, "(").0, "f (x\n");
+        // The closer after it has no opener yet: this is the one.
+        assert_eq!(typed("f a]\n", 3, "[").0, "f a[]\n");
+        assert_eq!(typed("[a, ]\n", 4, "[").0, "[a, []]\n");
         // After a word a quote is an apostrophe, and after `&` a lifetime.
         assert_eq!(typed("don\n", 3, "'").0, "don'\n");
         assert_eq!(typed("&\n", 1, "'").0, "&'\n");
@@ -20028,6 +20086,26 @@ fn main(el: DOMElement)
         assert_eq!(state.views[&tab].folds.fold_at(0), Some(2));
         state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Toggle }, &w);
         assert_eq!(state.views[&tab].folds.fold_at(0), None);
+    }
+
+    /// What the indentation cuts short waits for the scopes; a bracket nobody
+    /// closed, which they take to the end of the file, folds as it is indented.
+    #[test]
+    fn a_block_cut_by_the_margin_folds_to_its_bracket() {
+        let folded = |text: &str, end| {
+            let (mut state, w, tab, doc) = able_file(Default::default());
+            state.apply(Action::SelectAll { tab }, &w);
+            state.apply(Action::Edit { tab, op: EditOp::Insert(text.into()) }, &w);
+            let version = state.docs[doc].version;
+            let map = crate::syntax::HighlightMap { heads: vec![0], ..Default::default() };
+            state.apply(Action::Highlights { doc, version, syntax: None, rules: None, map, done: true }, &w);
+            state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Fold }, &w);
+            assert_eq!(state.views[&tab].folds.fold_at(0), None, "asked for");
+            state.apply(Action::BlocksFound { doc, version, view: tab, blocks: vec![(0, end)] }, &w);
+            state.views[&tab].folds.fold_at(0)
+        };
+        assert_eq!(folded("f() {\n    s = `\ntext\n`;\n    g();\n}\n", 4), Some(4));
+        assert_eq!(folded("f({\n    a: 1\n\nlet x = 1;\ny();\n", 4), Some(1));
     }
 
     /// The row rested on is asked about once, and what is said is kept with

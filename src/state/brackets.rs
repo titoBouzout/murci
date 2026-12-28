@@ -24,18 +24,29 @@ pub fn belongs(place: Places<'_>, at: usize, in_text: bool) -> bool {
 
 /// The bracket that answers the one at `here`, looked for forward or back
 /// through `budget` characters.
+pub fn partner(text: &Rope, here: usize, pair: (char, char), forward: bool, budget: usize, place: Places<'_>) -> Option<usize> {
+    let in_text = place(here) == Some(Place::Text);
+    find(text, if forward { here + 1 } else { here }, pair, forward, budget, in_text, place)
+}
+
+/// The opener of `pair` that a closer written at `at` would answer.
+pub fn opener_before(text: &Rope, at: usize, pair: (char, char), budget: usize, place: Places<'_>) -> Option<usize> {
+    let in_text = at.checked_sub(1).and_then(place) == Some(Place::Text);
+    find(text, at, pair, false, budget, in_text, place)
+}
+
+/// The first bracket from `from` on that is not of a pair of its own.
 ///
 /// Depth over this one pair only. A `)` does not close a `[`, and counting
 /// every kind at once would make one stray bracket of another kind move the
 /// answer.
-pub fn partner(text: &Rope, here: usize, (open, close): (char, char), forward: bool, budget: usize, place: Places<'_>) -> Option<usize> {
+fn find(text: &Rope, from: usize, (open, close): (char, char), forward: bool, budget: usize, in_text: bool, place: Places<'_>) -> Option<usize> {
     let (enters, leaves) = if forward { (open, close) } else { (close, open) };
-    let in_text = place(here) == Some(Place::Text);
-    let mut chars = text.chars_at(if forward { here } else { here + 1 });
-    let mut depth = 0usize;
-    for step in 0..=budget {
+    let mut chars = text.chars_at(from);
+    let mut depth = 1usize;
+    for step in 0..budget {
         let c = if forward { chars.next() } else { chars.prev() }?;
-        let at = if forward { here + step } else { here - step };
+        let at = if forward { from + step } else { from - step - 1 };
         if in_text && !c.is_whitespace() && !matches!(place(at), Some(Place::Text | Place::CodeInString)) {
             // Out of the string: a bracket of another one does not answer.
             return None;
