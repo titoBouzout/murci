@@ -621,6 +621,16 @@ struct Awaited {
     _waiter: action::Waiter,
 }
 
+/// The folders inside the user folder.
+struct UserFolders {
+    root: Option<PathBuf>,
+    /// As last found; `None` until they first are.
+    found: Option<Vec<PathBuf>>,
+    /// Definitions may have come or gone with one: read again once every folder
+    /// is watched.
+    syntaxes_moved: bool,
+}
+
 pub struct AppState {
     /// One map for the whole program, not one per window: that is what makes a
     /// file open in two windows one rope rather than two, and it is why windows
@@ -896,6 +906,7 @@ pub struct AppState {
     /// whether the colourer is reading them now.
     syntaxes_due: bool,
     syntaxes_loading: bool,
+    user_folders: UserFolders,
     /// The last warnings said of the user's syntaxes, not to say them twice.
     syntax_warnings: Vec<String>,
     /// Colours kept from the last run for files not yet opened in this one;
@@ -1371,6 +1382,7 @@ impl Default for AppState {
             syntaxes_identity: None,
             syntaxes_due: false,
             syntaxes_loading: false,
+            user_folders: UserFolders { root: crate::user::dir(), found: None, syntaxes_moved: false },
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
@@ -2534,25 +2546,55 @@ impl AppState {
         self.windows.iter().any(|win| win.tree.covered(path))
     }
 
-    /// The user folder itself, always: it is one directory, so one watch, and
-    /// it is what makes a keymap or a folder list edited from anywhere — this
-    /// editor, another one, a script — take effect without a restart.
+    /// The user folder and every folder inside it, always: it is what makes a
+    /// keymap, a syntax or a folder list edited from anywhere — this editor,
+    /// another one, a script — take effect without a restart.
+    ///
+    /// Followed to the bottom, the one exception to never doing it: it is small,
+    /// and people sort what they drop in into folders of their own. One watch a
+    /// folder, so it is the same wherever folders are looked at instead.
     fn sync_user_watches(&mut self, w: &Workers) {
-        // The folder and the folders inside it, named one by one: the
-        // preferences are in `settings/`, the geometry and the schemes in
-        // `theme/`, the maps in `shortcuts/`, the context menus in `menus/`,
-        // and watches here are never recursive. A handful of known directories
-        // is a handful of watches, not a walk. `session/` is here for
-        // `folders.json`: the list of projects is edited like any other file
-        // of the user's, and it takes effect without a restart.
-        let dirs: Vec<PathBuf> = crate::user::dir()
-            .into_iter()
-            .flat_map(|dir| {
-                std::iter::once(dir.clone())
-                    .chain(crate::user::WATCHED.iter().map(move |folder| dir.join(folder)))
-            })
-            .collect();
-        self.sync_watches(WatchScope::User, dirs, Vec::new(), w);
+        let Some(root) = self.user_folders.root.clone() else { return };
+        // Named besides what was found: one of them may not be there yet.
+        let named = crate::user::WATCHED.iter().map(|folder| root.join(folder));
+        let found = self.user_folders.found.iter().flatten().cloned();
+        let dirs: std::collections::BTreeSet<PathBuf> = std::iter::once(root.clone()).chain(named).chain(found).collect();
+        self.sync_watches(WatchScope::User, dirs.into_iter().collect(), Vec::new(), w);
+        // Asked once they are watched, so what is made meanwhile is seen.
+        w.fs.folders_in(root);
+    }
+
+    /// What came, went or was replaced inside the user folder may be a folder.
+    fn user_folders_touched(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)], w: &Workers) {
+        let Some(root) = self.user_folders.root.clone() else { return };
+        // The editor's own memory, written all the time and never in folders.
+        let session = root.join(crate::user::SESSION_DIR);
+        let syntaxes = root.join(crate::user::SYNTAXES_DIR);
+        let is_folder = |path: &Path| path.starts_with(&root) && !path.starts_with(&session) && crate::user::user_file(path).is_none();
+        // What is only written to is a file, `log.txt` the most; but a folder
+        // put in the place of another is said to have changed.
+        let is_moved = |path: &Path, touch| touch != crate::workers::lsp::Touch::Changed || path.starts_with(&syntaxes);
+        let mut folders = touched.iter().filter(|(path, touch)| is_folder(path) && is_moved(path, *touch)).map(|(path, _)| path).peekable();
+        if folders.peek().is_none() {
+            return;
+        }
+        // The files in one that came or went whole are not named.
+        self.user_folders.syntaxes_moved |= folders.any(|path| path.starts_with(&syntaxes));
+        w.fs.folders_in(root);
+    }
+
+    /// The folders inside the user folder as they are now. New ones are watched
+    /// and asked about again, until there is nothing in them that is not.
+    fn user_folders_found(&mut self, found: Vec<PathBuf>, w: &Workers) {
+        let folders = &mut self.user_folders;
+        if folders.found.as_ref() != Some(&found) {
+            // What was there at the start has been read.
+            folders.syntaxes_moved |= folders.found.is_some();
+            folders.found = Some(found);
+            self.sync_user_watches(w);
+        } else if std::mem::take(&mut folders.syntaxes_moved) {
+            self.reload_syntaxes();
+        }
     }
 
     /// A file open in a tab follows what is on disk whether or not the sidebar
@@ -3590,6 +3632,7 @@ impl AppState {
             // ---- worker replies ------------------------------------------
             Action::FontRead { wanted, faces } => self.font_read(wanted, faces),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
+            Action::UserFoldersFound(found) => self.user_folders_found(found, w),
             Action::DirListed { path, listing } => {
                 let missing = listing.is_missing();
                 let was = self.tree_cache.listing(&path).is_some_and(|listing| listing.is_missing());

@@ -141,6 +141,7 @@ pub const SESSION: &str = "session/session.json";
 /// than a file, so adding a language is copying something in.
 pub const SYNTAXES_README: &str = "syntaxes/README.md";
 pub const SYNTAXES_DIR: &str = "syntaxes";
+pub const SESSION_DIR: &str = "session";
 /// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
 /// by `settings.json`; a name nothing answers to leaves the built-in font in
 /// force rather than being an error, because the editor still has to be
@@ -1032,9 +1033,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     None
 }
 
-/// The folders of the user folder that hold files of ours, each watched
-/// (never recursively) while the editor runs.
-pub const WATCHED: &[&str] = &["settings", "theme", "session", "shortcuts", "menus", color_scheme::DIR, SYNTAXES_DIR];
+/// The folders of the user folder that hold files of ours, each made at the
+/// start and watched while the editor runs, with whatever folders are in them.
+pub const WATCHED: &[&str] = &["settings", "theme", SESSION_DIR, "shortcuts", "menus", color_scheme::DIR, SYNTAXES_DIR];
 
 /// Make the folder and the folders inside it, and hand back the folder. No
 /// file of answers is written: those exist only once the user has one.

@@ -1622,7 +1622,8 @@ impl AppState {
                 // a tab is showing them: a keymap edited during the events that
                 // were lost would otherwise stay unread until it was edited
                 // again. A handful of files, each answered only if it changed.
-                self.reload_syntaxes();
+                self.user_folders.syntaxes_moved = true;
+                self.sync_user_watches(w);
                 for path in crate::user::our_files() {
                     let known = self.user_marks.get(&path).copied();
                     w.fs.check_file(path, binaries, None, known);
@@ -1880,6 +1881,7 @@ impl AppState {
                 if touched.iter().any(|(_, touch)| *touch != crate::workers::lsp::Touch::Changed) {
                     self.files_moved += 1;
                 }
+                self.user_folders_touched(&touched, w);
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 // A folder that went, came or was replaced is told of alone, and

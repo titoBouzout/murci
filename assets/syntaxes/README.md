@@ -2,9 +2,9 @@
 
 Drop `.sublime-syntax` files in this folder and the editor colours that
 language. Nothing to rebuild, nothing to register, nothing to restart: a file
-added, saved or deleted in this folder colours every open file again. In a
-folder inside this one only what is saved in the editor, or open in it, is
-noticed; Reload Settings reads the rest. A definition here wins over a built-in one of the same name, which is how you replace a syntax you
+added, saved or deleted in this folder, or in any folder inside it, colours
+every open file again. Sort them into folders as you like; one whose name starts
+with a dot is not followed. A definition here wins over a built-in one of the same name, which is how you replace a syntax you
 dislike rather than only adding ones that are missing.
 
 These are Sublime Text syntax definitions: a YAML file describing a line-by-line

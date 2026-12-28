@@ -17223,6 +17223,42 @@ fn main(el: DOMElement)
         assert!(!state.syntaxes_due, "a note is no definition");
     }
 
+    /// The user folder is followed to the bottom, however the disk is: a folder
+    /// of definitions that comes, goes or changes deep down is read again.
+    #[test]
+    fn a_folder_of_syntaxes_is_followed_to_the_bottom() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "user-folders", &["syntaxes/Old/Deep"]);
+            let elsewhere = ShownFolder::followed(how, "user-folders-elsewhere", &["Pack/Inner/Deepest"]).root;
+            // Only for being the user's: the sidebar shows none of it.
+            shown.state.apply(Action::RemoveTreeRoot(shown.root.clone()), &shown.w);
+            shown.state.user_folders.root = Some(shown.root.clone());
+            shown.state.sync_user_watches(&shown.w);
+            let is_watched = |shown: &ShownFolder, dir: &str| shown.state.watching[&WatchScope::User].0.contains(&shown.root.join(dir));
+            shown.until("found", |shown| is_watched(shown, "syntaxes/Old/Deep"));
+            shown.settle();
+            assert!(!shown.state.syntaxes_due, "{how:?}: read at the start already");
+
+            let syntaxes = shown.root.join("syntaxes");
+            crate::testing::rename(&elsewhere.join("Pack"), &syntaxes.join("Pack")).unwrap();
+            shown.until("read again for a folder", |shown| shown.state.syntaxes_due);
+            assert!(is_watched(&shown, "syntaxes/Pack/Inner/Deepest"), "{how:?}");
+
+            shown.state.syntaxes_due = false;
+            shown.settle();
+            crate::workers::delete::dir_all(&syntaxes.join("Pack")).unwrap();
+            shown.until("read again without it", |shown| shown.state.syntaxes_due);
+            assert!(!is_watched(&shown, "syntaxes/Pack/Inner"), "{how:?}");
+
+            shown.state.syntaxes_due = false;
+            shown.settle();
+            std::fs::create_dir_all(syntaxes.join(".git/objects")).unwrap();
+            std::fs::create_dir_all(syntaxes.join("Old/Deep/New")).unwrap();
+            shown.until("watched", |shown| is_watched(shown, "syntaxes/Old/Deep/New"));
+            assert!(!is_watched(&shown, "syntaxes/.git"), "{how:?}: a hidden one");
+        }
+    }
+
     /// A file read off the UI thread is put on when it lands, unless the user
     /// moved what it replaces meanwhile — theirs is the newer answer, and is
     /// on its way to the file — or the file changed again, which is read once
