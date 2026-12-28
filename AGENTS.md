@@ -538,5 +538,6 @@ index, which this editor lacks: printed, never counted as passing.
 ## `md/` is scaffolding
 
 Gitignored working notes on what is still open, meant to shrink and be deleted.
+What is open on the Mac is in `md/mac.md`.
 Anything others need moves to `vendor/syntect/FORK.md`, here, or a code
 comment.
