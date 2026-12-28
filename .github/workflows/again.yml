@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        first: [1]
+        first: [1, 2]
     runs-on: macos-latest
     timeout-minutes: 50
     env:
@@ -27,7 +27,6 @@ jobs:
           save-if: ${{ matrix.first == 1 }}
           cache-on-failure: true
       - run: make app
-      - run: git worktree add "$RUNNER_TEMP/old" 0822718f && cd "$RUNNER_TEMP/old" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/old" cargo build --release
       - run: |
           swiftc -suppress-warnings -o "$RUNNER_TEMP/hand" tools/desktop-mac/hand.swift
           PYTHONPATH=tools/desktop-mac PYTHONDONTWRITEBYTECODE=1 python3 -u tools/try.py "$RUNNER_TEMP/hand" "$PWD/target/release/murci" "$PWD/target/Murci.app" "" ${{ matrix.first }} 2>&1

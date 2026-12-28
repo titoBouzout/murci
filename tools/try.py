@@ -91,32 +91,11 @@ def whole():
 before = hand("layout")
 told(f"methods {methods()}")
 NEW, OLD = c.MURCI, str(Path("target/old/release/murci").resolve())
-def placed(left):
+def drag():
     fresh()
-    start(geometry={"x": left, "y": TOP, "w": 800, "h": HEIGHT, "maximized": False})
-    return c.murci.windows()[0]["box"]
-
-
-def quick(left):
-    x, y, *_ = placed(left)
-    hand("mouse", f"to:{x + 330},{y + 15}", "down", f"to:{x + 342},{y + 21}", "wait:500", f"to:{x + 430},{y + 65}", "wait:200", "up")
-    time.sleep(1)
-    now = c.murci.windows()[0]["box"]
-    return f"moved {now[0] - x},{now[1] - y}"
-
-
-def by_steps(left):
-    """How far the window has gone for how far the hand has."""
-    x, y, *_ = placed(left)
-    hand("mouse", f"to:{x + 330},{y + 15}", "down", f"to:{x + 342},{y + 21}")
-    time.sleep(0.5)
-    said = []
-    for n in range(1, 11):
-        hand("mouse", "held", f"to:{x + 342 + 9 * n},{y + 21 + 4 * n}")
-        now = c.murci.windows()[0]["box"]
-        said.append(f"{12 + 9 * n},{6 + 4 * n}: {now[0] - x:.0f},{now[1] - y:.0f}")
-    hand("mouse", "held", "up")
-    return " | ".join(said)
+    start()
+    c.CHECKS["the window is resized by its edges, moved by its bar, and fills the screen and back"]()
+    return "\u65e5\u672c\u8a9e"
 
 
 def everything():
@@ -126,7 +105,7 @@ def everything():
 
 ways = {
     0: [("new, covered", in_murci, 0, NEW, True), ("old, covered", in_murci, 0, OLD, True), ("new, whole", whole, 0, NEW, False)],
-    1: [(f"{way.__name__} from {left}, load {load}", lambda way=way, left=left: way(left), load, NEW, False) for load in (0, 20) for way in (quick, by_steps) for left in (0, 60)],
+    1: [("drag", drag, 0, NEW, False), ("drag, load 20", drag, 20, NEW, False), ("drag, load 20", drag, 20, NEW, False), ("whole, load 20", whole, 20, NEW, False)],
     2: [("everything, load 4", everything, 4, NEW, False)],
 }[FIRST]
 tally = {}
