@@ -11,8 +11,9 @@ it needs; the copy is a temporary folder, deleted after.
 
 CASES is `{id: {"files": {"X.sublime-syntax": text}, "syntax": "X.sublime-syntax",
 "text": "...", "names": ["a.ext"]}}`. `{DIR}` in a file is the package path the case
-is in. An answer is `{"loaded": bool, "columns": [scope at each character],
-"names": {"a.ext": the syntax a file so called gets}}`.
+is in. With `points`, only the characters at those offsets are answered for. `scores`
+is `[[scopes, selector]]`, and takes no files. An answer is `{"loaded": bool, "columns": [scope at each character],
+"names": {"a.ext": the syntax a file so called gets}, "scores": [number]}`.
 """
 
 import json
@@ -60,9 +61,10 @@ def answer(views):
         one = out[key] = {}
         if key in views:
             view = views[key]
-            one["loaded"] = sublime.syntax_from_path(resource(key, case["syntax"])) is not None
+            one["loaded"] = all(sublime.syntax_from_path(resource(key, name)) is not None for name in case.get("files", {}) if name.endswith(".sublime-syntax"))
             one["read"] = view.size() == len(case["text"])
-            one["columns"] = [view.scope_name(i).strip() for i in range(view.size())]
+            one["columns"] = [view.scope_name(i).strip() for i in case.get("points", range(view.size()))]
+        if "scores" in case: one["scores"] = [sublime.score_selector(scopes + " ", selector) for scopes, selector in case["scores"]]
         one["names"] = {n: (lambda s: s and s.name)(sublime.find_syntax_for_file(n, "")) for n in case.get("names", [])}
     part = os.path.join(HERE, "answers.part")
     json.dump({"version": sublime.version(), "answers": out}, open(part, "w"))
@@ -115,7 +117,7 @@ while True:
 """
 
 
-def ask(cases, limit=110):
+def ask(cases, limit=60):
     root = pathlib.Path(tempfile.mkdtemp(prefix="hidden-sublime-"))
     session = None
     try:
@@ -123,11 +125,12 @@ def ask(cases, limit=110):
         shutil.copytree(INSTALLED, app)
         ours = app / "Data" / "Packages" / "zz-probe"
         for key, case in cases.items():
-            for name, text in case["files"].items():
+            for name, text in case.get("files", {}).items():
                 path = root / "staged" / key / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text.replace("{DIR}", f"Packages/{key}"))
         ours.mkdir(parents=True)
+        (root / "staged").mkdir(exist_ok=True)
         (ours / "cases.json").write_text(json.dumps(cases))
         wait = 2500 + 8 * len(cases)
         (ours / "probe.py").write_text(PLUGIN.replace("WAIT", str(wait)))
