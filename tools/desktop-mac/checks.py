@@ -373,6 +373,7 @@ def composed():
             ("another program in the middle", korean, [*word, composing("녕"), "away", "cmd+s"], "안녕\n"),
             # As the last letter lands: Space would take the next one, which it learns.
             ("converted", japanese, [*typed, composing("日本語"), "enter", "cmd+s"], "日本語\n"),
+            ("covered in the middle", japanese, [*typed[:6], composing("にh"), "cover", *typed[6:], composing("日本語"), "enter", "cmd+s"], "日本語\n"),
             ("another layout, converting", japanese, [*typed, composing("日本語"), layout, "x", "cmd+s"], "日本語x\n"),
         ]:
             write(PROJECT / "two.txt", "")
@@ -392,6 +393,9 @@ def composed():
                     time.sleep(0.5)
                 elif step == "click":
                     click(text())
+                elif step == "cover":
+                    # Nothing of the window shows, and no ui runs, though it has the keyboard.
+                    hand("cover", *murci.windows()[0]["box"], 1500)
                 elif step == "away":
                     script('tell application "Finder" to activate')
                     time.sleep(1)
