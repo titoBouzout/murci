@@ -626,9 +626,9 @@ struct UserFolders {
     root: Option<PathBuf>,
     /// As last found; `None` until they first are.
     found: Option<Vec<PathBuf>>,
-    /// What may have come or gone with one: read again once every folder is
-    /// watched.
-    moved: std::collections::BTreeSet<crate::user::UserFile>,
+    /// The outermost folders something came to or went from: what is in them is
+    /// read again once every folder is watched.
+    moved: std::collections::BTreeSet<PathBuf>,
 }
 
 pub struct AppState {
@@ -2567,41 +2567,71 @@ impl AppState {
     /// What came, went or was replaced inside the user folder may be a folder.
     fn user_folders_touched(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)], w: &Workers) {
         let Some(root) = self.user_folders.root.clone() else { return };
-        // The editor's own memory, written all the time and never in folders.
-        let session = root.join(crate::user::SESSION_DIR);
-        let sorted = crate::user::SORTED.map(|(folder, kind)| (root.join(folder), kind));
-        let is_folder = |path: &Path| path.starts_with(&root) && !path.starts_with(&session) && crate::user::user_file(path).is_none();
-        // What is only written to is a file, `log.txt` the most; but a folder
-        // put in the place of another is said to have changed.
-        let is_moved = |path: &Path, touch| touch != crate::workers::lsp::Touch::Changed || sorted.iter().any(|(folder, _)| path.starts_with(folder));
-        let mut folders = touched.iter().filter(|(path, touch)| is_folder(path) && is_moved(path, *touch)).map(|(path, _)| path).peekable();
-        if folders.peek().is_none() {
-            return;
+        let mut is_asked = false;
+        for (path, touch) in touched {
+            let Ok(within) = path.strip_prefix(&root) else { continue };
+            let Some(folder) = within.components().next().map(|first| root.join(first)) else { continue };
+            // The editor's own memory is written all the time, and never in folders.
+            if within.starts_with(crate::user::SESSION_DIR) || crate::user::user_file(path).is_some() {
+                continue;
+            }
+            // Beside the folders what is only written to is a file, `log.txt` the most.
+            if *path == folder && *touch == crate::workers::lsp::Touch::Changed {
+                continue;
+            }
+            // The files in one that came or went whole are not named.
+            self.user_folders.moved.insert(folder);
+            is_asked = true;
         }
-        // The files in one that came or went whole are not named.
-        for path in folders {
-            self.user_folders.moved.extend(sorted.iter().filter(|(folder, _)| path.starts_with(folder)).map(|(_, kind)| *kind));
-        }
-        w.fs.folders_in(root);
-    }
-
-    /// A syntax or a scheme of the user's went, or goes by another name.
-    fn sorted_file_moved(&mut self, path: &Path, w: &Workers) {
-        if let Some(kind) = crate::user::user_file(path).filter(|kind| crate::user::SORTED.iter().any(|(_, sorted)| sorted == kind)) {
-            self.reload_user_file(kind, w);
+        if is_asked {
+            w.fs.folders_in(root);
         }
     }
 
-    /// The folders inside the user folder as they are now. New ones are watched
-    /// and asked about again, until there is nothing in them that is not.
-    fn user_folders_found(&mut self, found: Vec<PathBuf>, w: &Workers) {
+    /// One of the user's files went, or goes by another name.
+    fn user_file_moved(&mut self, path: &Path, w: &Workers) {
+        use crate::user::UserFile;
+        match crate::user::user_file(path) {
+            None => {}
+            Some(kind @ (UserFile::Syntaxes | UserFile::ColorScheme)) => self.reload_user_file(kind, w),
+            // One of its name in a folder may answer now, whatever was read of it
+            // before. With none, what was read stands: it may be a save half done.
+            Some(_) => {
+                let Some(root) = self.user_folders.root.clone() else { return };
+                let Some(folder) = path.strip_prefix(&root).ok().and_then(|within| within.components().next()) else { return };
+                self.user_marks.retain(|held, _| held.file_name() != path.file_name());
+                self.user_folders.moved.insert(root.join(folder));
+                w.fs.folders_in(root);
+            }
+        }
+    }
+
+    /// The folders inside the user folder as they are now, and the files of ours
+    /// in them. New folders are watched and asked about again, until there is
+    /// nothing in them that is not; then what moved is read.
+    fn user_folders_found(&mut self, found: Vec<PathBuf>, files: Vec<PathBuf>, w: &Workers) {
+        use crate::user::UserFile;
         let folders = &mut self.user_folders;
         if folders.found.as_ref() != Some(&found) {
             folders.found = Some(found);
             self.sync_user_watches(w);
-        } else {
-            for kind in std::mem::take(&mut folders.moved) {
+            return;
+        }
+        let Some(root) = folders.root.clone() else { return };
+        let moved = std::mem::take(&mut folders.moved);
+        for (folder, kind) in [(crate::user::SYNTAXES_DIR, UserFile::Syntaxes), (crate::user::color_scheme::DIR, UserFile::ColorScheme)] {
+            if moved.contains(&root.join(folder)) {
                 self.reload_user_file(kind, w);
+            }
+        }
+        if moved.contains(&root.join(crate::user::FONTS_DIR)) && self.font_faces.as_ref().is_some_and(|(wanted, _)| !wanted.is_none()) {
+            self.font_faces = None;
+        }
+        // Each answered only if it holds something else than what was read of it.
+        for path in files {
+            if moved.iter().any(|folder| path.starts_with(folder)) && !self.is_saving(&path) {
+                let known = self.user_marks.get(&path).copied();
+                w.fs.check_file(path, self.reads_binaries(), None, known);
             }
         }
     }
@@ -3195,7 +3225,7 @@ impl AppState {
                     doc.gone = true;
                 }
                 // What it said went with it, and what it stood in for is back.
-                self.sorted_file_moved(&path, w);
+                self.user_file_moved(&path, w);
             }
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
@@ -3639,7 +3669,7 @@ impl AppState {
             // ---- worker replies ------------------------------------------
             Action::FontRead { wanted, faces } => self.font_read(wanted, faces),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
-            Action::UserFoldersFound(found) => self.user_folders_found(found, w),
+            Action::UserFoldersFound { folders, files } => self.user_folders_found(folders, files, w),
             Action::DirListed { path, listing } => {
                 let missing = listing.is_missing();
                 let was = self.tree_cache.listing(&path).is_some_and(|listing| listing.is_missing());
@@ -4699,9 +4729,8 @@ impl AppState {
     fn save_language_tool(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::language_tool_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::language_tool_path(), &text),
             Err(err) => {
                 task.fail(format!("language-tool.json: {err}"));
             }
@@ -4716,9 +4745,8 @@ impl AppState {
     fn save_ignored_words(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::ignored_words_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::ignored_words_path(), &text),
             Err(err) => {
                 task.fail(format!("language-tool-ignore.json: {err}"));
             }
@@ -4729,9 +4757,8 @@ impl AppState {
     fn save_skipped_files(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
-        let path = crate::user::skipped_files_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::skipped_files_path(), &text),
             Err(err) => {
                 task.fail(format!("session/language-tool.json: {err}"));
             }
@@ -5569,8 +5596,8 @@ impl AppState {
         if from == to {
             return;
         }
-        self.sorted_file_moved(from, w);
-        self.sorted_file_moved(to, w);
+        self.user_file_moved(from, w);
+        self.user_file_moved(to, w);
         // The sidebar first, because it is true whether or not anything under
         // the moved path is open: a folder renamed while it was expanded must
         // not fold itself up, and a root that was renamed is still a root.

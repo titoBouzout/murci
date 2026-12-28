@@ -142,6 +142,7 @@ pub const SESSION: &str = "session/session.json";
 pub const SYNTAXES_README: &str = "syntaxes/README.md";
 pub const SYNTAXES_DIR: &str = "syntaxes";
 pub const SESSION_DIR: &str = "session";
+const MENUS_DIR: &str = "menus";
 /// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
 /// by `settings.json`; a name nothing answers to leaves the built-in font in
 /// force rather than being an error, because the editor still has to be
@@ -753,25 +754,38 @@ pub fn keymap_path() -> Option<PathBuf> {
     if let Some(path) = crate::launch::path_of_variable("MURCI_KEYMAP") {
         return Some(path);
     }
-    dir().map(|d| d.join(KEYMAP))
+    dir().map(|dir| found_in(&dir, KEYMAP))
+}
+
+/// Where a file of ours is: its usual place, or the least deep file of its name
+/// in the folders people make beside it. It is read and written there, and the
+/// usual place wins, so a copy kept in a folder changes nothing. Reads the disk.
+fn found_in(dir: &Path, name: &str) -> PathBuf {
+    let usual = dir.join(name);
+    let Some((folder, file)) = name.split_once('/').filter(|(folder, file)| *folder != SESSION_DIR && !file.contains('/')) else { return usual };
+    if usual.symlink_metadata().is_ok() {
+        return usual;
+    }
+    let is_it = |path: &PathBuf| path.file_name().is_some_and(|name| name == file) && path.is_file();
+    everything_in(&dir.join(folder)).into_iter().find(is_it).unwrap_or(usual)
 }
 
 pub fn settings_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(SETTINGS))
+    path_for(SETTINGS)
 }
 
 pub fn editor_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(EDITOR))
+    path_for(EDITOR)
 }
 
 pub fn theme_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(THEME))
+    path_for(THEME)
 }
 
 /// What the prose checker asks and where. Watched like the rest, because the
 /// editor writes it too: "ignore this word" is a line appended to it.
 pub fn language_tool_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(language_tool::LANGUAGE_TOOL))
+    path_for(language_tool::LANGUAGE_TOOL)
 }
 
 /// The words it accepts and the files it leaves alone: two lists the editor
@@ -779,7 +793,7 @@ pub fn language_tool_path() -> Option<PathBuf> {
 /// rewrite the settings beside it. Watched like the rest — a word deleted by
 /// hand has to take the squiggle back.
 pub fn ignored_words_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(language_tool::IGNORED_WORDS))
+    path_for(language_tool::IGNORED_WORDS)
 }
 
 pub fn skipped_files_path() -> Option<PathBuf> {
@@ -789,30 +803,30 @@ pub fn skipped_files_path() -> Option<PathBuf> {
 /// What the language server is asked and how its answers are shown. Watched
 /// like the rest; the editor never writes it.
 pub fn lsp_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(lsp::LSP))
+    path_for(lsp::LSP)
 }
 
 /// The argv the Git menu runs. Watched and never written, like `lsp.json`.
 pub fn git_settings_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(git::GIT))
+    path_for(git::GIT)
 }
 
 /// What a find-files walk leaves out. Watched and never written, like
 /// `git.json`.
 pub fn find_settings_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(find::FIND))
+    path_for(find::FIND)
 }
 
 /// How a file is laid out, and by what. Watched like the rest, and written
 /// back when the settings window moves one of its answers.
 pub fn format_settings_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(format::FORMAT))
+    path_for(format::FORMAT)
 }
 
 /// Where what is not ours to ship is downloaded from. Watched and written like
 /// `format.json`.
 pub fn external_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(external::EXTERNAL))
+    path_for(external::EXTERNAL)
 }
 
 /// The folder of fonts. Read once, at start and on a settings reload: adding a
@@ -960,15 +974,29 @@ impl Read {
 
 /// The file this path is, if the editor holds its contents in memory and would
 /// have to re-read it to stay in step.
+///
+/// By its name alone, wherever in its folder it is: the disk is not asked, and
+/// one that is not the one in force is read again to the same answers.
 pub fn user_file(path: &Path) -> Option<UserFile> {
-    let is = |p: Option<PathBuf>| p.is_some_and(|p| p == path);
-    if is(settings_path()) || is(editor_path()) {
+    if crate::launch::path_of_variable("MURCI_KEYMAP").is_some_and(|keymap| keymap == path) {
+        return Some(UserFile::Keymap);
+    }
+    user_file_in(&dir()?, path)
+}
+
+fn user_file_in(dir: &Path, path: &Path) -> Option<UserFile> {
+    let within = path.strip_prefix(dir).ok()?;
+    let is = |name: &str| {
+        let (folder, file) = name.split_once('/').unwrap_or(("", name));
+        within == Path::new(name) || folder != SESSION_DIR && within.starts_with(folder) && within.file_name().is_some_and(|name| name == file)
+    };
+    if is(SETTINGS) || is(EDITOR) {
         return Some(UserFile::Settings);
     }
-    if is(theme_path()) {
+    if is(THEME) {
         return Some(UserFile::Theme);
     }
-    if let Some(shade) = colors::Shade::ALL.into_iter().find(|shade| is(path_for(shade.file()))) {
+    if let Some(shade) = colors::Shade::ALL.into_iter().find(|shade| is(shade.file())) {
         return Some(UserFile::Colors(shade));
     }
     // A scheme is only reread when it is picked, but the one in force is what
@@ -978,13 +1006,11 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // reason to re-colour every document on screen. Its overrides are the scheme.
     if path.extension().is_some_and(|e| {
         e.eq_ignore_ascii_case("tmTheme") || e.eq_ignore_ascii_case(color_scheme::EXTENSION)
-    }) && color_scheme::dir().is_some_and(|dir| path.starts_with(dir))
+    }) && within.starts_with(color_scheme::DIR)
     {
         return Some(UserFile::ColorScheme);
     }
-    if crate::syntax::sublime::is_definition(path)
-        && crate::syntax::sublime::user_syntaxes_dir().is_some_and(|dir| path.starts_with(dir))
-    {
+    if crate::syntax::sublime::is_definition(path) && within.starts_with(SYNTAXES_DIR) {
         return Some(UserFile::Syntaxes);
     }
     // Every layer's files are one reload (`Keymaps::load`): which of them
@@ -993,7 +1019,7 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     if crate::keymap::Layer::ALL
         .iter()
         .flat_map(|layer| layer.files())
-        .any(|(name, _)| is(path_for(name)))
+        .any(|(name, _)| is(name))
     {
         return Some(UserFile::Keymap);
     }
@@ -1002,40 +1028,37 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     // whichever of them moved. That is still "exactly the file that changed" —
     // the state and all three files agree at every moment, because every one of
     // them is written back the instant the editor changes it.
-    if is(language_tool_path()) || is(ignored_words_path()) || is(skipped_files_path()) {
+    if is(language_tool::LANGUAGE_TOOL) || is(language_tool::IGNORED_WORDS) || is(language_tool::SKIPPED_FILES) {
         return Some(UserFile::LanguageTool);
     }
-    if is(lsp_path()) {
+    if is(lsp::LSP) {
         return Some(UserFile::Lsp);
     }
-    if is(git_settings_path()) {
+    if is(git::GIT) {
         return Some(UserFile::Git);
     }
-    if is(find_settings_path()) {
+    if is(find::FIND) {
         return Some(UserFile::Find);
     }
-    if is(format_settings_path()) {
+    if is(format::FORMAT) {
         return Some(UserFile::Format);
     }
-    if is(external_path()) {
+    if is(external::EXTERNAL) {
         return Some(UserFile::External);
     }
-    if folders::is_folders_file(path) {
+    if is(folders::FOLDERS) {
         return Some(UserFile::Folders);
     }
     // Any file in `menus/`, not the three by name: a menu may keep a submenu
     // in a file of its own (`"file": "menus/git.json"`), and the editor holds
     // that file's contents in memory exactly as it holds the menu that
     // included it — so saving it has to reach the screen the same way.
-    if dir().is_some_and(|dir| path.starts_with(dir.join("menus"))) {
+    // What has no extension is a folder.
+    if within.starts_with(MENUS_DIR) && path.extension().is_some() {
         return Some(UserFile::Menus);
     }
     None
 }
-
-/// The folders whose files are found by what they are, in whatever folder of the
-/// user's they were sorted into, and what is read again when one moves.
-pub const SORTED: [(&str, UserFile); 2] = [(SYNTAXES_DIR, UserFile::Syntaxes), (color_scheme::DIR, UserFile::ColorScheme)];
 
 /// Everything in `root` at any depth, itself included, by depth and then by
 /// name: of two files that go by one name, the first is the one meant. Links are
@@ -1048,9 +1071,26 @@ pub fn everything_in(root: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
+/// A file sorted into a folder inside `root`, and its path from there, `/` between.
+pub struct Sorted {
+    pub within: String,
+    pub path: PathBuf,
+}
+
+/// The files in `root` with one of these extensions, in any case and at any
+/// depth, in the order of [`everything_in`].
+pub fn sorted_in(root: &Path, extensions: &[&str]) -> Vec<Sorted> {
+    let is_one = |path: &PathBuf| path.extension().is_some_and(|held| extensions.iter().any(|e| held.eq_ignore_ascii_case(e))) && path.is_file();
+    let sorted = |path: PathBuf| {
+        let parts: Vec<_> = path.strip_prefix(root).ok()?.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+        Some(Sorted { within: parts.join("/"), path })
+    };
+    everything_in(root).into_iter().filter(is_one).filter_map(sorted).collect()
+}
+
 /// The folders of the user folder that hold files of ours, each made at the
 /// start and watched while the editor runs, with whatever folders are in them.
-pub const WATCHED: &[&str] = &["settings", "theme", SESSION_DIR, "shortcuts", "menus", color_scheme::DIR, SYNTAXES_DIR];
+pub const WATCHED: &[&str] = &["settings", "theme", SESSION_DIR, "shortcuts", MENUS_DIR, color_scheme::DIR, SYNTAXES_DIR];
 
 /// Make the folder and the folders inside it, and hand back the folder. No
 /// file of answers is written: those exist only once the user has one.
@@ -1114,7 +1154,21 @@ pub fn restore_defaults() -> Result<PathBuf, String> {
     let dir = dir().ok_or("no config directory")?;
     let files: Option<Vec<PathBuf>> = answer_files().map(path_for).collect();
     remove_files(&files.ok_or("no config directory")?)?;
+    cover_copies(&dir)?;
     Ok(dir)
+}
+
+/// With the user's file gone, a copy of it they keep in a folder would answer in
+/// its place: an empty one goes there, and the copy stays as it was.
+fn cover_copies(dir: &Path) -> Result<(), String> {
+    for name in answer_files() {
+        let usual = dir.join(name);
+        if found_in(dir, name) != usual {
+            let text = built_in(name).map_or("[]\n".to_string(), BuiltIn::first_text);
+            crate::disk::write(&usual, text.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 /// Split out so the test can hand it a folder of its own. A file already gone
@@ -1128,16 +1182,6 @@ fn remove_files(files: &[PathBuf]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Every file the editor keeps answers in, whether or not the user has one
-/// yet: what a watcher that lost events has to ask about, since it cannot know
-/// which one it missed. Through `path_for`, so the per-file overrides count.
-pub fn our_files() -> Vec<PathBuf> {
-    answer_files()
-        .chain(DATA_FILES.iter().map(|(name, _)| *name))
-        .filter_map(path_for)
-        .collect()
 }
 
 /// One of our files, made if the user has none yet, for a command that opens
@@ -1165,13 +1209,10 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
 
 pub fn path_for(name: &str) -> Option<PathBuf> {
     match name {
-        SETTINGS => settings_path(),
-        EDITOR => editor_path(),
-        THEME => theme_path(),
         folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
         SESSION => session_path(),
-        other => dir().map(|d| d.join(other)),
+        other => dir().map(|dir| found_in(&dir, other)),
     }
 }
 
@@ -1220,6 +1261,46 @@ mod tests {
         let (read, errors) = answers_in::<find::Find>(find::FIND, "{}", &last);
         assert_eq!(read.ignore, find::Find::default().ignore, "a file that says nothing is the defaults");
         assert!(errors.is_empty());
+    }
+
+    /// The usual place wins; without it, the least deep file of that name in its
+    /// own folder. A menu's `git.json` is not the settings'.
+    #[test]
+    fn our_files_are_found_in_folders_of_the_users() {
+        let root = crate::testing::temp_path("sorted-answers");
+        let put = |name: &str, text: &str| {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), text).unwrap();
+        };
+        for name in ["settings/a/b/editor.json", "settings/mine/editor.json", "menus/mine/git.json", "shortcuts/.old/keymap.json", "session/a/session.json"] {
+            put(name, "{ \"tab_size\": 3 }");
+        }
+        let found = |name| found_in(&root, name);
+        assert_eq!(found(EDITOR), root.join("settings/mine/editor.json"));
+        assert_eq!(found(menus::GIT), root.join("menus/mine/git.json"));
+        for name in [git::GIT, KEYMAP, SESSION, THEME] {
+            assert_eq!(found(name), root.join(name), "{name}");
+        }
+        for (path, kind) in [
+            ("settings/mine/editor.json", Some(UserFile::Settings)),
+            ("settings/mine/git.json", Some(UserFile::Git)),
+            ("menus/mine/git.json", Some(UserFile::Menus)),
+            ("menus/mine", None),
+            ("shortcuts/laptop/keymap.json", Some(UserFile::Keymap)),
+            ("theme/light/colors-light.json", Some(UserFile::Colors(colors::Shade::Light))),
+            ("mine/editor.json", None),
+            (folders::FOLDERS, Some(UserFile::Folders)),
+            ("session/a/folders.json", None),
+        ] {
+            assert_eq!(user_file_in(&root, &root.join(path)), kind, "{path}");
+        }
+
+        // A restore leaves the copies, and none of them answers.
+        cover_copies(&root).unwrap();
+        assert_eq!((found(EDITOR), found(menus::GIT)), (root.join(EDITOR), root.join(menus::GIT)));
+        assert_eq!(jsonc::from_str::<serde_json::Value>(&std::fs::read_to_string(root.join(EDITOR)).unwrap()).unwrap(), serde_json::json!({}));
+        assert_eq!(std::fs::read_to_string(root.join(menus::GIT)).unwrap(), menus::DEFAULT_GIT);
+        assert!(root.join("settings/mine/editor.json").exists() && !root.join(git::GIT).exists());
     }
 
     /// Which file a path *is* decides what gets re-read when it is saved, and

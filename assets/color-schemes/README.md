@@ -12,6 +12,10 @@ name: `solarized.tmTheme`
 is offered in the palette as **user: solarized** and stored in
 `settings/editor.json` as `"color_scheme": "solarized"`.
 
+Two of one name in two folders are told apart by the folder: one is
+`solarized`, the other `"light/solarized"`. That always works, whether or not
+there are two.
+
 A scheme's `rules` are **scope selectors** with a style each — `foreground`,
 `background`, `font_style` (`bold`, `italic`, `underline`,
 `stippled_underline`, `squiggly_underline`, `glow`), `selection_foreground`,

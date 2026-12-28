@@ -399,6 +399,12 @@ the platform config dir only if the install folder is read-only), laid out as
 (`user::overrides` writes it), except a menu, which replaces its built-in one.
 "Default …" in the palette shows the built-in file; nothing is migrated.
 
+**People sort what is in it into folders of their own**, and everything but
+`session/` is found there (`user::path_for`, `user::sorted_in`): one of our files
+by its name anywhere in the folder it belongs to, its usual place first; a
+scheme or a font by its file name, or by its path (`light/solarized`) where two
+share it. Both read the disk, so never on the UI thread; `user::user_file` does not.
+
 - `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
   color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`

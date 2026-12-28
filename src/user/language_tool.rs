@@ -197,7 +197,7 @@ const SKIPPED_FILES_DOC: &str =
 /// is an empty list — the same answer as a file holding `[]`, which is what
 /// the editor starts with — and one that will not parse is what it was.
 fn load_list(name: &str, last: &[String], errors: &mut Vec<String>) -> Vec<String> {
-    let text = match super::dir().map(|d| std::fs::read_to_string(d.join(name))) {
+    let text = match super::path_for(name).map(std::fs::read_to_string) {
         Some(Ok(text)) => text,
         Some(Err(err)) if err.kind() != std::io::ErrorKind::NotFound => {
             errors.push(format!("{}: {err}", super::file_name(name)));
@@ -234,7 +234,7 @@ fn list_json(doc: &str, list: &[String]) -> Result<String, String> {
 }
 
 fn save_list(name: &str, doc: &str, list: &[String]) -> Result<String, String> {
-    super::save_list(super::dir().map(|d| d.join(name)), list, &list_json(doc, list)?)
+    super::save_list(super::path_for(name), list, &list_json(doc, list)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

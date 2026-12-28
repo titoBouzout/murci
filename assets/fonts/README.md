@@ -1,7 +1,7 @@
 # Fonts
 
 A font installed on this machine is chosen by its name: **Select Font…** in the
-palette lists them, and `font` in `settings/editor.json` holds the answer.
+palette lists them, the files in this folder first, and `font` in `settings/editor.json` holds the answer.
 
 To use one that is not installed, drop its file in this folder — `.ttf`, `.otf`
 or `.ttc` — or in any folder inside it, and name the file instead:
@@ -13,7 +13,7 @@ or `.ttc` — or in any folder inside it, and name the file instead:
 }
 ```
 
-A path works too. A file that holds several fonts takes a number after it, so
+A path works too, from this folder (`"mono/Mine.ttf"`) or a whole one. A file that holds several fonts takes a number after it, so
 `"msyh.ttc#2"` is its second.
 
 `font_weight` is how heavy it is drawn, from 100 to 900: the nearest the font
@@ -37,8 +37,8 @@ A name that nothing answers to leaves the built-in font in force. That is
 deliberate: a typo here must not leave you with a window too broken to read
 the typo in.
 
-The font is read when the editor starts and again whenever the setting
-changes. It rebuilds the glyph atlas, which is the most expensive thing the text
+The font is read when the editor starts, and again whenever the setting or
+something in this folder changes. It rebuilds the glyph atlas, which is the most expensive thing the text
 layer does, so it happens on that one frame and not on any of the frames after
 it.
 

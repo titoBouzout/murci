@@ -1418,11 +1418,12 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             let _ = actions.send(Action::DirListed { path, listing });
         }
         if let Some(root) = within {
-            let folders = {
+            let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = {
                 let _turn = take(&turn);
-                crate::user::everything_in(&root).into_iter().filter(|path| path.is_dir()).collect()
+                crate::user::everything_in(&root).into_iter().partition(|path| path.is_dir())
             };
-            let _ = actions.send(Action::UserFoldersFound(folders));
+            let files = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
+            let _ = actions.send(Action::UserFoldersFound { folders, files });
         }
     }
 }

@@ -17223,6 +17223,24 @@ fn main(el: DOMElement)
         assert!(!state.syntaxes_due, "a note is no definition");
     }
 
+    /// With one of our files gone, one of its name in a folder is looked at,
+    /// though it was read before; what else was read of the folder is not.
+    #[test]
+    fn a_copy_in_a_folder_is_read_once_the_file_is_gone() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let Some(dir) = crate::user::dir() else { return };
+        let [usual, copy, other] = ["settings/editor.json", "settings/mine/editor.json", "settings/git.json"].map(|name| dir.join(name));
+        state.user_marks.extend([&usual, &copy, &other].map(|path| (path.clone(), 1)));
+        state.apply(Action::FileGone { path: usual.clone() }, &w);
+        assert_eq!(state.user_marks.keys().collect::<Vec<_>>(), [&other]);
+        assert!(state.user_folders.moved.contains(&dir.join("settings")));
+
+        state.user_folders.moved.clear();
+        state.apply(Action::PathMoved { from: dir.join("settings/off.json"), to: usual }, &w);
+        assert!(state.user_folders.moved.contains(&dir.join("settings")), "one that gets the name");
+    }
+
     /// The user folder is followed to the bottom, however the disk is: a folder
     /// of definitions that comes, goes or changes deep down is read again.
     #[test]
@@ -17241,6 +17259,11 @@ fn main(el: DOMElement)
 
             let syntaxes = shown.root.join("syntaxes");
             shown.state.scheme_wanted = None;
+            // A font that nothing answered to may be there now.
+            let wanted = crate::workers::fonts::Wanted { font: "Mine.ttf".into(), ..Default::default() };
+            shown.state.font_faces = Some((wanted, Default::default()));
+            std::fs::create_dir_all(shown.root.join("fonts/mono")).unwrap();
+            shown.until("the font asked for again", |shown| shown.state.font_faces.is_none());
             std::fs::create_dir_all(shown.root.join("color-schemes/dark/deep")).unwrap();
             shown.until("the scheme read again", |shown| shown.state.scheme_wanted.is_some());
             shown.until("watched", |shown| is_watched(shown, "color-schemes/dark/deep"));

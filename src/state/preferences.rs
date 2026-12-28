@@ -934,9 +934,8 @@ impl AppState {
     pub(super) fn save_metrics(&mut self, w: &Workers) {
         let metrics = self.theme.metrics.clone();
         let tx = w.actions.clone();
-        let path = crate::user::theme_path();
         std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match metrics.save() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(text) => wrote_user_file(&tx, crate::user::theme_path(), &text),
             Err(err) => {
                 task.fail(format!("theme.json: {err}"));
             }

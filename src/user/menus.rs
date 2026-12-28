@@ -130,7 +130,7 @@ impl Menus {
         let mut menus = Menus::default();
         for id in MenuId::ALL {
             let built_in = |errors: &mut Vec<String>| parse(id.default_json(), &format!("built-in {}", id.file_name()), errors).unwrap_or_default();
-            let path = super::dir().map(|d| d.join(id.file_name()));
+            let path = super::path_for(id.file_name());
             let entries = match path.as_ref().map(|path| (path, std::fs::read_to_string(path))) {
                 Some((path, Ok(text))) => parse(&text, &path.display().to_string(), &mut menus.errors),
                 Some((path, Err(err))) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -206,7 +206,7 @@ fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<
         errors.push(format!("{name}: included from itself"));
         return Vec::new();
     }
-    let path = super::dir().map(|d| d.join(name));
+    let path = super::path_for(name);
     let text = match path.as_ref().map(std::fs::read_to_string) {
         Some(Ok(text)) => Some(text),
         // Not there is not an error: the entry that named it goes, and the
