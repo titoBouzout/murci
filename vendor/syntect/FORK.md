@@ -3,7 +3,7 @@
 A copy of **`next`**, which carries a third regex engine, Ferroni, that this
 editor builds with (see "Oniguruma, fancy-regex or Ferroni"); the `ferroni`
 branch it was written on is merged into it. `next` is pushed to the fork:
-upstream's master (`8e5b9a7`, *not* a release) with open PRs merged into it as
+upstream's master (`675401f`, *not* a release) with open PRs merged into it as
 merge commits, so each keeps its author — the ones under "What `next` carries
 beyond master" — and commits of ours on top. Byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
