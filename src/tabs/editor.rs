@@ -542,14 +542,6 @@ fn draw(
 
     let size = ui.available_size();
     let (response, full_painter) = ui.allocate_painter(size, Sense::click_and_drag());
-    {
-        let now = (response.id, ui.memory(|m| m.focused()), cx.is_active_tab, ui.input(|i| i.viewport().focused), response.rect);
-        let was = ui.data(|d| d.get_temp(egui::Id::unique(("told", tab))));
-        if was != Some(now) {
-            told(&format!("page {now:?}"));
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("told", tab)), now));
-        }
-    }
     let rect = response.rect;
     let full_painter = full_painter.with_clip_rect(rect);
 
@@ -1425,7 +1417,6 @@ fn draw(
         // else has asked for it — a search box that has the keyboard keeps it.
         let id = response.id;
         if ui.memory(|mem| mem.focused()).is_none() {
-            told("asks for the keyboard");
             ui.memory_mut(|mem| mem.request_focus(id));
         }
         // And these keys are the editor's, not navigation: Tab indents, the
@@ -1453,7 +1444,6 @@ fn draw(
         // or a dialog whose buttons are the thing to Tab between, would
         // otherwise be talking to a text area that still held the focus.
         ui.memory_mut(|mem| mem.surrender_focus(response.id));
-        told("surrendered");
     }
 
     actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w, marks_w));
@@ -6613,11 +6603,6 @@ fn composition(tab: TabId) -> egui::Id {
 
 /// A press anywhere ends what is being composed, which stays where it was
 /// being typed: asked before the press moves the carets.
-pub fn told(what: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
-    eprintln!("    [{:>7.3}] editor: {what}", now as f64 / 1000.0);
-}
-
 fn settle(ui: &egui::Ui, tab: TabId) -> Option<Action> {
     if !ui.input(|i| i.pointer.any_pressed()) {
         return None;

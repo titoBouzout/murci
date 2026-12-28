@@ -301,7 +301,6 @@ declare_class!(
                 )
             };
 
-            told(&format!("marked {string:?}"));
             if self.is_said_again(&string.to_string()) {
                 return;
             }
@@ -348,7 +347,6 @@ declare_class!(
         #[method(unmarkText)]
         fn unmark_text(&self) {
             trace_scope!("unmarkText");
-            told("unmark");
             *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
 
             let input_context = self.inputContext().expect("input context");
@@ -421,7 +419,6 @@ declare_class!(
                 return;
             }
             self.ivars().inserted.borrow_mut().push_str(&string);
-            told(&format!("inserted {string:?}"));
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
             // Commit only if we have marked text.
@@ -436,7 +433,6 @@ declare_class!(
         // readable" character happens, i.e. newlines, tabs, and Ctrl+C.
         #[method(doCommandBySelector:)]
         fn do_command_by_selector(&self, _command: Sel) {
-            told(&format!("command {_command:?}"));
             trace_scope!("doCommandBySelector:");
             // We shouldn't forward any character from just committed text, since we'll end up sending
             // it twice with some IMEs like Korean one. We'll also always send `Enter` in that case,
@@ -459,7 +455,6 @@ declare_class!(
         #[method(keyDown:)]
         fn key_down(&self, event: &NSEvent) {
             trace_scope!("keyDown:");
-            told(&format!("key down {} state {:?} allowed {} source {}", unsafe { event.keyCode() }, self.ivars().ime_state.get(), self.ivars().ime_allowed.get(), self.current_input_source()));
             self.ivars().settled.borrow_mut().clear();
             {
                 let mut prev_input_source = self.ivars().input_source.borrow_mut();
@@ -917,7 +912,6 @@ impl WinitView {
     /// MURCI PATCH: what is being composed becomes text as it stands, as in
     /// every text view of the system.
     fn settle_marked_text(&self) {
-        told("settle");
         let text = self.ivars().marked_text.replace(NSMutableAttributedString::new()).string().to_string();
         if text.is_empty() {
             return;
@@ -933,15 +927,10 @@ impl WinitView {
     /// late, what is text already: it marks it, inserts it and marks nothing.
     fn is_said_again(&self, text: &str) -> bool {
         let settled = self.ivars().settled.borrow();
-        let again = !settled.is_empty() && (text.is_empty() || text == *settled);
-        if again {
-            told(&format!("SAID AGAIN {text:?}"));
-        }
-        again
+        !settled.is_empty() && (text.is_empty() || text == *settled)
     }
 
     pub(super) fn set_ime_allowed(&self, ime_allowed: bool) {
-        told(&format!("allowed {ime_allowed}"));
         if self.ivars().ime_allowed.get() == ime_allowed {
             return;
         }
@@ -1214,9 +1203,4 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
     } else {
         event.copy()
     }
-}
-
-pub(super) fn told(what: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
-    eprintln!("    [{:>7.3}] murci: {what}", now as f64 / 1000.0);
 }

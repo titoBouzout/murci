@@ -3,7 +3,7 @@ name: check
 # Says whether a commit is good, and gives nothing to anybody: `release.yml` does.
 on:
   push:
-    branches: [master]
+    branches: ['**']
   pull_request:
   workflow_call:
 
