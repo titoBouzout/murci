@@ -267,6 +267,9 @@ pub enum Command {
     /// you are: `{"command": "toggle_auto_edit", "syntax": "Markdown",
     /// "setting": "auto_indent"}`.
     ToggleAutoEdit { syntax: Option<String>, setting: String },
+    /// Whether a save lays out files of one language; the language in front of
+    /// you when none is named.
+    ToggleSyntaxFormat { syntax: Option<String> },
     /// Whether files of one language wrap, where a view has not said; the
     /// language in front of you when none is named.
     ToggleSyntaxWrap { syntax: Option<String> },
@@ -1156,6 +1159,7 @@ impl Command {
             ("What Can Be Done Here".into(), Command::CodeActions),
             ("Format".into(), Command::Format),
             ("Format On Save: Toggle".into(), Command::FormatOnSaveToggle),
+            ("Format On Save: Toggle for This Syntax".into(), Command::ToggleSyntaxFormat { syntax: None }),
             (
                 "Go to Definition".into(),
                 Command::Goto { kind: Ask::Definition },
@@ -1491,6 +1495,7 @@ impl Command {
                 };
                 state.settings().auto_edits(Some(&syntax)).get(setting)?
             }
+            Command::ToggleSyntaxFormat { syntax } => state.format_settings.is_on_save(Some(&about(state, syntax)?)),
             Command::ToggleSyntaxWrap { syntax } => {
                 crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&about(state, syntax)?))
             }
@@ -2045,6 +2050,7 @@ impl Command {
                     Some(other) => return Err(format!("`width` must be a number, got {other}")),
                 },
             },
+            "toggle_syntax_format_on_save" => Command::ToggleSyntaxFormat { syntax: syntax_argument(args)? },
             "toggle_syntax_wrap" => Command::ToggleSyntaxWrap { syntax: syntax_argument(args)? },
             "toggle_syntax_sticky_headers" => Command::ToggleSyntaxStickyHeaders { syntax: syntax_argument(args)? },
             "toggle_auto_edit" => Command::ToggleAutoEdit {
@@ -3132,6 +3138,7 @@ impl Command {
             ),
             // It is about a language, so there is nothing to do until the
             // colourer has said which one this file is.
+            Command::ToggleSyntaxFormat { syntax } => Action::ToggleSyntaxFormat(about(state, syntax)?),
             Command::ToggleSyntaxWrap { syntax } => Action::ToggleSyntaxWrap(about(state, syntax)?),
             Command::ToggleSyntaxStickyHeaders { syntax } => Action::ToggleSyntaxStickyHeaders(about(state, syntax)?),
             Command::ToggleAutoEdit { syntax, setting } => Action::ToggleAutoEdit {

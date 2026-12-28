@@ -572,6 +572,8 @@ pub enum Action {
     /// the setting has and the name the status bar spells the syntax with.
     /// It flips: what is on here goes off, what is off comes back on.
     ToggleAutoEdit { syntax: String, setting: String },
+    /// Flip whether a save lays out this language's files, in `not_on_save`.
+    ToggleSyntaxFormat(String),
     /// Flip whether this language's files wrap, in `view_by_syntax`.
     ToggleSyntaxWrap(String),
     /// The same for whether they pin the headers of the blocks above.

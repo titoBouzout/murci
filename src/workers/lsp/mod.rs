@@ -260,6 +260,8 @@ pub enum Detail {
     Layout {
         width: usize,
         spaces: bool,
+        /// Whether a file without a final newline is to be given one.
+        final_newline: bool,
         run: Option<Span>,
     },
     /// The second round trip of a question about what the first one found.
@@ -1788,7 +1790,7 @@ mod tests {
     #[test]
     fn a_selection_is_refused_for_what_it_is() {
         let run = Span { line: 0, character: 0, end_line: 1, end_character: 0 };
-        let layout = Detail::Layout { width: 4, spaces: true, run: Some(run) };
+        let layout = Detail::Layout { width: 4, spaces: true, final_newline: true, run: Some(run) };
         let said = |caps: Value| supervisor::refusal("taplo", &caps, Ask::Format, &layout);
         assert_eq!(said(json!({ "documentFormattingProvider": true })), "taplo lays out whole files, not a selection");
         assert_eq!(said(json!({ "documentFormattingProvider": false })), "taplo does not answer formatting");

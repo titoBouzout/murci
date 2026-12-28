@@ -948,10 +948,20 @@ fn a_launch_goes_to_the_window_it_belongs_in() {
     until(&mut state, &w, &rx, "the folder", |state| state.win_by(new).unwrap().tree.roots() == [root.join("orchard")]);
     assert_eq!(state.windows().len(), 5);
 
+    // One not made yet is shown there too, in a second view of the one buffer.
+    let unmade = Launch { new_window: true, ..launch(&[root.join("garden/fig.txt")]) };
+    let first = launched(&mut state, unmade.clone());
+    let doc = state.views[&state.active_tab_id().unwrap()].doc;
+    let second = launched(&mut state, unmade);
+    assert_ne!(first, second);
+    assert_eq!(state.win_by(second).unwrap().tabs.len(), 1);
+    assert_eq!(state.views[&state.active_tab_id().unwrap()].doc, doc);
+    assert_eq!(state.windows().len(), 7);
+
     // What came through a pipe is a buffer without a file, not saved.
     let was = state.docs.len();
     launched(&mut state, Launch { text: Some("piped".into()), ..Default::default() });
-    assert_eq!((state.docs.len(), state.windows().len()), (was + 1, 5));
+    assert_eq!((state.docs.len(), state.windows().len()), (was + 1, 7));
     let doc = state.doc_of(state.active_tab_id().unwrap()).unwrap();
     assert!(doc.path.is_none() && doc.is_dirty() && doc.text == "piped");
 }

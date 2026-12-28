@@ -11179,6 +11179,70 @@ na
         assert!(state.is_saving(&path), "and the save happened anyway");
     }
 
+    /// A formatter ends every file with a newline, and one that is not to have
+    /// it is laid out without: by a program or a server, saving or by name.
+    #[test]
+    fn a_formatter_adds_no_final_newline_where_it_is_off() {
+        use crate::user::settings::AutoEdits;
+        use crate::workers::format::{Laid, splices};
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let lay = |state: &mut AppState, before: &str, after: &str| {
+            let document = state.docs.get_mut(doc).unwrap();
+            document.syntax = Some("Odd".into());
+            let len = document.len_chars();
+            document.apply_edits(&[Edit { start: 0, removed: document.text.to_string(), inserted: before.into() }]);
+            assert!(len > 0 && document.text == before);
+            state.apply(Action::LayOut { view: tab }, &w);
+            let request = *state.formats.keys().next().expect("a job");
+            state.apply(Action::LaidOut { request, laid: Laid::Edits(splices(before, after)) }, &w);
+            state.docs[doc].text.to_string()
+        };
+        assert_eq!(lay(&mut state, "a\nb", "a\nb\n"), "a\nb\n", "on, it is the formatter's");
+        state.toggle_auto_edit("Odd".into(), AutoEdits::FINAL_NEWLINE.into());
+        assert_eq!(lay(&mut state, "a\nb", "a\nb\n"), "a\nb");
+        assert_eq!(lay(&mut state, "a\nb  ", "a\nb\n"), "a\nb");
+        assert_eq!(lay(&mut state, "a\r\n*  b", "a\r\n\r\n- b\r\n"), "a\r\n\r\n- b");
+        assert_eq!(lay(&mut state, "a\n*  b\n", "a\n\n- b\n"), "a\n\n- b\n", "one that is there stays");
+
+        // A server's one small edit, which nothing else would look into.
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format {
+            language_server: true,
+            formatters: Vec::new(),
+            ..Default::default()
+        });
+        let document = state.docs.get_mut(doc).unwrap();
+        document.apply_edits(&[Edit { start: 0, removed: document.text.to_string(), inserted: "b".into() }]);
+        let path = document.path.clone().unwrap();
+        let request = ask(&mut state, tab, Ask::Format);
+        let end = crate::workers::lsp::Span { line: 0, character: 1, end_line: 0, end_character: 1 };
+        let edit = Fix::Edit { path, version: None, edits: vec![(end, "\n".into())] };
+        state.apply(Action::LspReply { request, reply: LspReply::Edits(vec![edit]) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "b", "it waits to be looked into");
+        assert_eq!(state.formats.len(), 1);
+    }
+
+    /// Off in one language and on again, and a save does as it says.
+    #[test]
+    fn a_language_can_be_saved_without_formatting() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs.get_mut(doc).unwrap().syntax = Some("Rust".into());
+        state.format_settings = std::sync::Arc::new(crate::user::format::Format { on_save: true, ..Default::default() });
+        let row = Command::ToggleSyntaxFormat { syntax: None };
+        assert_eq!(row.checked(&state), Some(true));
+        state.apply(row.to_action(&state).unwrap(), &w);
+        assert_eq!(row.checked(&state), Some(false));
+        assert_eq!(state.format_settings.not_on_save, ["Rust"]);
+        assert!(state.format_settings.is_on_save(Some("Markdown")));
+        state.apply(Action::Save { format: true }, &w);
+        assert!(state.formats.is_empty(), "written as it is");
+        state.apply(row.to_action(&state).unwrap(), &w);
+        assert!(state.format_settings.not_on_save.is_empty());
+        state.apply(Action::Save { format: true }, &w);
+        assert_eq!(state.formats.len(), 1);
+    }
+
     /// What a formatter changed is one undo step, and every caret rides it —
     /// the one after the change moves with the text rather than staying at an
     /// offset that has moved underneath it.

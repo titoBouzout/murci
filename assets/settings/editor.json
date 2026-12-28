@@ -177,7 +177,7 @@
   // Remove spaces and tabs at the end of lines when saving. Can be turned off per language with auto_edits_off, as it is for Markdown.
   "trim_trailing_whitespace_on_save": true,
 
-  // End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Can be turned off per language with auto_edits_off.
+  // End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either. Can be turned off per language with auto_edits_off.
   "ensure_newline_at_eof_on_save": true,
 
   // How lines end in a new file, and in one with a single line: "lf" as on Linux and macOS, "crlf" as on Windows. A file with more lines keeps the ending it has.

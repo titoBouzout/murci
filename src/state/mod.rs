@@ -3276,6 +3276,7 @@ impl AppState {
             Action::ToggleSyntaxStickyHeaders(syntax) => {
                 self.toggle_syntax_pref(syntax, |p| &mut p.sticky_headers, session::ViewPrefs::sticky_headers, "pin their headers")
             }
+            Action::ToggleSyntaxFormat(syntax) => self.toggle_syntax_format(syntax, w),
             Action::ToggleAutoEdit { syntax, setting } => self.toggle_auto_edit(syntax, setting),
             Action::SetSyntaxIndent { syntax, tabs } => {
                 self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().tabs = tabs;

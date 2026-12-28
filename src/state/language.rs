@@ -231,9 +231,7 @@ impl AppState {
             // order is decided, so a save and the Format command cannot come
             // to different answers about the same file.
             _ => {
-                let syntax = self.syntax_of(id);
-                let not_here = syntax.is_some_and(|s| settings.not_on_save.iter().any(|n| n == s));
-                if !settings.on_save || not_here {
+                if !settings.is_on_save(self.syntax_of(id)) {
                     return false;
                 }
                 // Already being laid out, by name: the save is what comes after.
@@ -1556,6 +1554,7 @@ impl AppState {
             _ => Detail::Layout {
                 width: self.tab_width(doc),
                 spaces: !self.indent_tabs(doc),
+                final_newline: self.auto_edits(doc).final_newline,
                 // A selection is "lay these lines out"; no selection is the
                 // whole file. A save never has one — see `save_tab`.
                 run: (start != end).then(run),
@@ -2158,14 +2157,15 @@ impl AppState {
     }
 
     /// A layout that rewrites lines whole goes the way of a formatter's: what
-    /// changed in them is found off this thread, and the save waits for it.
-    /// Whether it does.
+    /// changed in them is found off this thread, and the save waits for it. So
+    /// does one of a file that stays without a final newline, which is seen to
+    /// where a formatter's is. Whether it does.
     fn lay_out_narrowly(&mut self, ask: &PendingAsk, fixes: &[Fix], w: &Workers) -> bool {
         let [Fix::Edit { edits, .. }] = fixes else { return false };
-        if !edits.iter().any(|(span, _)| span.end_line > span.line + 1) {
+        let Some(doc) = self.docs.get(ask.doc).filter(|doc| doc.version == ask.version && !doc.read_only) else { return false };
+        if !self.stays_unterminated(doc) && !edits.iter().any(|(span, _)| span.end_line > span.line + 1) {
             return false;
         }
-        let Some(doc) = self.docs.get(ask.doc).filter(|doc| doc.version == ask.version && !doc.read_only) else { return false };
         let Some(runs) = document::placed(&doc.text, doc.line_ending, edits) else { return false };
         let text = doc.text.clone();
         let request = self.next_request();

@@ -1239,6 +1239,22 @@ impl AppState {
                 self.set_status(format!("{syntax} files {} {does}", if on { "now" } else { "no longer" }));
     }
 
+    /// Flip whether a save lays out a language's files.
+    pub(super) fn toggle_syntax_format(&mut self, syntax: String, w: &Workers) {
+        let was_on = self.format_settings.is_on_save(Some(&syntax));
+        let mut off = self.format_settings.not_on_save.clone();
+        match was_on {
+            true => off.push(syntax.clone()),
+            false => off.retain(|name| *name != syntax),
+        }
+        self.set_setting(super::settings_page::Group::Format, "not_on_save".into(), off.into(), w);
+        self.set_status(match (was_on, self.format_settings.on_save) {
+            (true, _) => format!("{syntax} files are no longer formatted when saved"),
+            (false, true) => format!("{syntax} files are now formatted when saved"),
+            (false, false) => "format on save is off for every language".to_string(),
+        });
+    }
+
     pub(super) fn toggle_auto_edit(&mut self, syntax: String, setting: String) {
                 // A flip of the *resolved* answer, like every other toggle: the
                 // language is listed when it should stop doing this and taken

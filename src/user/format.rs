@@ -367,6 +367,10 @@ impl Format {
             .collect()
     }
 
+    /// Whether a save lays out the files of this syntax.
+    pub fn is_on_save(&self, syntax: Option<&str>) -> bool {
+        self.on_save && !syntax.is_some_and(|syntax| self.not_on_save.iter().any(|name| name == syntax))
+    }
 
     /// Write it back, from a worker. See `lsp::Lsp::save`.
     pub fn save(&self) -> Result<String, String> {
@@ -387,7 +391,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("organize_imports_on_save", "Put the imports in order when saving, with the language server."),
     ("timeout_ms", "How long a formatter, or anything else a save waits for, may take before it is given up on, in milliseconds. The file is then saved without it."),
     ("ignore", "Files never formatted, by name rather than path. `*` matches anything."),
-    ("not_on_save", "Languages not formatted when saving, by the syntax name in the status bar. Format still works on them."),
+    ("not_on_save", "Languages not formatted when saving, by the syntax name in the status bar. Format still works on them. Set from the status bar's whitespace menu, under the language's own name."),
     ("formatters", "The formatters, best first. The program is looked for in the project's own node_modules/.bin first, walking up from the file, and then on PATH. `extensions` and `syntax` say what an entry answers for — extensions are tried first, and `syntax` is matched inside the name of the definition the file is coloured with, which is how a file with no extension finds one. `when` is the names of the files that have to exist in the folder or above it, and is usually empty: it is there to make one entry yield to another (biome only where there is a biome.json, so prettier gets the rest) and to hold back a tool whose defaults are a style of their own (clang-format with no .clang-format is LLVM's house style). `unless` is the same thing backwards — none of these names may exist above the file — and is how an entry with an opinion of its own stands aside for a project that has one: an entry that wraps markdown at some width can decline where there is a .prettierrc saying what the project wants instead. `unless_run` asks the tool itself the same question — an argv that means stand aside when it succeeds, which is how `prettier --find-config-path` finds the config a name cannot see, at the price of a subprocess before the one that formats. `command` is spawned directly, never through a shell: the text goes in on stdin and comes back on stdout, and `{file}`, `{dir}`, `{tabs}`, `{tab_width}` and `{edition}` (the Rust edition the file's Cargo.toml names) are substituted into it. Nothing here says how to lay code out — that is the project's own config file's to say."),
 ];
 

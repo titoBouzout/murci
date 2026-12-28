@@ -2001,8 +2001,8 @@ impl Server {
 
 pub(super) fn refusal(command: &str, caps: &Value, kind: Ask, detail: &Detail) -> String {
     match (kind, detail) {
-        (Ask::Format, Detail::Layout { width, spaces, run: Some(_) })
-            if provides(caps, kind, &Detail::Layout { width: *width, spaces: *spaces, run: None }) =>
+        (Ask::Format, Detail::Layout { width, spaces, final_newline, run: Some(_) })
+            if provides(caps, kind, &Detail::Layout { width: *width, spaces: *spaces, final_newline: *final_newline, run: None }) =>
         {
             format!("{command} lays out whole files, not a selection")
         }
@@ -2093,16 +2093,15 @@ pub(super) fn query_params(
             }
             json!({ "textDocument": uri, "range": span(run), "context": context })
         }
-        (Ask::Format, Detail::Layout { width, spaces, run }) => {
+        (Ask::Format, Detail::Layout { width, spaces, final_newline, run }) => {
             let options = json!({
                 "tabSize": width,
                 "insertSpaces": spaces,
-                // What every formatter does anyway, said out loud so the ones
-                // that ask do not have to guess: a file this editor wrote ends
-                // its last line, and neither trailing spaces nor blank lines
-                // at the end are anybody's intent.
+                // Said out loud so the ones that ask do not have to guess:
+                // neither trailing spaces nor blank lines at the end are
+                // anybody's intent.
                 "trimTrailingWhitespace": true,
-                "insertFinalNewline": true,
+                "insertFinalNewline": final_newline,
                 "trimFinalNewlines": true,
             });
             match run {

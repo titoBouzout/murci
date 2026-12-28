@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// What a formatter changed in a text of `len` characters with no final
+/// newline, without the one it gave it.
+fn laid_unterminated(mut splices: Vec<crate::workers::format::Splice>, len: usize) -> crate::workers::format::Laid {
+    use crate::workers::format::Laid;
+    if let Some(last) = splices.iter_mut().filter(|splice| splice.end == len).max_by_key(|splice| splice.start) {
+        last.text.truncate(last.text.trim_end_matches(['\n', '\r']).len());
+    }
+    splices.retain(|splice| splice.start < splice.end || !splice.text.is_empty());
+    match splices.is_empty() {
+        true => Laid::Unchanged,
+        false => Laid::Edits(splices),
+    }
+}
+
 impl AppState {
     /// Open a file, or show a folder. One already open by this name is brought
     /// forward here and now; anything else is asked about on a thread, since a
@@ -703,9 +717,10 @@ impl AppState {
             return false;
         }
         let detail = match self.ask_detail(tab, Ask::Format, None) {
-            Detail::Layout { width, spaces, run } => Detail::Layout {
+            Detail::Layout { width, spaces, final_newline, run } => Detail::Layout {
                 width,
                 spaces,
+                final_newline,
                 run: match save {
                     true => None,
                     false => run,
@@ -756,10 +771,14 @@ impl AppState {
         // typed over would land on the wrong characters. The save still
         // happens — the point of a save is the text, and the laying out was
         // the part that could be missed.
-        if self.docs.get(job.doc).map(|d| d.version) != Some(job.version) {
+        let Some(doc) = self.docs.get(job.doc).filter(|doc| doc.version == job.version) else {
             write(self, w);
             return;
-        }
+        };
+        let laid = match laid {
+            Laid::Edits(splices) if self.stays_unterminated(doc) => laid_unterminated(splices, doc.len_chars()),
+            laid => laid,
+        };
         match laid {
             Laid::Edits(splices) => {
                 self.apply_splices(job.doc, &splices, w);
@@ -815,6 +834,11 @@ impl AppState {
             .map(|splice| (splice.start, splice.end, splice.text.clone()))
             .collect();
         self.replace_runs(doc_id, runs, w);
+    }
+
+    /// Whether this file has no final newline and is not to be given one.
+    pub(super) fn stays_unterminated(&self, doc: &Document) -> bool {
+        !self.auto_edits(doc).final_newline && final_newline_edit(doc).is_some()
     }
 
     /// What saving does to the text first: trailing blanks off, and a final
@@ -1030,7 +1054,7 @@ impl AppState {
 
     pub(super) fn open_new(&mut self, path: PathBuf, w: &Workers) {
                 if let Some(doc) = self.doc_by_path(&path) {
-                    self.focus_doc(doc);
+                    self.show_open_doc(doc);
                     return;
                 }
                 let mut document = Document::ending_in(Some(path.clone()), Rope::new(), self.settings().new_line_ending);

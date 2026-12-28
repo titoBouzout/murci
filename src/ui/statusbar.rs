@@ -598,6 +598,12 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 ui.separator();
                 run(ui, Mark::None, "Reopen with Encoding…", Command::ReopenWithEncoding(None));
                 run(ui, Mark::None, "Save with Encoding…", Command::SaveWithEncoding(None));
+                ui.separator();
+                // The prose checker itself, for every language: "Check Prose"
+                // below says which of them it reads.
+                let checker = Command::ToggleLanguageTool;
+                let mark = Mark::Check(checker.checked(state).unwrap_or(false));
+                run(ui, mark, "Language Tool", checker);
                 // Everything that is filed under the *language* rather than
                 // under this file: what a keystroke does by itself here, and
                 // whether prose in files of this syntax is read at all.
@@ -668,15 +674,14 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                 run(ui, mark, &caption_of(setting), command);
                             }
                         }
+                        // With what a save does, the last of the groups above.
+                        let format = Command::ToggleSyntaxFormat { syntax: Some(syntax.to_string()) };
+                        let mark = Mark::Check(format.checked(state).unwrap_or(false));
+                        run(ui, mark, "Format on Save", format);
                         ui.separator();
                         // The same question one subject over: the prose checker
                         // keeps its own list of the syntaxes it reads, and this
                         // is that list asked about the language named above.
-                        // Over it, the checker itself, without which the
-                        // answer below changes nothing.
-                        let checker = Command::ToggleLanguageTool;
-                        let mark = Mark::Check(checker.checked(state).unwrap_or(false));
-                        run(ui, mark, "Language Tool", checker);
                         let checked = Command::ToggleSyntaxChecked;
                         let mark = Mark::Check(checked.checked(state).unwrap_or(false));
                         run(ui, mark, "Check Prose", checked);
