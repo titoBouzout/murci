@@ -239,6 +239,8 @@ In `platform_impl/macos/view.rs`, all of it marked:
 - What is being composed becomes text when the keyboard's layout changes or a
   chord with ⌘ is struck: the first lost it, and the second never came.
 - Composing that is called off is called off for the input method too.
+- An input method left in the middle may still hand over, late, what became text
+  that way: `is_said_again` keeps it from being written twice.
 
 ## Back from full screen on a Mac
 
@@ -474,6 +476,14 @@ leaves one number for each press in egui's memory, in the order of the events:
 `side_of` says what its bits are, `keymap::Place` reads them, and
 `ui::in_order` pairs them with the events. `WindowEvent::ModifiersChanged` and
 losing the focus forget the modifiers let go of meanwhile.
+
+## A frame nobody drew
+
+While a window is hidden, or is late to be drawn as on a busy machine, `eframe`
+runs the program's logic with no ui, and what comes out says nothing of an input
+method. Upstream takes that for having nowhere to type and turns it off, which
+throws away what was being composed. `State::handle_platform_output_inner`,
+marked `MURCI PATCH:`, stops there when no pass was completed.
 
 ## Updating to a new egui version
 

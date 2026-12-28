@@ -1301,7 +1301,7 @@ impl State {
             mutable_text_under_cursor: _, // only used in eframe web
             ime,
             accesskit_update,
-            num_completed_passes: _,    // `egui::Context::run` handles this
+            num_completed_passes,
             request_discard_reasons: _, // `egui::Context::run` handles this
             embedded_views: _,          // eframe's `EmbeddedViews` handles this
         } = platform_output;
@@ -1326,6 +1326,12 @@ impl State {
                     open_url_in_browser(&open_url.url);
                 }
             }
+        }
+
+        // MURCI PATCH: no ui ran, so nothing was said of the pointer nor of the input
+        // method, which would lose what it is composing. See vendor/PATCH.md.
+        if num_completed_passes == 0 {
+            return;
         }
 
         self.apply_cursor(window, event_loop, cursor_icon, cursor_image.as_ref());

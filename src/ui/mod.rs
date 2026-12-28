@@ -855,7 +855,8 @@ mod tests {
         );
         let typing = include_str!("../../vendor/winit/src/platform_impl/macos/view.rs");
         assert!(
-            typing.matches("self.settle_marked_text();").count() == 2 && typing.contains("is_korean_letter(&"),
+            typing.matches("self.settle_marked_text();").count() == 2 && typing.contains("is_korean_letter(&")
+                && typing.matches("self.is_said_again(&").count() == 2,
             "vendor/winit loses what an input method is composing on a Mac"
         );
         let shape = include_str!("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
