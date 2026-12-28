@@ -693,14 +693,27 @@ def shapes():
     def beside():
         return [(one["owner"], one["layer"], one["box"]) for one in hand("windows") if one["pid"] != murci.pid and one["shown"]]
 
-    # Dragged slowly, a window stays in line with the one beside it.
+    # The system holds a window back at the screen's edge, as at that of one beside it.
+    start(geometry={"x": LEFT + 40, "y": TOP, "w": WIDTH, "h": HEIGHT, "maximized": False})
     script('tell application "Finder" to close every window')
     left, top, wide, high = box()
     hand("mouse", f"to:{left + wide - 2},{top + 300}", "down", f"to:{left + wide + 98},{top + 300}", "wait:200", "up")
     until(lambda: is_near(box(), [left, top, wide + 100, high]), lambda: f"it to be 100 wider than {[left, top, wide, high]}, and it is {box()}")
-    # Past where a drag begins, and on once the system has it.
-    hand("mouse", bar(), "down", f"to:{left + 342},{top + 21}", "wait:500", f"to:{left + 430},{top + 65}", "wait:200", "up")
-    until(lambda: is_near(box(), [left + 100, top + 50, wide + 100, high]), lambda: f"it to be moved, and it is {box()}, beside {beside()}")
+    # Past where a drag begins, and on once the window follows, which is not at once.
+    hand("mouse", bar(), "down")
+    gone = 0
+
+    def follows():
+        nonlocal gone
+        gone += 6
+        hand("mouse", "held", f"to:{left + 330 + gone},{top + 15 + gone / 2}")
+        return box()[0] > left
+
+    until(follows, lambda: f"it to follow the hand, which went {gone}, beside {beside()}")
+    x, y, *_ = box()
+    assert x - left <= gone, f"it went {x - left}, and the hand {gone}"
+    hand("mouse", "held", f"to:{left + 330 + gone + 80},{top + 15 + gone / 2 + 40}", "wait:200", "up")
+    until(lambda: is_near(box(), [x + 80, y + 40, wide + 100, high]), lambda: f"it to be moved, and it is {box()}, beside {beside()}")
     was = box()
     press("ctrl+cmd+f")
     screen = hand("screen")[0]
