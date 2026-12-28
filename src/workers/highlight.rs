@@ -3316,6 +3316,21 @@ mod tests {
         assert_eq!(kept("a = '''b  \nc'''  \n", Language::Python), [true, false]);
     }
 
+    /// The last letter before a bracket is of the prose as much as the rest.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_word_against_a_bracket_is_checked_whole() {
+        let settings = crate::user::language_tool::LanguageTool::default();
+        let source = "see [the words] and [more words](a.md) (some words) *words*\n";
+        let map = Worker::new().ask_prose(source, Language::Markdown, (0, 1), 0, &settings.scopes, &settings.skip_scopes);
+        let chars: Vec<char> = source.chars().collect();
+        let checked = |at: usize| map.prose.iter().any(|run| (run.start as usize..run.end as usize).contains(&at));
+        let words = (0..chars.len()).filter(|&at| chars[at..].starts_with(&['w', 'o', 'r', 'd', 's']));
+        for at in words {
+            assert!((at..at + 5).all(checked), "at {at}: {:?}", map.prose);
+        }
+    }
+
     /// Asked of Sublime Text, place by place.
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]

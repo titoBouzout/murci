@@ -17390,6 +17390,17 @@ fn main(el: DOMElement)
             shown.settle();
             assert!(!shown.state.syntaxes_due, "{how:?}: no syntax moved");
 
+            // What customizes a scheme, written and then deleted.
+            let custom = shown.root.join("color-schemes/dark/Mine.sublime-color-scheme");
+            shown.state.scheme_wanted = None;
+            std::fs::write(&custom, "{}").unwrap();
+            shown.until("read with it", |shown| shown.state.scheme_wanted.is_some());
+            shown.settle();
+            shown.state.scheme_wanted = None;
+            std::fs::remove_file(&custom).unwrap();
+            shown.until("read without it", |shown| shown.state.scheme_wanted.is_some());
+            shown.settle();
+
             crate::testing::rename(&elsewhere.join("Pack"), &syntaxes.join("Pack")).unwrap();
             shown.until("read again for a folder", |shown| shown.state.syntaxes_due);
             assert!(is_watched(&shown, "syntaxes/Pack/Inner/Deepest"), "{how:?}");
