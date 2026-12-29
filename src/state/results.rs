@@ -811,8 +811,9 @@ impl AppState {
         }
         let unsaved = self.shelves.get(&view).and_then(|s| s.find()).map(|find| find.unsaved.clone()).unwrap_or_default();
         for (path, line, col) in places {
-            if path.is_relative() {
-                let doc = unsaved.iter().find(|(name, _)| *name == path).map(|(_, doc)| *doc);
+            let doc = unsaved.iter().find(|(name, _)| *name == path).map(|(_, doc)| *doc);
+            // A name alone is of a buffer without a file, open still or not.
+            if doc.is_some() || !path.has_root() {
                 self.show_unsaved(doc, (line, col), w);
                 continue;
             }
