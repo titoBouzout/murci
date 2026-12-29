@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crossbeam_channel::Sender;
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSColorSpace, NSWindow};
 use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSString, NSUserDefaults};
 
 use crate::launch::{Launch, Named};
@@ -27,6 +27,24 @@ pub fn refuse_the_unwanted() {
     let ours = NSDictionary::from_slices(&unwanted(), &[(*no).as_ref(), (*no).as_ref()]);
     // SAFETY: a number is a value a preference may have.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&ours) };
+}
+
+/// Before any window: a tab of the system's own would hold a whole window of
+/// ours, which has tabs already.
+pub fn refuse_system_tabs() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
+}
+
+/// Say what our colors are of: with nothing said they are the screen's own, and
+/// come out too strong on one that shows more of them.
+pub fn say_what_colors_are() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        for window in NSApplication::sharedApplication(mtm).windows() {
+            window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+        }
+    }
 }
 
 /// Where what is printed goes when nobody is reading, as when Finder or the Dock

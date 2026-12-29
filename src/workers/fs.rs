@@ -91,7 +91,7 @@ pub enum FsRequest {
     /// to see is never turned into a `String` at all.
     /// `config` is whether its project's `.editorconfig` has a say in what
     /// bytes that could be anything are read as.
-    ReadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool },
+    ReadFile { path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool },
     /// What the `.editorconfig` files above it say of a file.
     ReadConfig(PathBuf),
     /// Re-read a file that is already open, for a revert or an outside change.
@@ -335,8 +335,8 @@ impl FsHandle {
     pub fn folders_in(&self, root: PathBuf) {
         let _ = self.tree.send(FsRequest::FoldersIn(root));
     }
-    pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool) {
-        let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding, config });
+    pub fn read_file(&self, path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool) {
+        let _ = self.io.send(FsRequest::ReadFile { path, binary, wanted, config });
     }
     pub fn read_configs(&self, paths: Vec<PathBuf>) {
         for path in paths {
@@ -1422,8 +1422,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 let _turn = take(&turn);
                 crate::user::everything_in(&root).into_iter().partition(|path| path.is_dir())
             };
-            let files = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
-            let _ = actions.send(Action::UserFoldersFound { folders, files });
+            let files: Vec<PathBuf> = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
+            let real = |path: &PathBuf| crate::disk::real(path).ok().filter(|real| real != path);
+            let links = files.iter().filter_map(|path| Some((real(path)?, path.clone()))).collect();
+            let _ = actions.send(Action::UserFoldersFound { folders, files, links });
         }
     }
 }
@@ -1469,7 +1471,14 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     let config = crate::user::editor_config::EditorConfig::of(&path);
                     let _ = actions.send(Action::ConfigRead { path, config });
                 }
-                FsRequest::ReadFile { path, binary, encoding, config: is_followed } => match read_file(&path, binary, encoding) {
+                FsRequest::ReadFile { path, binary, wanted, config: is_followed } => {
+                    // What was guessed of it before says nothing of what it is now.
+                    let converted = wanted.is_some_and(|wanted| !wanted.is_chosen) && holds_utf8(&path);
+                    let encoding = wanted.filter(|_| !converted).map(|wanted| wanted.encoding);
+                    if converted {
+                        let _ = actions.send(Action::EncodingFound { path: path.clone(), encoding: None });
+                    }
+                    match read_file(&path, binary, encoding) {
                     Ok(Some(mut file)) => {
                         let config = crate::user::editor_config::EditorConfig::of(&path);
                         if let Some(charset) = config.charset.filter(|_| is_followed && encoding.is_none()) {
@@ -1492,7 +1501,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                         load.failed(error.clone());
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
-                },
+                    }
+                }
                 FsRequest::ReloadFile { path, binary, encoding, was, known, asked } => {
                     let converted = matches!((encoding, &was), (Some(enc), Some(was)) if now_utf8(&path, enc, was));
                     let encoding = encoding.filter(|_| !converted);
@@ -2254,6 +2264,12 @@ fn head_of(git_dir: &Path) -> Option<String> {
     }
 }
 
+/// What a name is put in order by: no capitals, and accents beside their letters.
+fn name_order(name: &str) -> (String, String) {
+    let name = name.to_lowercase();
+    (crate::state::haystack::order(&name).0.into_owned(), name)
+}
+
 /// One directory, everything in it. A plain `read_dir`, deliberately: the
 /// sidebar shows the filesystem, not a filtered view of it — no hidden-file
 /// rule, no `.gitignore`, no `.git` special case. Beyond being what the user
@@ -2297,10 +2313,7 @@ fn list_dir(dir: &Path) -> DirListing {
 
     // Directories first, then case-insensitive by name.
     // Cached, so a name is folded once and not once a comparison.
-    entries.sort_by_cached_key(|entry| {
-        let name = entry.name.to_lowercase();
-        (!entry.is_dir, crate::state::haystack::order(&name).0.into_owned(), name)
-    });
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, name_order(&entry.name)));
 
     DirListing {
         entries,
@@ -2450,9 +2463,12 @@ fn tell_encoding(actions: &Sender<Action>, path: &Path, found: Option<crate::sta
 /// what it held before was not UTF-8 as well: then the bytes say nothing, and
 /// what somebody chose stands.
 fn now_utf8(path: &Path, enc: crate::state::encoding::Enc, was: &Rope) -> bool {
-    let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
-    std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && utf8(&bytes))
-        && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| !utf8(&bytes))
+    holds_utf8(path) && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
+}
+
+/// Whether what is in a file can only be UTF-8, by what is not ASCII in it.
+fn holds_utf8(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && std::str::from_utf8(&bytes).is_ok())
 }
 
 /// A file as it was this long ago is taken to be all there.
@@ -2501,6 +2517,12 @@ fn read_written(
 /// the one asked for: what a save of it has to write.
 fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<FileText>> {
     use std::io::Read;
+
+    // Opening a pipe waits for somebody to write to it, and all that is asked
+    // of its disk behind it.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
 
     // Read whole, in whatever it turns out to be. The slow way: two copies of
     // the file, one of them discarded. Everything below is about not coming
@@ -3197,6 +3219,8 @@ fn files_included(root: &Path, ignore: &[String], reach: Reach, included: Includ
         .require_git(parents)
         .hidden(!reach.hidden)
         .follow_links(reach.links)
+        // The disk lists them in an order that says nothing to anybody.
+        .sort_by_file_name(|a, b| name_order(&a.to_string_lossy()).cmp(&name_order(&b.to_string_lossy())))
         .filter_entry(move |entry| {
             let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
             !skip.skips(&entry.file_name().to_string_lossy()) && !(folder && entered.leaves_out(entry.path(), true))
@@ -3260,15 +3284,30 @@ pub struct Included {
 
 impl Included {
     /// `Err` says which glob cannot be read. A glob with a `/` in it starts at
-    /// `folder`.
+    /// `folder`, which a whole path may name.
     pub fn new(typed: &str, folder: &Path) -> Result<Included, String> {
+        #[cfg(windows)]
+        let typed = &typed.replace('\\', "/");
+        let from_folder = |glob: &str| -> String {
+            if let Some(within) = glob.strip_prefix("./") {
+                return format!("/{within}");
+            }
+            let path = Path::new(glob);
+            match path.strip_prefix(folder) {
+                _ if !path.is_absolute() || folder == Path::new("") => glob.to_string(),
+                Ok(within) if within != Path::new("") => format!("/{}", within.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")),
+                // It is what is searched, or that is inside it.
+                _ if folder.starts_with(path) && path.parent().is_some() => "*".to_string(),
+                _ => glob.to_string(),
+            }
+        };
         let of = |globs: &[&str]| -> Result<Option<Gitignore>, String> {
             if globs.is_empty() {
                 return Ok(None);
             }
             let mut builder = GitignoreBuilder::new(folder);
             for glob in globs {
-                builder.add_line(None, glob).map_err(|e| e.to_string())?;
+                builder.add_line(None, &from_folder(glob)).map_err(|e| e.to_string())?;
             }
             builder.build().map(Some).map_err(|e| e.to_string())
         };
@@ -3813,7 +3852,7 @@ mod tests {
     #[test]
     fn a_disk_that_stops_holds_up_only_itself() {
         let on = Mounted::new("pipe");
-        on.fs.read_file(on.pipe.clone(), false, None, false);
+        on.fs.locate(0, on.pipe.clone(), 0, 0, String::new());
         on.fs.write_file(1, on.dead.join("behind"), Rope::from_str("1"), None);
         on.fs.write_file(2, on.live.join("beside"), Rope::from_str("2"), None);
         let seen = on.until(|action| saved(action, 2));
@@ -3825,7 +3864,7 @@ mod tests {
         }
         on.answer();
         let seen = on.until(|action| saved(action, 1));
-        assert!(seen.iter().any(|action| matches!(action, Action::FileLoaded { .. })));
+        assert!(seen.iter().any(|action| matches!(action, Action::WordLocated { .. })));
         assert!(!seen.iter().any(said), "said twice");
     }
 
@@ -3837,7 +3876,7 @@ mod tests {
         let on = Mounted::new("pipe");
         let (from, to) = (on.dead.join("file"), on.live.join("file"));
         std::fs::write(&from, "old").unwrap();
-        on.fs.read_file(on.pipe.clone(), false, None, false);
+        on.fs.locate(0, on.pipe.clone(), 0, 0, String::new());
         on.fs.write_file(1, from.clone(), Rope::from_str("moved"), None);
         on.fs.rename(from.clone(), to.clone());
         on.fs.write_file(2, to.with_extension("not"), Rope::from_str("beside"), None);
@@ -4413,7 +4452,7 @@ mod tests {
             known: None,
         }));
         // Opening a file is not a re-read of it: its answer *is* the tab.
-        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None, config: false }));
+        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, wanted: None, config: false }));
         assert!(!follows(FsRequest::WriteFile { save: 1, path: path.clone(), text: Rope::from_str("x"), encoding: None }));
         assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
         assert!(!follows(FsRequest::Remove {
@@ -4666,6 +4705,19 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    /// As the sidebar has them, not as the disk does.
+    #[test]
+    fn what_a_walk_finds_is_in_order() {
+        let root = crate::testing::temp_path("in-order");
+        std::fs::create_dir_all(root.join("mid")).unwrap();
+        let names = ["alpha", "Beta", "c", "émile", "mid/in", "q", "Zeta"];
+        for name in [4, 0, 6, 2, 5, 3, 1] {
+            std::fs::write(root.join(names[name]), "").unwrap();
+        }
+        let found: Vec<PathBuf> = files_under(&root, &[]).collect();
+        assert_eq!(found, names.map(|name| root.join(name)));
+    }
+
     #[test]
     fn a_search_walks_past_what_git_ignores() {
         let root = crate::testing::temp_root().join(format!("te-walk-{}", std::process::id()));
@@ -4842,6 +4894,16 @@ mod tests {
         assert_eq!(found("/src/*.js"), "src/a.min.js");
         assert_eq!(found("! src , !.git, !.gitignore"), "c.md tests/t.rs");
         assert_eq!(found(" , "), found(""));
+        assert_eq!(found("./src/*.js"), "src/a.min.js");
+        assert_eq!(found("./src, !./src/deep"), "src/a.min.js src/a.rs");
+        let whole = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(found(&whole("src")), "src/a.min.js src/a.rs src/deep/b.toml");
+        assert_eq!(found(&format!("{}, !{}", whole("src"), whole("src/deep"))), "src/a.min.js src/a.rs");
+        assert_eq!(found(&root.to_string_lossy()), found(""), "what is searched, whole");
+        assert_eq!(found(&root.parent().unwrap().to_string_lossy()), found(""), "or what it is in");
+        assert_eq!(found("/nowhere/src"), "");
+        #[cfg(windows)]
+        assert_eq!(found(r"src\deep"), "src/deep/b.toml");
         assert!(Included::new("a{b", &root).is_err());
 
         // Picked by itself, a file is one of the files too.

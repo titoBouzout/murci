@@ -173,7 +173,7 @@
             primary: true,
         };
         let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, None);
-        let (edits, _) = build_edits(&doc, &caret, &op, &prefs)?;
+        let (edits, _) = build_edits(&doc, &fold::Folds::default(), &caret, &op, &prefs)?;
         for edit in &edits {
             doc.apply_edit(edit);
         }
@@ -2718,6 +2718,7 @@
             path: Some(PathBuf::from(path)),
             git: None,
             view: Default::default(),
+            at: 0,
         };
         state.win_mut().closed.push(closed("/p/a.rs"));
         state.win_mut().closed.push(closed("/p/deep/b.rs"));
@@ -4326,7 +4327,7 @@ delete::file(&a.join("one")).unwrap();
         let mut state = AppState::default();
         // What the session restore does: the buffer is the text that was never
         // saved, and the disk is not read into it.
-        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.restoring.insert(path.clone(), Unsaved { text: "mine, unsaved\n".into(), disk: None });
         state.apply(Action::PathFound { asked: path.clone(), path: path.clone(), folder: false, elsewhere: false }, &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
@@ -4364,7 +4365,7 @@ delete::file(&a.join("one")).unwrap();
         let path = PathBuf::from("/p/a.txt");
         let window = state.window;
         state.opening.insert(path.clone(), vec![window]);
-        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.restoring.insert(path.clone(), Unsaved { text: "mine, unsaved\n".into(), disk: None });
         state.apply(Action::PathClaimed { path: path.clone(), elsewhere: true }, &w);
 
         assert!(state.doc_by_path(&path).is_none(), "that file is the other process's");
@@ -7514,6 +7515,57 @@ delete::file(&a.join("one")).unwrap();
         (carets, bars, actions)
     }
 
+    /// What is painted of a colour, a frame after these events, which came once the
+    /// page had the keyboard.
+    fn painted_in(state: &mut AppState, w: &Workers, colour: egui::Color32, events: Vec<egui::Event>) -> Vec<egui::Rect> {
+        let ctx = egui::Context::default();
+        let mut found = Vec::new();
+        for events in [Vec::new(), Vec::new(), events, Vec::new()] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+            for action in actions {
+                state.apply(action, w);
+            }
+            found = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.fill == colour => Some(shape.rect),
+                egui::Shape::LineSegment { points, stroke } if stroke.color == colour => Some(egui::Rect::from_two_pos(points[0], points[1]).expand(stroke.width / 2.0)),
+                _ => None,
+            }).collect();
+        }
+        found
+    }
+
+    #[test]
+    fn a_selection_shows_on_a_line_with_nothing_in_it() {
+        let (mut state, w, tab) = holding("fig\n\nplum\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(7) }]);
+        let selection = state.scheme().globals().selection;
+        let mut rows = painted_in(&mut state, &w, selection, Vec::new());
+        rows.retain(|row| row.width() > 1.0 && row.height() > 8.0);
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows[1].width() > 2.0 && rows[0].width() > rows[1].width() * 2.0, "{rows:?}");
+    }
+
+    /// All of it has a line under it, and what is being converted a thicker one.
+    #[test]
+    fn what_is_being_converted_is_marked() {
+        let (mut state, w, _tab) = holding("fig");
+        let text = "ab cd".to_string();
+        let caret = state.scheme().globals().caret;
+        let mut under = |active| {
+            let event = egui::Event::Ime(egui::ImeEvent::Preedit { text: text.clone(), active_range_chars: active });
+            painted_in(&mut state, &w, caret, vec![event]).into_iter().filter(|line| line.width() > 8.0).collect::<Vec<_>>()
+        };
+        let found = under(None);
+        let [all] = found[..] else { panic!("one line under it, and there is {found:?}") };
+        let found = under(Some(3..5));
+        let [_, part] = found[..] else { panic!("and one under the part, and there is {found:?}") };
+        assert!(part.height() > all.height() && part.width() < all.width() && part.left() > all.left(), "{all:?} {part:?}");
+    }
+
     // ---- folding --------------------------------------------------------
 
     /// A little file with two blocks in it, open in one tab.
@@ -8081,12 +8133,9 @@ delete::file(&a.join("one")).unwrap();
     /// The same rule for the operations that move text: the block goes as one,
     /// rather than the head line being torn away from the body it heads.
     ///
-    /// Moving it *opens* it, and that is honest rather than a shortfall: a move
-    /// rewrites the whole run of lines, so the offsets the fold was pinned to
-    /// are gone with the text they described. Re-establishing it would mean the
-    /// fold layer knowing which operation this was, and a fold that survived by
-    /// guesswork is a fold that would one day cover the wrong lines. Deleting
-    /// it takes it away, which needs no explaining.
+    /// Moving it leaves it folded: the edits take out and put back the line it
+    /// goes past, and what is on its own lines stays on them. Deleting it takes
+    /// the fold away.
     #[test]
     fn moving_and_deleting_a_folded_block_takes_all_of_it() {
         let (workers, _rx) = Workers::new();
@@ -8109,16 +8158,8 @@ delete::file(&a.join("one")).unwrap();
             "}\nfn a() {\n    one();\n    two();\n\nfn b() {\n    three();\n}\n",
             "the head was moved out of its own block"
         );
-        // Open, because the text it was pinned to was rewritten.
-        assert!(state.views[&tab].folds.is_empty());
-
-        // And deleting the row deletes the block it stands for. Folded again,
-        // where it landed.
+        // And deleting the row deletes the block it stands for.
         let head = at_line(&state, doc, 1);
-        state.apply(
-            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
-            &workers,
-        );
         assert_eq!(state.views[&tab].folds.heads(), vec![1]);
         state.views.get_mut(&tab).unwrap().set_cursor(head, false);
         state.apply(Action::Edit { tab, op: EditOp::DeleteLines }, &workers);
@@ -8512,6 +8553,8 @@ delete::file(&a.join("one")).unwrap();
         assert!(state.docs[state.views[&tab].doc].is_dirty());
         state.apply(Action::CloseTab(0), &w);
         assert!(state.win().dialog.is_none(), "nothing to ask about");
+        assert!(state.journal_due().is_ok(), "written down first");
+        state.apply(Action::Journaled(Ok(())), &w);
         assert!(state.should_quit);
         assert_eq!(state.session().tabs[0].text.as_ref().map(|t| t.to_string()).as_deref(), Some("xfn main() {}\n"));
 
@@ -10517,6 +10560,67 @@ na
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
         state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
+    }
+
+    /// However low the window, the list leaves the line being typed in sight, and
+    /// stays on its side of it as typing leaves fewer names.
+    #[test]
+    fn a_list_never_covers_the_line_it_is_typed_in() {
+        for height in [120.0, 150.0, 200.0, 260.0, 400.0, 800.0] {
+            for line in [0, 3, 8, 14] {
+                let ctx = egui::Context::default();
+                let (mut state, w, tab) = with_a_file();
+                let doc = state.views[&tab].doc;
+                state.docs[doc].text = Rope::from_str(&"pr\n".repeat(16));
+                state.docs[doc].version += 1;
+                let draw = |state: &mut AppState| {
+                    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height)));
+                    let mut actions = Vec::new();
+                    let raw = egui::RawInput { screen_rect, ..Default::default() };
+                    let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                    for action in actions {
+                        state.apply(action, &w);
+                    }
+                    out.platform_output.ime.map(|ime| ime.cursor_rect)
+                };
+                draw(&mut state);
+                draw(&mut state);
+                let at = line * 3 + 2;
+                state.views.get_mut(&tab).unwrap().set_cursor(at, false);
+                draw(&mut state);
+                let request = complete(&mut state, tab, at);
+                let names = (0..30).map(|n| if n < 2 { format!("print{n}") } else { format!("pro{n}") });
+                let items = names.map(|name| completion(&name, &name)).collect();
+                state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
+                let id = egui::Id::unique(("completion", state.win().id.0));
+                let mut sides = Vec::new();
+                for typed in ["", "i"] {
+                    if !typed.is_empty() {
+                        state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+                    }
+                    let caret = (0..3).filter_map(|_| draw(&mut state)).last().expect("the caret is on screen");
+                    let (top, bottom) = (caret.top(), caret.bottom());
+                    let list = ctx.memory(|m| m.area_rect(id)).expect("a list is up");
+                    assert!(list.bottom() <= top + 1.0 || list.top() >= bottom - 1.0, "{height} {line} {typed:?}: {list:?} over {top}..{bottom}");
+                    sides.push(list.top() >= bottom - 1.0);
+                }
+                assert!(sides.windows(2).all(|pair| pair[0] == pair[1]), "{height} {line}: it changed sides");
+            }
+        }
+    }
+
+    /// A number is not the beginning of a name.
+    #[test]
+    fn a_number_opens_no_list() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        for (before, typed, is_asked) in [("width: 1", "0", false), ("a1", "0", true), ("pri", "n", true)] {
+            state.docs[doc].text = Rope::from_str(before);
+            state.docs[doc].version += 1;
+            state.views.get_mut(&tab).unwrap().set_cursor(before.chars().count(), false);
+            state.asks.clear();
+            state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            assert_eq!(asked(&state, Ask::Complete).is_some(), is_asked, "{before}{typed}");
+        }
     }
 
     /// What is waited for is said until it is there, and no longer.
@@ -14364,7 +14468,7 @@ fn main(el: DOMElement)
         let made = state.views[&state.active_tab_id().unwrap()].doc;
         assert_eq!(state.docs[made].line_ending, LineEnding::Crlf);
         for (text, ending) in [("a\n", LineEnding::Lf), ("a", LineEnding::Crlf), ("", LineEnding::Crlf), ("a\rb", LineEnding::Cr)] {
-            state.apply(Action::RestoreBuffer { path: None, text: text.into() }, &w);
+            state.apply(Action::RestoreBuffer { path: None, text: text.into(), disk: None }, &w);
             let doc = state.views[&state.active_tab_id().unwrap()].doc;
             assert_eq!(state.docs[doc].line_ending, ending, "{text:?}");
         }
@@ -15546,7 +15650,7 @@ fn main(el: DOMElement)
         assert_eq!(back.win().closed.len(), 1);
         back.apply(Action::ReopenClosedTab, &w);
         assert_eq!(
-            back.reopening.get(&(back.window, path.clone())).map(|v| v.scroll_y),
+            back.reopening.get(&(back.window, path.clone())).map(|reopening| reopening.view.scroll_y),
             Some(33.0),
             "reopening it lands where the tab was looking when it went"
         );
@@ -17772,7 +17876,7 @@ fn main(el: DOMElement)
         );
         let seps = crate::user::settings::DEFAULT_WORD_SEPARATORS;
         let found = occurrences(&rope, &view, mode, seps).unwrap();
-        view.set_carets(found);
+        view.gather(found.0, found.1);
         view.carets().iter().map(|c| c.range()).collect()
     }
 
@@ -20544,3 +20648,276 @@ fn a_language_can_have_its_headers_pinned_or_not() {
     state.apply(Action::ToggleSyntaxStickyHeaders("Rust".into()), &w);
     assert!(!pinned(&state, "Rust") && pinned(&state, "Python"));
 }
+
+    #[test]
+    fn a_word_keeps_its_apostrophe_and_its_accents_in_title_case() {
+        assert_eq!(recase("don't l'eau 'fig' o’clock cafe\u{301}s a-b", Case::Title), "Don't L'eau 'Fig' O’clock Cafe\u{301}s A-B");
+    }
+
+    /// To the next stop of the screen, past what is wider than a character.
+    #[test]
+    fn a_tab_reaches_the_next_stop_past_wide_characters() {
+        assert_eq!(at_carets("  x\n\tab", &[(7, 7)], EditOp::Indent).0, "  x\n\tab  ");
+        assert_eq!(at_carets("  x\n中a", &[(6, 6)], EditOp::Indent).0, "  x\n中a ");
+    }
+
+    #[test]
+    fn converting_what_is_selected_leaves_the_other_lines() {
+        let text = "\ta\n\tb\n\tc\n\td\n";
+        let convert = |carets: &[(usize, usize)]| at_carets(text, carets, EditOp::ConvertIndent { tabs: false }).0;
+        assert_eq!(convert(&[(4, 9)]), "\ta\n    b\n    c\n\td\n");
+        assert_eq!(convert(&[(3, 6), (9, 10)]), "\ta\n    b\n\tc\n    d\n");
+        assert_eq!(convert(&[(3, 3)]), "    a\n    b\n    c\n    d\n");
+    }
+
+    /// The ones added grow the way the one selected does.
+    #[test]
+    fn occurrences_have_their_caret_where_the_first_has_it() {
+        for (anchor, cursor) in [(0, 3), (3, 0)] {
+            for mode in [Occurrence::Next, Occurrence::All] {
+                let (mut state, w, tab) = holding("fig fig");
+                state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor, ..Caret::at(cursor) }]);
+                state.apply(Action::SelectOccurrence { tab, mode }, &w);
+                let carets: Vec<_> = state.views[&tab].carets().iter().map(|c| (c.anchor, c.cursor)).collect();
+                assert_eq!(carets, [(anchor, cursor), (anchor + 4, cursor + 4)]);
+            }
+        }
+    }
+
+    #[test]
+    fn whole_lines_split_into_a_caret_on_each_of_them() {
+        let (mut state, w, tab) = holding("fig\npear\nplum\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(9) }]);
+        state.apply(Action::SplitIntoLines { tab }, &w);
+        let carets: Vec<_> = state.views[&tab].carets().iter().map(|c| c.cursor).collect();
+        assert_eq!(carets, [3, 8]);
+        assert!(state.views[&tab].primary().cursor == 8);
+    }
+
+    /// Blanks at the very end are no line to give a break to.
+    #[test]
+    fn a_last_line_of_blanks_is_saved_as_none() {
+        for (text, wanted) in [("fig\n  ", "fig\n"), ("fig  ", "fig\n"), ("  ", ""), ("fig\r\n\t", "fig\r\n"), ("fig", "fig\n")] {
+            let (mut state, w, tab) = holding(text);
+            let doc = state.views[&tab].doc;
+            state.docs[doc].touched = document::Touched::All;
+            state.tidy_for_save(tab, doc, &w);
+            assert_eq!(state.docs[doc].text.to_string(), wanted, "{text:?}");
+        }
+    }
+
+    /// Whatever is in the strip by then, and the others keep their order.
+    #[test]
+    fn a_tab_reopened_goes_where_it_was() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let load = |state: &mut AppState, name: &str| state.apply(Action::FileLoaded { path: Path::new("/fruit").join(name), text: "x\n".into(), disk: Some(1) }, &w);
+        for name in ["a", "b", "c", "d"] {
+            load(&mut state, name);
+        }
+        let names = |state: &AppState| state.win().tabs.iter().map(|tab| state.doc_of(tab.id).unwrap().title()).collect::<String>();
+        assert_eq!(names(&state), "abcd");
+        state.apply(Action::CloseTab(0), &w);
+        state.apply(Action::CloseTab(1), &w);
+        assert_eq!(names(&state), "bd");
+        for (name, wanted) in [("c", "bcd"), ("a", "abcd")] {
+            state.apply(Action::SelectTab(1), &w);
+            state.apply(Action::ReopenClosedTab, &w);
+            load(&mut state, name);
+            assert_eq!(names(&state), wanted);
+            assert_eq!(state.doc_of(state.active_tab_id().unwrap()).unwrap().title(), name);
+        }
+    }
+
+    fn holding(text: &str) -> (AppState, Workers, TabId) {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        (state, w, tab)
+    }
+
+    /// What it began on part of a word stays parts, also past one that is whole,
+    /// and the other way round.
+    #[test]
+    fn select_next_goes_on_as_it_began() {
+        for (text, mode, all) in [
+            ("foobar foo xfoo foo", Occurrence::Next, vec![(0, 3), (7, 10), (12, 15), (16, 19)]),
+            ("foo foobar foo", Occurrence::Next, vec![(0, 3), (11, 14)]),
+            ("foobar foo xfoo foo", Occurrence::Skip, vec![(16, 19)]),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(3) }]);
+            for _ in 0..3 {
+                state.apply(Action::SelectOccurrence { tab, mode }, &w);
+            }
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, all, "{text:?} {mode:?}");
+        }
+    }
+
+    /// A line selected whole is indented also where it has no break to select
+    /// with it, and part of one gives way to the tab.
+    #[test]
+    fn tab_indents_a_line_selected_whole() {
+        for (from, to, wanted) in [(8, 11, "a\n    b\n    end"), (2, 7, "a\n        b\nend"), (9, 11, "a\n    b\ne   ")] {
+            let (mut state, w, tab) = holding("a\n    b\nend");
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: from, ..Caret::at(to) }]);
+            state.apply(Action::Edit { tab, op: EditOp::Indent }, &w);
+            assert_eq!(state.doc_of(tab).unwrap().text.to_string(), wanted);
+        }
+    }
+
+    /// Lines coming and going above what another view of the file shows leave it
+    /// showing the same ones, a folded block among them and an undo too.
+    #[test]
+    fn another_view_keeps_its_page_as_lines_come_and_go_above() {
+        for is_folded in [false, true] {
+            let text: String = (0..300).map(|n| format!("{}line {n}\n", if (11..15).contains(&n) { "  " } else { "" })).collect();
+            let (mut state, w, tab) = holding(&text);
+            state.apply(Action::CloneTab(0), &w);
+            let other = state.active_tab_id().unwrap();
+            let view = state.views.get_mut(&other).unwrap();
+            (view.rows, view.scroll_y) = (10, 100.5);
+            if is_folded {
+                state.apply(Action::Fold { tab: other, at: Some(text.find("line 10").unwrap()), how: tab::FoldOp::Fold }, &w);
+            }
+            let shown = |state: &AppState| {
+                let view = &state.views[&other];
+                (state.docs[view.doc].text.line(view.folds.to_doc(view.scroll_y as usize)).to_string(), view.scroll_y.fract())
+            };
+            let was = shown(&state);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0), Caret { primary: false, ..Caret::at(20) }]);
+            for op in [EditOp::Paste("new\n".repeat(7)), EditOp::Newline, EditOp::DeleteLines, EditOp::Insert("x".into())] {
+                state.apply(Action::Edit { tab, op }, &w);
+                assert_eq!(shown(&state), was, "folded: {is_folded}");
+            }
+            for _ in 0..4 {
+                state.apply(Action::Undo { tab }, &w);
+                assert_eq!(shown(&state), was, "undone, folded: {is_folded}");
+            }
+            // Right above the page, and what it starts with taken away.
+            let top = state.docs[state.views[&other].doc].text.to_string().find(&was.0).unwrap();
+            state.views.get_mut(&tab).unwrap().set_cursor(top, false);
+            state.apply(Action::Edit { tab, op: EditOp::Paste("new\n".into()) }, &w);
+            assert_eq!(shown(&state), was);
+        }
+    }
+
+    /// Going to a place in a file goes there in the view of it in front, not in
+    /// the first of its tabs.
+    #[test]
+    fn a_place_is_gone_to_in_the_view_in_front() {
+        let (mut state, w, first) = with_a_file();
+        let path = state.doc_of(first).unwrap().path.clone().unwrap();
+        state.apply(Action::CloneTab(state.win().active_tab.unwrap()), &w);
+        let second = state.active_tab_id().unwrap();
+        assert_ne!(first, second);
+        let was = state.views[&first].cursor();
+        state.apply(Action::RevealLocation { path: path.clone(), line: 0, col: 3, utf16: false, from: None }, &w);
+        assert_eq!((state.active_tab_id(), state.views[&second].cursor(), state.views[&first].cursor()), (Some(second), 3, was));
+        state.apply(Action::OpenPath(path), &w);
+        assert_eq!(state.active_tab_id(), Some(second));
+    }
+
+    /// One step out is one tab stop, whatever mix of blanks makes it.
+    #[test]
+    fn outdent_takes_a_whole_level() {
+        for (text, wanted) in [(" \tx", "x"), ("\t\tx", "\tx"), ("  \t  x", "  x"), ("    \tx", "\tx"), ("x", "x")] {
+            let (mut state, w, tab) = holding(text);
+            state.apply(Action::Edit { tab, op: EditOp::Outdent }, &w);
+            assert_eq!(state.doc_of(tab).unwrap().text.to_string(), wanted, "{text:?}");
+        }
+    }
+
+    /// What a tab is called may be no name for a file.
+    #[test]
+    fn a_name_to_save_under_is_one_a_disk_takes() {
+        for (label, name) in [("Find: a/b*", "Find a b"), ("two\nlines\u{1b}", "two lines"), (".", "untitled"), ("notes", "notes")] {
+            let mut doc = Document::new(None, Rope::new());
+            doc.label = Some(label.into());
+            assert_eq!(doc.file_name(), name);
+        }
+    }
+
+    /// Round and round, a selection is never grown into the match beside it.
+    #[test]
+    fn select_next_never_takes_part_of_what_is_selected() {
+        for (text, first, all) in [
+            ("    x", (0, 2), vec![(0, 2), (2, 4)]),
+            ("aaa b aaa", (0, 2), vec![(0, 2), (6, 8)]),
+            ("aaaa", (1, 3), vec![(1, 3)]),
+            ("\t\tx\n\t\t\ty\n\t\tz", (4, 6), vec![(0, 2), (4, 6), (9, 11)]),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: first.0, ..Caret::at(first.1) }]);
+            for _ in 0..6 {
+                state.apply(Action::SelectOccurrence { tab, mode: Occurrence::Next }, &w);
+            }
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, all, "{text:?}");
+        }
+    }
+
+    /// A folded block is one row to what moves past it, and stays folded, as
+    /// does one that is moved, and both through Undo and Redo.
+    #[test]
+    fn lines_move_past_a_folded_block_and_it_stays_folded() {
+        let block = |name: &str| format!("{name}\n  one\n  two\n");
+        let (a, b) = (block("a"), block("b"));
+        let up = EditOp::MoveLines { down: false };
+        let down = EditOp::MoveLines { down: true };
+        let swap = EditOp::Transpose(Transpose::Lines);
+        for ending in ["\n", "\r\n"] {
+            for (text, folded, caret_on, op, wanted, heads) in [
+                (format!("x\n{a}y"), vec![1], 0, &down, format!("{a}x\ny"), vec![0]),
+                (format!("x\n{a}y"), vec![1], 4, &up, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 4, &swap, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 1, &down, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 1, &up, format!("{a}x\ny"), vec![0]),
+                (format!("{a}{b}"), vec![0, 3], 0, &down, format!("{b}{a}"), vec![0, 3]),
+                (format!("{a}{b}z\n"), vec![0, 3], 3, &up, format!("{b}{a}z\n"), vec![0, 3]),
+                (format!("{a}{b}z\n"), vec![0], 3, &up, format!("b\n{a}  one\n  two\nz\n"), vec![1]),
+            ] {
+                let (text, wanted) = (text.replace('\n', ending), wanted.replace('\n', ending));
+                let (mut state, w, tab) = holding(&text);
+                let doc = state.views[&tab].doc;
+                for &line in &folded {
+                    let at = state.docs[doc].text.line_to_char(line);
+                    state.apply(Action::Fold { tab, at: Some(at), how: tab::FoldOp::Fold }, &w);
+                }
+                let at = state.docs[doc].text.line_to_char(caret_on);
+                state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(at)]);
+                let said = format!("{op:?} at line {caret_on} of {text:?}");
+                state.apply(Action::Edit { tab, op: op.clone() }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), wanted, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), heads, "{said}");
+                state.apply(Action::Undo { tab }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), text, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), folded, "undone: {said}");
+                state.apply(Action::Redo { tab }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), wanted, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), heads, "redone: {said}");
+            }
+        }
+    }
+
+    /// A file of ours that is kept elsewhere goes by the name it has here.
+    #[test]
+    fn a_settings_file_that_is_a_link_is_read_again_when_its_target_changes() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        // What is really there is not looked at.
+        state.user_folders.root = None;
+        let kept = crate::testing::temp_path("dotfile.json");
+        std::fs::write(&kept, "{}\n").unwrap();
+        let link = crate::user::dir().unwrap().join("settings/settings.json");
+        let links = HashMap::from([(kept.clone(), link.clone())]);
+        state.apply(Action::UserFoldersFound { folders: Vec::new(), files: vec![link.clone()], links }, &w);
+        assert!(state.doc_watches_due, "its folder is watched");
+        state.apply(Action::FsChanged(vec![(kept.clone(), crate::workers::lsp::Touch::Changed)]), &w);
+        let mark = crate::workers::fs::mark("{}\n");
+        assert!(pump(&mut state, &w, &rx, |state| state.user_marks.get(&link) == Some(&mark)));
+        assert!(!state.user_marks.contains_key(&kept));
+    }

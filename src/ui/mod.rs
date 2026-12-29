@@ -844,6 +844,10 @@ mod tests {
             windows.contains("= short_of_hidden_bars("),
             "vendor/winit maximizes over a taskbar that hides, which then never comes back"
         );
+        assert!(
+            windows.contains("                forget_apps_use_dark_mode();"),
+            "vendor/winit misses that Windows went from light to dark"
+        );
         let mac = include_str!("../../vendor/winit/src/platform_impl/macos/app_state.rs");
         assert!(
             mac.contains("application:openURLs:") && mac.contains("platform::macos::opened("),

@@ -78,13 +78,9 @@ pub fn install(ctx: &egui::Context, faces: &crate::workers::fonts::Faces, found:
         NAME.to_string(),
         std::sync::Arc::new(egui::FontData::from_static(FONT)),
     );
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .push(NAME.to_string());
-    }
+    // Not the family of a document's text, which may hold these characters and
+    // mean something else by them.
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().push(NAME.to_string());
     for font in found {
         fonts.font_data.insert(font.name.clone(), std::sync::Arc::new(font.data.clone()));
         for family in &font.families {
@@ -99,8 +95,7 @@ pub fn install(ctx: &egui::Context, faces: &crate::workers::fonts::Faces, found:
 
 // The codepoints, from the font's own `.codepoints` table, with the name each
 // one is catalogued under beside it — that name is how the glyph is looked up
-// again, and the only way to check a number without drawing it. Private-use
-// area, so none of these can collide with a character a document contains.
+// again, and the only way to check a number without drawing it.
 pub const CLOSE: &str = "\u{e5cd}"; // close
 /// The rest of the corner: a bar for minimize, an empty square for maximize,
 /// and the two overlapping squares every desktop draws for "put it back". The
@@ -423,6 +418,17 @@ fn colour(value: &str) -> Option<AlphaColor<Srgb>> {
 
 #[cfg(test)]
 mod tests {
+    /// Other fonts, those of a prompt say, draw something else in their places.
+    #[test]
+    fn a_document_is_not_drawn_with_our_icons() {
+        let ctx = egui::Context::default();
+        super::install(&ctx, &Default::default(), &[]);
+        let _ = crate::testing::frame(&ctx, egui::RawInput::default(), |_| {});
+        let icon = super::FOLDER.chars().next().unwrap();
+        let has = |family| ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::new(14.0, family), icon));
+        assert!(has(egui::FontFamily::Proportional) && !has(egui::FontFamily::Monospace));
+    }
+
     /// Every icon the chrome draws is a glyph the font actually has.
     ///
     /// The set was renumbered when the editor moved from Material Icons to
@@ -685,7 +691,7 @@ mod tests {
     }
 
     /// A font found for a missing character goes at the end of the family
-    /// that asked for it and of no other, after the icons, so it can only ever
+    /// that asked for it and of no other, after the rest, so it can only ever
     /// answer for what nothing before it has.
     #[test]
     fn a_found_font_ends_the_chain_that_asked_for_it() {
@@ -700,10 +706,13 @@ mod tests {
         crate::testing::frame(&ctx, Default::default(), |_| {});
         let families = ctx.fonts(|f| f.definitions().families.clone());
         let mono = &families[&egui::FontFamily::Monospace];
-        assert_eq!(mono[mono.len() - 2..], [super::NAME.to_string(), "noto-emoji".to_string()]);
+        assert_eq!(mono.last().map(String::as_str), Some("noto-emoji"));
+        assert!(!mono.contains(&super::NAME.to_string()), "an icon is no character of a text");
         assert!(!families[&egui::FontFamily::Proportional].contains(&"noto-emoji".to_string()));
         // And it draws: an emoji laid out in that family has a glyph, not a box.
         let has = ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::monospace(14.0), '🫠'));
         assert!(has);
+        let has_icon = |font| ctx.fonts_mut(|f| f.has_glyph(&font, super::CLOSE.chars().next().unwrap()));
+        assert!(has_icon(egui::FontId::proportional(14.0)) && !has_icon(egui::FontId::monospace(14.0)));
     }
 }

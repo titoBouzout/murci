@@ -130,10 +130,6 @@ pub struct Window {
     pub pending_keys: Vec<crate::keymap::Chord>,
     /// A key asked for the context menu, which the next frame opens.
     pub is_menu_due: bool,
-    /// Whether this window has been asked to fill the screen. Ours to
-    /// remember, because the window manager will not be asked twice for the
-    /// same answer and F11 has to know which way it is toggling.
-    pub fullscreen: bool,
     /// Which tab a restored session wants showing, applied as its files arrive:
     /// an index into `pending_order` when there is one, into `tabs` otherwise.
     pub pending_active: Option<usize>,
@@ -306,7 +302,6 @@ impl Window {
             status: String::new(),
             pending_keys: Vec::new(),
             is_menu_due: false,
-            fullscreen: false,
             pending_active: None,
             pending_order: Vec::new(),
             pending_tab_scroll: None,

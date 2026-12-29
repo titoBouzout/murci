@@ -1441,6 +1441,22 @@ impl Document {
             .unwrap_or_else(|| "untitled".to_string())
     }
 
+    /// A name to save it under: its own, or what it is called without what no
+    /// system takes in one.
+    pub fn file_name(&self) -> String {
+        if self.path.is_some() {
+            return self.title();
+        }
+        const REFUSED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+        let title = self.title();
+        let named = title.split(|c: char| c.is_control() || REFUSED.contains(&c)).map(str::trim).filter(|part| !part.is_empty());
+        let name = named.collect::<Vec<_>>().join(" ");
+        match name.trim_matches(['.', ' ']) {
+            "" => "untitled".to_string(),
+            name => name.to_string(),
+        }
+    }
+
     pub fn len_chars(&self) -> usize {
         self.text.len_chars()
     }

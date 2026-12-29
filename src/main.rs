@@ -52,7 +52,10 @@ fn main() -> eframe::Result<()> {
     // directory of its own.
     let mut launch = launch::Launch::parse(std::env::args_os().skip(1), piped, cfg!(windows));
     launch.token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
-    if workers::ipc::handoff(&launch) {
+    for folder in launch.folders().filter(|_| launch.wait) {
+        eprintln!("murci: --wait is for files, {} is only opened", folder.display());
+    }
+    if workers::ipc::handoff(&launch) || workers::ipc::start_and_wait(&launch) {
         return Ok(());
     }
     launch::leave_folder();
@@ -60,6 +63,7 @@ fn main() -> eframe::Result<()> {
     {
         app::on_macos::refuse_the_unwanted();
         app::on_macos::open_many_files();
+        app::on_macos::refuse_system_tabs();
     }
 
     // Handed on whole, complaints included: the running editor has a status

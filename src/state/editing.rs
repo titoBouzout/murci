@@ -609,10 +609,13 @@ impl AppState {
             self.refresh_signature(tab, &op, w);
             return;
         }
+        let len = self.docs.get(doc_id).map_or(0, Document::len_chars);
+        let is_partial = before.iter().any(Caret::has_selection) && !after.iter().any(|caret| caret.range() == (0, len));
         // Converting a file's indentation *is* saying what that file indents
         // with: the next Tab typed into it has to agree with every line above
         // the caret.
         if let EditOp::ConvertIndent { tabs } = op
+            && !is_partial
             && let Some(doc) = self.docs.get_mut(doc_id) {
                 doc.indent.tabs = Some(tabs);
                 // Over whatever else was said of it.
@@ -1041,6 +1044,7 @@ impl AppState {
         // every view of this document, since the box may be pointing into
         // another window's tab on the same file.
         self.close_report_of_doc(doc);
+        let tops = self.tops_elsewhere(edited, doc, edits);
         // The folds move with the text exactly as the carets do, and in every
         // view of it including the one that typed: a fold is the user saying
         // "hide these lines", which is authoritative, so it is stored as
@@ -1109,6 +1113,34 @@ impl AppState {
             view.follow_cursor = false;
             view.center_cursor = false;
         }
+        // Nor is it one to show it other lines than it did.
+        for (id, top, into) in tops {
+            let top = match moved.map(top + 1).checked_sub(1) {
+                Some(at) => at.min(len),
+                None => 0,
+            };
+            let Some(line) = self.docs.get(doc).map(|d| d.text.char_to_line(top)) else { continue };
+            if let Some(view) = self.views.get_mut(&id) {
+                view.scroll_y = view.folds.to_visible(line) as f64 + into;
+            }
+        }
+    }
+
+    /// Where the page of every other view of a document began before edits
+    /// already in it, when they change how many lines there are above.
+    fn tops_elsewhere(&self, edited: Option<TabId>, doc: DocId, edits: &[Edit]) -> Vec<(TabId, usize, f64)> {
+        let others = || self.views.iter().filter(|(id, view)| edited.is_some_and(|edited| edited != **id) && view.doc == doc && view.scroll_y > 0.0);
+        let breaks = |text: &str| text.contains(['\n', '\r']);
+        if others().next().is_none() || !edits.iter().any(|edit| breaks(&edit.removed) || breaks(&edit.inserted)) {
+            return Vec::new();
+        }
+        let Some(mut was) = self.docs.get(doc).map(|d| d.text.clone()) else { return Vec::new() };
+        for edit in edits.iter().rev().map(Edit::inverse) {
+            was.remove(edit.start..edit.start + edit.removed.chars().count());
+            was.insert(edit.start, &edit.inserted);
+        }
+        let top = |view: &EditorView| was.line_to_char(view.folds.to_doc(view.scroll_y as usize).min(was.len_lines() - 1));
+        others().map(|(id, view)| (*id, top(view), view.scroll_y.fract())).collect()
     }
 
     pub(super) fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
@@ -1197,7 +1229,7 @@ impl AppState {
                 continue;
             }
             let first = doc.text.char_to_line(start);
-            let last = doc.text.char_to_line(end);
+            let last = last_line_of(&doc.text, start, end);
             for line in first..=last {
                 // The end of the line, or the end of the selection on the last
                 // one: a drag that stopped mid-line was a drag to *there*.

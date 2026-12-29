@@ -136,10 +136,28 @@ impl Launch {
         self.named.iter().filter(|named| named.what != What::Folder)
     }
 
+    /// What is waited for, asked of an editor that has opened the rest. None
+    /// when nothing is, or a pipe was read, which nobody can read again.
+    pub fn awaited(&self) -> Option<Launch> {
+        let named: Vec<Named> = self.files().cloned().collect();
+        (self.wait && self.text.is_none() && !named.is_empty())
+            .then(|| Launch { named, wait: true, token: self.token.clone(), ..Default::default() })
+    }
+
     /// The icon, clicked: nothing was asked for but the editor.
     pub fn is_bare(&self) -> bool {
         self.named.is_empty() && self.text.is_none()
     }
+}
+
+/// The same command line, of one that does not wait.
+pub fn without_waiting(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut only_names = false;
+    args.filter(|arg| {
+        only_names |= arg == "--";
+        only_names || (arg != "-w" && arg != "--wait")
+    })
+    .collect()
 }
 
 /// The files of one folder a `*.c` stands for, by name.
@@ -256,6 +274,14 @@ mod tests {
         assert!(launch.new_window && launch.wait && launch.named.len() == 1);
         assert_eq!(parsed(&["-".as_ref()]).text.as_deref(), Some("from a pipe"));
         assert!(parsed(&[]).is_bare() && !parsed(&["-".as_ref()]).is_bare());
+        let awaited = launch.awaited().unwrap();
+        assert!(awaited.wait && !awaited.new_window && awaited.named == launch.named);
+        assert_eq!(parsed(&["-w".as_ref(), folder.as_os_str()]).awaited(), None);
+        assert_eq!(parsed(&["-w".as_ref(), "-".as_ref(), at("plum.rs").as_os_str()]).awaited(), None);
+        assert_eq!(parsed(&[at("plum.rs").as_os_str()]).awaited(), None);
+        let args = ["-n", "-w", "a", "--wait", "--", "-w"].map(OsString::from);
+        assert_eq!(without_waiting(args.into_iter()), ["-n", "a", "--", "-w"]);
+
         let dashed = parsed(&["--".as_ref(), "-n".as_ref()]);
         assert!(!dashed.new_window && dashed.named[0].path.ends_with("-n") && dashed.named[0].what == What::Missing);
     }

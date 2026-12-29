@@ -839,6 +839,23 @@ pub fn session_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SESSION))
 }
 
+/// A path as the files of ours that are not JSON keep it. None where it cannot
+/// be kept whole: a mangled one could be another file's.
+fn name_bytes(path: &Path) -> Option<&[u8]> {
+    #[cfg(unix)]
+    return Some(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()));
+    #[cfg(not(unix))]
+    path.to_str().map(str::as_bytes)
+}
+
+/// And back.
+fn named(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    return Some(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)));
+    #[cfg(not(unix))]
+    std::str::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
 /// Where the editor keeps its memory of files that are *not* open — a cache,
 /// not a template: it is created by the editor and never by `ensure`, because
 /// an empty one and a missing one mean the same thing.

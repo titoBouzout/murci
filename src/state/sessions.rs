@@ -183,9 +183,11 @@ impl AppState {
                     session::TabSession {
                         path: doc.path.clone(),
                         encoding: doc.encoding.map(|e| e.name().to_string()),
+                        is_encoding_chosen: doc.chosen.encoding,
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
                         indent: doc.chosen.indent,
                         sender: doc.path.as_deref().and_then(|path| self.sender_of(path)),
+                        disk: doc.disk.filter(|_| text.is_some()),
                         text,
                         // Where it was looking and how it was reading —
                         // a tab that comes back at the top of the file is a
@@ -223,10 +225,12 @@ impl AppState {
                     session::TabSession {
                         path: document.path.clone(),
                         encoding: document.encoding.map(|e| e.name().to_string()),
+                        is_encoding_chosen: document.chosen.encoding,
                         syntax: None,
                         indent: Default::default(),
                         sender: document.path.as_deref().and_then(|path| self.sender_of(path)),
                         text: Some(text),
+                        disk: document.disk,
                         view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
                         git: None,
                         find: None,
@@ -243,12 +247,14 @@ impl AppState {
                 usize::MAX,
                 session::TabSession {
                     path: Some(path.clone()),
-                    encoding: self.encodings_wanted.get(path).map(|e| e.name().to_string()),
+                    encoding: self.encodings_wanted.get(path).map(|wanted| wanted.encoding.name().to_string()),
+                    is_encoding_chosen: self.encodings_wanted.get(path).is_some_and(|wanted| wanted.is_chosen),
                     syntax,
                     indent,
                     sender: self.sender_of(path),
-                    text: self.restoring.get(path).map(|text| Rope::from_str(text)),
-                    view: self.reopening.get(&(win.id, path.clone())).cloned().unwrap_or_default(),
+                    text: self.restoring.get(path).map(|unsaved| Rope::from_str(&unsaved.text)),
+                    disk: self.restoring.get(path).and_then(|unsaved| unsaved.disk),
+                    view: self.reopening.get(&(win.id, path.clone())).map(|reopening| reopening.view.clone()).unwrap_or_default(),
                     ..session::TabSession::default()
                 },
             ));
@@ -612,7 +618,7 @@ impl AppState {
                 // wait on.
                 if let Some(path) = tab.path.clone() {
                     if let Some(encoding) = tab.encoding.as_deref().and_then(encoding::named) {
-                        self.encodings_wanted.insert(path.clone(), encoding);
+                        self.encodings_wanted.insert(path.clone(), encoding::Wanted { encoding, is_chosen: tab.is_encoding_chosen });
                     }
                     if tab.syntax.is_some() || !tab.indent.is_empty() {
                         self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent));
@@ -621,14 +627,14 @@ impl AppState {
                         self.senders.insert(path.clone(), sender);
                     }
                     // Two tabs of one window onto one file come back as one, the first.
-                    self.reopening.entry((self.window, path)).or_insert_with(|| tab.view.clone());
+                    self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None });
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
                 match tab.text {
                     // Text of its own: the session file is where it lives, so
                     // it comes back from there and stays marked unsaved.
                     Some(text) => self.apply(
-                        Action::RestoreBuffer { path: tab.path, text: text.to_string() },
+                        Action::RestoreBuffer { path: tab.path, text: text.to_string(), disk: tab.disk },
                         w,
                     ),
                     // Nothing but a path: it is its file, read like any other.

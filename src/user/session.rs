@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 /// of it. A window remembered at the size of the screen is a window that
 /// un-maximizes to the size of the screen, which is a shape nobody chose.
 ///
-/// In the same logical pixels a `ViewportBuilder` is given, which is what the
-/// window manager deals in: not the editor's zoom, or a restart at a different
+/// In logical pixels, which is what the window manager deals in: not the
+/// editor's zoom, or a restart at a different
 /// zoom would come back a different size.
 ///
 /// Wayland answers neither question — it tells nobody where their windows are
@@ -103,6 +103,13 @@ impl Geometry {
             .then_some([self.w, self.h])
     }
 
+    /// Where a window opened from this one goes: its size, a step down and to
+    /// the right. None when nobody said where this one is.
+    pub fn beside(self) -> Option<Geometry> {
+        const STEP: f32 = 28.0;
+        self.pos().map(|[x, y]| Geometry { x: x + STEP, y: y + STEP, maximized: false, desktop: None, ..self })
+    }
+
     /// And the position, on the same terms. Negative is ordinary — a window
     /// on the monitor to the left of the primary one — so only the finite
     /// test applies, and a position past the last monitor is the window
@@ -126,11 +133,13 @@ pub struct Session {
     /// The first window's sidebar: every folder it showed at the top level, in
     /// order. This is the whole answer to what the window was working in —
     /// there is no folder above them and no folder outside them.
+    #[serde(with = "names")]
     pub tree_roots: Vec<PathBuf>,
     /// The open folders as *rows*: the root each one was open under, and the
     /// folder. Two roots showing one folder are two rows, and which of them
     /// you had open is not a thing a list of paths could say — which is why a
     /// row is what is written, and the only thing written.
+    #[serde(with = "names")]
     pub open: Vec<(PathBuf, PathBuf)>,
     /// The first window's recently closed tabs, oldest first — what
     /// `undo_close_tab` walks back through. Here for the same reason as the
@@ -143,13 +152,16 @@ pub struct Session {
     /// The first window's last folder, tree selection and tab scroll. Beside
     /// the rest of the first window's shape, which is what this level of the
     /// file is; every other window's are in its own entry.
+    #[serde(with = "names")]
     pub last_dir: Option<PathBuf>,
     /// And the selection as rows, for the reason `open` gives.
+    #[serde(with = "names")]
     pub picked: Vec<(PathBuf, PathBuf)>,
     pub tab_scroll: f32,
     /// See `WindowSession::sidebar`.
     pub sidebar: SidebarPrefs,
     /// The first window's trail; see `WindowSession::places`.
+    #[serde(with = "names")]
     pub places: Vec<(PathBuf, usize, bool)>,
     /// Where the first window was and how big; see `WindowSession::geometry`.
     /// Read before there is a window at all — it is what the first one is
@@ -201,8 +213,10 @@ pub struct SidebarPrefs {
 pub struct WindowSession {
     pub active: Option<usize>,
     pub tabs: Vec<TabSession>,
+    #[serde(with = "names")]
     pub tree_roots: Vec<PathBuf>,
     /// The open folders as rows — see the same field at the top level.
+    #[serde(with = "names")]
     pub open: Vec<(PathBuf, PathBuf)>,
     /// What this window closed lately, oldest first.
     pub closed: Vec<ClosedSession>,
@@ -215,11 +229,13 @@ pub struct WindowSession {
     /// dialogs open. Without it the first Save As after a restart drops you
     /// somewhere unrelated, usually the process's working directory, rather
     /// than where you had been working all along.
+    #[serde(with = "names")]
     pub last_dir: Option<PathBuf>,
     /// What was picked in this window's sidebar, as rows. The roots and the
     /// open folders come back already; without this the tree comes back with
     /// nothing selected, so the keyboard has no row to move from and every
     /// command that acts on the selection has nothing to act on.
+    #[serde(with = "names")]
     pub picked: Vec<(PathBuf, PathBuf)>,
     /// The places this window was working in, oldest last: a file, a line, and
     /// whether it was worked in or only read. What back and forward walk.
@@ -229,6 +245,7 @@ pub struct WindowSession {
     /// not be able to erase. As lines rather than offsets — the ropes are gone
     /// by the time this is read, and a line is what a file on disk can be
     /// asked for. Bounded where it is kept.
+    #[serde(with = "names")]
     pub places: Vec<(PathBuf, usize, bool)>,
     /// How far this window's tab strip was scrolled, in points. Only ever
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
@@ -253,10 +270,14 @@ pub struct WindowSession {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabSession {
+    #[serde(with = "names")]
     pub path: Option<PathBuf>,
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// And whether somebody said so, or it was found out by reading it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_encoding_chosen: bool,
     /// The syntax and the indentation, when they were chosen by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub syntax: Option<String>,
@@ -264,10 +285,13 @@ pub struct TabSession {
     pub indent: crate::user::settings::SyntaxIndent,
     /// The project a file outside every one on show was reached from, whose
     /// language server knows it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(with = "names", skip_serializing_if = "Option::is_none")]
     pub sender: Option<PathBuf>,
     #[serde(with = "rope_text")]
     pub text: Option<ropey::Rope>,
+    /// The mark of what the file held when that text was made from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk: Option<u64>,
     /// A tab that was git output: the command that filled it, not what it
     /// said. Text a command can print again is not text worth keeping — and
     /// keeping it would be keeping something that stopped being true the
@@ -306,6 +330,110 @@ mod rope_text {
     }
 }
 
+/// Paths, as text or as the numbers a name is made of when it is no text: one
+/// of those must not keep the rest of the session from being written.
+mod names {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[cfg(unix)]
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    #[cfg(windows)]
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    #[cfg(unix)]
+    type Unit = u8;
+    #[cfg(windows)]
+    type Unit = u16;
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub enum Name {
+        Text(String),
+        Units(Vec<Unit>),
+    }
+
+    /// What holds paths, and what it is written as.
+    pub trait Named: Sized {
+        type Written: Serialize + for<'de> Deserialize<'de>;
+        fn written(&self) -> Self::Written;
+        fn read(written: Self::Written) -> Self;
+    }
+
+    impl Named for PathBuf {
+        type Written = Name;
+
+        fn written(&self) -> Name {
+            match self.to_str() {
+                Some(text) => Name::Text(text.to_string()),
+                #[cfg(unix)]
+                None => Name::Units(self.as_os_str().as_bytes().to_vec()),
+                #[cfg(windows)]
+                None => Name::Units(self.as_os_str().encode_wide().collect()),
+            }
+        }
+
+        fn read(written: Name) -> PathBuf {
+            match written {
+                Name::Text(text) => text.into(),
+                #[cfg(unix)]
+                Name::Units(units) => OsString::from_vec(units).into(),
+                #[cfg(windows)]
+                Name::Units(units) => OsString::from_wide(&units).into(),
+            }
+        }
+    }
+
+    impl<T: Named> Named for Option<T> {
+        type Written = Option<T::Written>;
+        fn written(&self) -> Self::Written {
+            self.as_ref().map(T::written)
+        }
+        fn read(written: Self::Written) -> Self {
+            written.map(T::read)
+        }
+    }
+
+    impl<T: Named> Named for Vec<T> {
+        type Written = Vec<T::Written>;
+        fn written(&self) -> Self::Written {
+            self.iter().map(T::written).collect()
+        }
+        fn read(written: Self::Written) -> Self {
+            written.into_iter().map(T::read).collect()
+        }
+    }
+
+    impl Named for (PathBuf, PathBuf) {
+        type Written = (Name, Name);
+        fn written(&self) -> Self::Written {
+            (self.0.written(), self.1.written())
+        }
+        fn read((root, dir): Self::Written) -> Self {
+            (PathBuf::read(root), PathBuf::read(dir))
+        }
+    }
+
+    impl Named for (PathBuf, usize, bool) {
+        type Written = (Name, usize, bool);
+        fn written(&self) -> Self::Written {
+            (self.0.written(), self.1, self.2)
+        }
+        fn read((path, line, worked_in): Self::Written) -> Self {
+            (PathBuf::read(path), line, worked_in)
+        }
+    }
+
+    pub fn serialize<T: Named, S: Serializer>(paths: &T, s: S) -> Result<S::Ok, S::Error> {
+        paths.written().serialize(s)
+    }
+
+    pub fn deserialize<'de, T: Named, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        T::Written::deserialize(d).map(T::read)
+    }
+}
+
 /// The question a find-in-files tab was asking.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -324,6 +452,7 @@ pub struct SearchSession {
     pub context_lines: Option<usize>,
     /// The folders and files searched. Empty means the folders the window is
     /// showing.
+    #[serde(with = "names")]
     pub roots: Vec<PathBuf>,
 }
 
@@ -340,6 +469,7 @@ pub struct FindSession {
     pub case: bool,
     /// The folders walked. Empty means the folders the window is showing,
     /// which is what it meant while the tab was open.
+    #[serde(with = "names")]
     pub roots: Vec<PathBuf>,
 }
 
@@ -355,6 +485,7 @@ pub struct GitSession {
     /// The command name, as `keymap.json` spells it: `git_status`, `git_diff`.
     pub op: String,
     /// The repository it ran in.
+    #[serde(with = "names")]
     pub root: PathBuf,
     /// What inside it, if not the whole of it.
     pub rel: Vec<String>,
@@ -376,9 +507,12 @@ pub struct GitSession {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClosedSession {
+    #[serde(with = "names")]
     pub path: Option<PathBuf>,
     pub git: Option<GitSession>,
     pub view: ViewSession,
+    /// Where in the strip it was.
+    pub at: usize,
 }
 
 /// How one view of one file is drawn, where that view has said so.
@@ -563,6 +697,14 @@ impl WindowSession {
 }
 
 impl Session {
+    /// Whether anything typed is in it.
+    pub fn holds_text(&self) -> bool {
+        self.tabs
+            .iter()
+            .chain(self.windows.iter().flat_map(|win| &win.tabs))
+            .any(|tab| tab.text.as_ref().is_some_and(|text| text.len_chars() > 0))
+    }
+
     /// `None` when there is no session file, or it is unreadable garbage.
     pub fn load() -> Option<Session> {
         let path = super::session_path()?;
@@ -640,6 +782,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_opened_from_another_is_not_right_over_it() {
+        let from = Geometry { x: -900.0, y: 40.0, w: 800.0, h: 600.0, maximized: true, desktop: None };
+        let new = from.beside().unwrap();
+        assert!(new.x > from.x && new.y > from.y && !new.maximized);
+        assert_eq!(new.size(), from.size());
+        assert_eq!(Geometry::default().beside(), None);
+    }
 
     /// A search comes back asking what it asked, every box of it.
     #[test]

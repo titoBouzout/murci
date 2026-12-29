@@ -302,7 +302,7 @@ fn graphemes(out: &mut Expanded, stretch: &str, tab_width: usize, whitespace: bo
         // A joiner that is not holding an emoji together, a tab, a line
         // ending: each is its own place, and the first two are named.
         let apart = if single {
-            width < 2
+            width < 2 && !of_another_font(first)
         } else {
             grapheme.chars().any(|c| c == '\t' || c == '\r' || c == '\n')
                 || (width < 2 && grapheme.chars().any(|c| named(c).is_some()))
@@ -312,11 +312,30 @@ fn graphemes(out: &mut Expanded, stretch: &str, tab_width: usize, whitespace: bo
             continue;
         }
         let col = out.chars.len() as u32;
-        let width = width.max(1);
+        let width = width.max(if is_wide_script(first) { 2 } else { 1 });
         out.cols.extend(std::iter::repeat_n(col, grapheme.chars().count()));
         out.chars.extend(std::iter::repeat_n(CLUSTERED, width as usize));
         out.clusters.push(Cluster { col, width, text: grapheme.to_string() });
     }
+}
+
+/// A letter or a sign the text's own font seldom has: the one found for it is
+/// as wide as it likes, so each is put in its own columns.
+fn of_another_font(c: char) -> bool {
+    matches!(c, '\u{530}'..='\u{1cff}' | '\u{2300}'..='\u{24ff}' | '\u{2600}'..='\u{2bff}' | '\u{2c00}'..='\u{2dff}' | '\u{a000}'..='\u{abff}' | '\u{fb00}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}' | '\u{10000}'..)
+        && named(c).is_none()
+}
+
+/// Oriya to Sinhala, Myanmar, Ethiopic and Khmer: their letters do not fit in
+/// a column made for Latin ones.
+fn is_wide_script(c: char) -> bool {
+    matches!(c, '\u{b00}'..='\u{dff}' | '\u{1000}'..='\u{109f}' | '\u{1200}'..='\u{139f}' | '\u{1780}'..='\u{17ff}')
+}
+
+/// Lines and blocks that join with those of the rows and columns beside them,
+/// which slanted they do not.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d4}' | '\u{1fb00}'..='\u{1fbaf}')
 }
 
 /// One character at the end of the line, in a column of its own (or a tab's,
@@ -1143,9 +1162,6 @@ fn draw(
             }
             (-d.x, -d.y)
         });
-        // Round away from zero: the smallest flick still moves one row rather
-        // than being quantized into nothing.
-        let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
         if state.settings().smooth_scrolling {
             let max_x = hrail.as_ref().map(|h| h.max_scroll).unwrap_or(0.0);
             let max_row = wrap.map_or(0, |width| tail_row(doc, folds, tab_width, width.max(1), bound_rows, max_scroll));
@@ -1161,11 +1177,15 @@ fn draw(
                 (max_x, (max_scroll, max_row)),
             ));
         } else if dx != 0.0 || dy != 0.0 {
-            actions.push(Action::Scroll {
-                tab,
-                dx: whole(dx),
-                dy: whole(dy),
-            });
+            // A touchpad says a fraction of a row at a time: what is not a whole
+            // one yet waits for the next, so none is lost nor made up.
+            let id = ui.scope_id().with(("scroll_rest", tab));
+            let rest = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or_default() + Vec2::new(dx, dy);
+            let step = rest.round();
+            ui.data_mut(|d| d.insert_temp(id, rest - step));
+            if step != Vec2::ZERO {
+                actions.push(Action::Scroll { tab, dx: step.x, dy: step.y });
+            }
         }
     }
 
@@ -1527,6 +1547,25 @@ fn draw(
     actions
 }
 
+/// The rows a frame goes up by, at most, with a selection held above the page.
+const MOST_DRAGGED: f32 = 3.0;
+
+/// The columns scrolled off with the caret at `col` in view: as they are where it
+/// is, and the fewest that show it but where it came to the left at a leap. Then
+/// the start of its line is shown too, if both fit.
+fn across_to(col: f32, scroll_x: f32, view_cols: f32) -> f32 {
+    let right = view_cols - 3.0;
+    if col < scroll_x && col <= right {
+        0.0
+    } else if col < scroll_x + 2.0 {
+        (col - 2.0).max(0.0)
+    } else if col > scroll_x + right {
+        col - right
+    } else {
+        scroll_x
+    }
+}
+
 /// How many headers may be pinned once the line under them is dragged to
 /// `wanted` of them. `from` is how many there were and how many there might
 /// have been: back where it began is that again, and past what the text has to
@@ -1687,7 +1726,9 @@ impl Page<'_> {
         // is painted under the text, because a rule's background goes under the
         // selection and its foreground over it.
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
-        let first = matched.partition_point(|&(_, end)| end <= abs_start);
+        // One that is a place and no text is on the row it stands at.
+        let is_past = |at: usize, end: usize| end > abs_start || at == end && end == abs_start;
+        let first = matched.partition_point(|&(at, end)| !is_past(at, end));
         let mut row_matches: Vec<(usize, usize)> =
             matched[first..].iter().copied().take_while(|&(at, _)| at <= abs_end).collect();
         // A tab of find results marks what its query matches in the lines of
@@ -1720,7 +1761,7 @@ impl Page<'_> {
                         .spans_from(&window, from - cut)
                         .into_iter()
                         .map(|(start, end)| (cut + start, cut + end))
-                        .filter(|&(at, end)| end > abs_start && at <= abs_end),
+                        .filter(|&(at, end)| is_past(at, end) && at <= abs_end),
                 );
                 row_matches.sort_unstable();
                 row_matches.dedup();
@@ -1772,6 +1813,9 @@ impl Page<'_> {
             // A break matched is seen as one selected is.
             if end > line.end && abs_end >= line.end {
                 x2 += char_w * 0.5;
+            }
+            if at == end {
+                x2 += char_w * 0.25;
             }
             if x2 > x1 {
                 let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
@@ -2759,6 +2803,8 @@ impl Page<'_> {
                     }
                 });
             }
+            // Whether this press left a caret of its own for a drag to stretch.
+            let placed = response.id.with("placed");
             let mut resolve = |button: crate::keymap::Button, count: u8| {
                 if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
                     if *command == crate::keymap::command::Command::PasteSelection {
@@ -2776,6 +2822,12 @@ impl Page<'_> {
                     // character ones.
                     let command = if on_text { command.clone() } else { gutter(command) };
                     if let Some(action) = command.to_action_for(state, &clicked) {
+                        let places = match action {
+                            Action::AddCaret { pos, .. } => self.view.taken_away(pos).is_none(),
+                            Action::PlaceCursor { .. } | Action::SelectWord { .. } | Action::SelectLine { .. } | Action::ExtendCursorLines { .. } => true,
+                            _ => false,
+                        };
+                        ui.data_mut(|d| d.insert_temp(placed, places));
                         actions.push(action);
                     }
                 }
@@ -2834,6 +2886,7 @@ impl Page<'_> {
                 // down is still a selection of characters.
                 ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
                 ui.data_mut(|d| d.insert_temp(line_drag, !on_text));
+                ui.data_mut(|d| d.remove::<bool>(placed));
                 count
             });
             // A repeat click is resolved on the way down and not again on the
@@ -2961,9 +3014,16 @@ impl Page<'_> {
             // the menu used to select the text it passed over.
             if response.dragged_by(egui::PointerButton::Primary)
                 && !response.drag_started_by(egui::PointerButton::Primary)
+                && ui.data(|d| d.get_temp::<bool>(placed)) == Some(true)
             {
                 let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
                 let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
+                // Held above the page: no row is laid out there to reach for, as
+                // there is below it, so the page comes down to the pointer.
+                let above = top - pos.y;
+                if above > 0.0 && (self.view.scroll_y > 0.0 || self.view.scroll_row > 0) {
+                    actions.push(Action::Scroll { tab, dx: 0.0, dy: -(above / row_h).ceil().clamp(1.0, MOST_DRAGGED) });
+                }
                 if by_line {
                     let pos = doc.line_range(layout.line_at(m, pos)).0;
                     actions.push(Action::ExtendCursorLines { tab, pos });
@@ -3016,15 +3076,7 @@ impl Page<'_> {
     // and be yanked straight back; anything stricter and a caret in the first
     // two columns, which no scroll can clear, would never re-arm at all.
     let across = |caret_x: f32| {
-        let col = caret_col(caret_x);
-        let x = if col < view.scroll_x + 2.0 {
-            (col - 2.0).max(0.0)
-        } else if col > view.scroll_x + view_cols - 3.0 {
-            col - view_cols + 3.0
-        } else {
-            view.scroll_x
-        };
-        x == view.scroll_x
+        across_to(caret_col(caret_x), view.scroll_x, view_cols) == view.scroll_x
     };
     let visible = |(index, caret_x): (usize, f32)| {
         on_screen(index as f32 - frac) && (wraps || across(caret_x))
@@ -3094,12 +3146,7 @@ impl Page<'_> {
         if wraps {
             x = 0.0;
         } else if let Some((_, caret_x)) = here {
-            let col = caret_col(caret_x);
-            if col < view.scroll_x + 2.0 {
-                x = (col - 2.0).max(0.0);
-            } else if col > view.scroll_x + view_cols - 3.0 {
-                x = col - view_cols + 3.0;
-            }
+            x = across_to(caret_col(caret_x), view.scroll_x, view_cols);
         }
 
         // Arriving is answered once, so a centre asks even when it changes
@@ -3986,16 +4033,26 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     runs
 }
 
+/// Slanted, but for what joins.
+fn slanted(text: &str, font: &FontId, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob { break_on_newline: false, ..Default::default() };
+    let format = egui::TextFormat::simple(font.clone(), color);
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let upright = joins(first);
+        let (piece, after) = rest.split_at(rest.find(|c| joins(c) != upright).unwrap_or(rest.len()));
+        job.append(piece, 0.0, egui::TextFormat { italics: !upright, ..format.clone() });
+        rest = after;
+    }
+    job
+}
+
 /// Glyphs in a font style: italic as egui slants it, bold as the same glyphs
 /// drawn again (`ink::BOLD`), glow as a faint halo.
 fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &FontId, color: Color32, style: Font) {
     let draw = |at: Pos2, color: Color32| {
         if style.italic {
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font.clone(), color);
-            if let Some(section) = job.sections.first_mut() {
-                section.format.italics = true;
-            }
-            let galley = painter.layout_job(job);
+            let galley = painter.layout_job(slanted(text, font, color));
             let rect = align.anchor_size(at, galley.size());
             painter.galley(rect.min, galley, color);
         } else {
@@ -6797,6 +6854,43 @@ mod tests {
         }
     }
 
+    /// As a touchpad says it, a little at a time, the page goes as far as by a wheel.
+    #[test]
+    fn many_small_steps_scroll_as_far_as_one_big_one() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let after = |steps: usize, by: Vec2, unit| {
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str(&format!("{}\n", "plum ".repeat(60)).repeat(300));
+            let mut most = 0.0f64;
+            for n in 0..steps + 3 {
+                let mut events = vec![egui::Event::PointerMoved(screen.center())];
+                if n >= 3 {
+                    events.push(egui::Event::MouseWheel { unit, delta: by, source: egui::MouseWheelSource::Wheel, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
+                }
+                let raw = egui::RawInput { screen_rect: Some(screen), focused: true, events, ..Default::default() };
+                let mut actions = Vec::new();
+                crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+                let before = state.views[&tab].scroll_y;
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+                most = most.max(state.views[&tab].scroll_y - before);
+            }
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_x, most)
+        };
+        let line = egui::MouseWheelUnit::Line;
+        assert_eq!(after(1, Vec2::new(0.0, -5.0), line), (15.0, 0.0, 15.0));
+        assert_eq!(after(50, Vec2::new(0.0, -0.1), line), (15.0, 0.0, 1.0));
+        assert_eq!(after(200, Vec2::new(-0.025, -0.025), line), (15.0, 15.0, 1.0));
+        let (down, _, most) = after(100, Vec2::new(0.0, -2.0), egui::MouseWheelUnit::Point);
+        assert!((8.0..=20.0).contains(&down) && most == 1.0, "{down} rows, {most} at once");
+    }
+
     /// The part of the minimap on screen has a line at its top and its bottom,
     /// unless the setting says otherwise.
     #[test]
@@ -6926,6 +7020,128 @@ mod tests {
         assert_eq!(state.views[&tab].prefs.sticky_header_lines, Some(depth - 2));
         assert_eq!(state.settings().sticky_header_lines, settings);
         assert_eq!((state.views[&tab].cursor(), state.views[&tab].has_selection()), (caret, false));
+    }
+
+    /// Held past an edge with the pointer still, a selection goes on, up as down.
+    #[test]
+    fn a_selection_held_past_an_edge_scrolls_the_page() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        for (to, is_up) in [(-5.0, true), (640.0, false)] {
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str(&"a line\n".repeat(500));
+            let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+            };
+            for _ in 0..3 {
+                frame(&mut state, vec![]);
+            }
+            state.apply(Action::Scroll { tab, dx: 0.0, dy: 200.0 }, &workers);
+            for _ in 0..30 {
+                frame(&mut state, vec![]);
+            }
+            let start = Pos2::new(500.0, 300.0);
+            let pressed = egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+            for event in [egui::Event::PointerMoved(start), pressed, egui::Event::PointerMoved(Pos2::new(500.0, (300.0 + to) / 2.0)), egui::Event::PointerMoved(Pos2::new(500.0, to))] {
+                frame(&mut state, vec![event]);
+            }
+            let line = |state: &crate::state::AppState| state.docs[doc].text.char_to_line(state.views[&tab].cursor());
+            let (was, scrolled) = (line(&state), state.views[&tab].scroll_y);
+            for _ in 0..20 {
+                frame(&mut state, vec![]);
+            }
+            let (is, scrolls) = (line(&state), state.views[&tab].scroll_y);
+            assert!(if is_up { is < was && scrolls < scrolled } else { is > was && scrolls > scrolled }, "{was} to {is}, {scrolled} to {scrolls}");
+        }
+    }
+
+    /// A match near the start of its line is shown with it, however far to the
+    /// right the last one was; the arrows go a column at a time.
+    #[test]
+    fn coming_back_from_the_right_shows_the_start_of_the_line() {
+        for (col, scroll_x, wanted) in [
+            (40.0, 100.0, 0.0),
+            (120.0, 200.0, 118.0),
+            (101.0, 100.0, 99.0),
+            (102.0, 100.0, 100.0),
+            (150.0, 100.0, 100.0),
+            (180.0, 100.0, 103.0),
+            (0.0, 0.0, 0.0),
+        ] {
+            assert_eq!(across_to(col, scroll_x, 80.0), wanted, "{col} from {scroll_x}");
+        }
+    }
+
+    /// A drag stretches what its press put down: nothing, after a click that takes
+    /// a selection away or one that means nothing.
+    #[test]
+    fn a_drag_stretches_only_what_its_press_put_down() {
+        let add = egui::Modifiers { ctrl: cfg!(not(target_os = "macos")), mac_cmd: cfg!(target_os = "macos"), command: true, ..Default::default() };
+        let unbound = egui::Modifiers { alt: true, shift: true, ..Default::default() };
+        for (modifiers, second, wanted) in [
+            (add, (8, 13), vec![(0, 3)]),
+            (add, (14, 18), vec![(0, 3), (9, 12), (14, 18)]),
+            (egui::Modifiers::NONE, (14, 18), vec![(9, 12)]),
+            (unbound, (14, 18), vec![(0, 3), (14, 18)]),
+        ] {
+            let (workers, _rx) = crate::workers::Workers::new();
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str("one two three four five\n");
+            let place = |(anchor, cursor)| Caret { anchor, ..Caret::at(cursor) };
+            state.views.get_mut(&tab).unwrap().set_carets(vec![place((0, 3)), place(second)]);
+            let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+                out
+            };
+            for _ in 0..2 {
+                frame(&mut state, vec![]);
+            }
+            let out = frame(&mut state, vec![]);
+            let (text, row) = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains("one two") => Some((text.pos, text.galley.rect)),
+                    _ => None,
+                })
+                .expect("the line");
+            let column = row.width() / 23.0;
+            let at = |col: f32| text + egui::vec2(col * column, row.height() / 2.0);
+            let button = |col, pressed| egui::Event::PointerButton { pos: at(col), button: egui::PointerButton::Primary, pressed, modifiers };
+            frame(&mut state, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(at(9.0))]);
+            frame(&mut state, vec![button(9.0, true)]);
+            for col in [10.0, 11.0, 12.0] {
+                frame(&mut state, vec![egui::Event::PointerMoved(at(col))]);
+            }
+            frame(&mut state, vec![button(12.0, false)]);
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, wanted);
+        }
     }
 
     /// One gap everywhere, whichever of the three columns are on: the air at
@@ -8069,6 +8285,23 @@ cccc"),
         }
     }
 
+    /// A letter from another font moves nothing after it, however wide it is, and
+    /// what the text's own font has is still drawn a run at a time.
+    #[test]
+    fn a_letter_of_another_font_stays_in_its_columns() {
+        for (text, places, width) in [("กบ", 2, 2), ("கப", 2, 4), ("ಕಪ", 2, 4), ("✓x", 1, 2), ("жλ—→│", 0, 5)] {
+            let laid = expand(text, 4, false);
+            assert_eq!((laid.clusters.len(), laid.cols.last()), (places, Some(&width)), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_of_a_box_are_not_slanted() {
+        let job = slanted("ab│__│ c", &FontId::monospace(12.0), Color32::WHITE);
+        let pieces: Vec<_> = job.sections.iter().map(|section| (&job.text[section.byte_range.start.0..section.byte_range.end.0], section.format.italics)).collect();
+        assert_eq!(pieces, [("ab", true), ("│", false), ("__", true), ("│", false), (" c", true)]);
+    }
+
     /// A joiner between two letters is not an emoji: it stays a character of
     /// its own and is named, as every invisible character is.
     #[test]
@@ -8178,6 +8411,7 @@ cccc"),
             "\u{600}1 ok",
             "ab\r\n",
             "🫠",
+            "สวัสดี x வணக்கம் ✓",
         ] {
             let fast = expand(line, 4, true);
             let mut whole = Expanded { chars: Vec::new(), cols: Vec::new(), marks: Vec::new(), clusters: Vec::new() };

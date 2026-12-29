@@ -1177,7 +1177,10 @@ impl State {
         // emit events as if the corresponding keys from the Latin layout were pressed. In this case, clipboard shortcuts
         // are mapped to the physical keys that normally contain C, X, V, etc.
         // See also: https://github.com/emilk/egui/issues/3653
-        if let Some(active_key) = logical_key.or(physical_key) {
+        // MURCI PATCH: only where it writes something. A key the user made another
+        // of, Menu being Compose say, is not the one it was. See vendor/PATCH.md.
+        let by_place = physical_key.filter(|_| !matches!(winit_logical_key, winit::keyboard::Key::Named(_)));
+        if let Some(active_key) = logical_key.or(by_place) {
             if pressed && self.clipboard_shortcuts {
                 if is_cut_command(self.modifiers, active_key) {
                     self.egui_input.events.push(egui::Event::Cut);
@@ -1221,12 +1224,21 @@ impl State {
                     data.get_temp_mut_or_default::<Vec<u16>>(id).push(on_keypad | self.sides);
                 });
             }
+            // MURCI PATCH: there Shift is what made an arrow of a digit, with Num
+            // Lock on, so it is not held for anything else. See vendor/PATCH.md.
+            let mut modifiers = self.modifiers;
+            if cfg!(all(unix, not(target_os = "macos")))
+                && *location == winit::keyboard::KeyLocation::Numpad
+                && matches!(winit_logical_key, winit::keyboard::Key::Named(named) if *named != winit::keyboard::NamedKey::Enter)
+            {
+                modifiers.shift = false;
+            }
             self.egui_input.events.push(egui::Event::Key {
                 key: active_key,
                 physical_key,
                 pressed,
                 repeat: false, // egui will fill this in for us!
-                modifiers: self.modifiers,
+                modifiers,
             });
         }
 

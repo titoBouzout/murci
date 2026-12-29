@@ -460,6 +460,9 @@ fn worth(letters: &[char], name: usize, at: usize) -> i32 {
     1 + if starts_word { 6 } else { 0 } + if at >= name { 2 } else { 0 }
 }
 
+/// What a name typed to its last letter counts for.
+const WHOLE: i32 = 32;
+
 /// The score. `each` is told, a letter
 /// of the query at a time, the best score with it at each place.
 fn lay_out(query: &str, text: &str, mut each: impl FnMut(&[i32])) -> Option<i32> {
@@ -500,9 +503,13 @@ fn lay_out(query: &str, text: &str, mut each: impl FnMut(&[i32])) -> Option<i32>
         each(&ending);
     }
     let score = ending.into_iter().max().filter(|score| *score > NEVER / 2)?;
+    // Typed whole, a name is the one meant: `abc.c` over `abc.cpp`.
+    let after_folders = |of: &[char]| of.iter().rposition(|c| matches!(c, '/' | '\\')).map_or(0, |at| at + 1);
+    let own = letters[after_folders(&letters)..].iter().filter(|c| !c.is_whitespace()).map(|c| folded(*c));
+    let whole = if own.eq(wanted[after_folders(&wanted)..].iter().copied()) { WHOLE } else { 0 };
     // A short name matched by the same query is the better answer: "Cut" over
     // "Close Other Tabs" for "cut".
-    Some(score - (letters.len() as i32) / 8)
+    Some(score + whole - (letters.len() as i32) / 8)
 }
 
 fn folded(c: char) -> char {
@@ -1079,6 +1086,19 @@ mod tests {
         assert!(of("ap", "openAnyPath") > of("ap", "wrapper"));
         assert_eq!(score("ba", "ab"), None);
         assert_eq!(score("", "ab"), Some(0));
+    }
+
+    /// Typed whole, a name comes before a longer one, wherever each is.
+    #[test]
+    fn a_name_typed_whole_is_the_one_meant() {
+        for (query, meant, other) in [
+            ("abc.c", "zeta/deep/abc.c", "abc.cpp"),
+            ("src/abc.c", "lib/src/abc.c", "src/abc.cpp"),
+            ("cut", "Cut", "Cut Files"),
+            ("NEWFILE", "New File", "New File Here"),
+        ] {
+            assert!(score(query, meant) > score(query, other), "{query}");
+        }
     }
 
     /// The letters said to match are the ones the score was given for.

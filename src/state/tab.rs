@@ -184,6 +184,8 @@ pub struct EditorView {
     /// primary. `set_carets` is what enforces all four — nothing writes this
     /// field directly, which is why it is private.
     carets: Vec<Caret>,
+    /// Where Select Next left the carets, and whether it was taking whole words.
+    gathered: Option<(Vec<Caret>, bool)>,
     /// Which *line* the view starts at, counted in the lines the folds leave
     /// visible. Its fraction is what the top row is scrolled up by, in rows,
     /// which is how a smooth scroll lands between two of them.
@@ -375,6 +377,7 @@ impl EditorView {
             grown: Vec::new(),
             holding: None,
             renaming: None,
+            gathered: None,
             names: Names::default(),
         }
     }
@@ -529,6 +532,17 @@ impl EditorView {
         self.follow_cursor = true;
     }
 
+    /// The carets Select Next comes to.
+    pub fn gather(&mut self, carets: Vec<Caret>, whole_word: bool) {
+        self.set_carets(carets);
+        self.gathered = Some((self.carets.clone(), whole_word));
+    }
+
+    /// Whether whole words are being taken, while the carets are where that left them.
+    pub fn gathering(&self) -> Option<bool> {
+        self.gathered.as_ref().filter(|(carets, _)| *carets == self.carets).map(|(_, whole_word)| *whole_word)
+    }
+
     /// Collapse to a single caret, the way a plain click or a jump does.
     pub fn set_cursor(&mut self, pos: usize, extend: bool) {
         let anchor = if extend { self.anchor() } else { pos };
@@ -541,16 +555,18 @@ impl EditorView {
         self.follow_cursor = true;
     }
 
+    /// The caret a modified click here takes away.
+    pub fn taken_away(&self, pos: usize) -> Option<usize> {
+        let touched = |c: &Caret| (c.range().0..=c.range().1).contains(&pos);
+        self.carets.iter().position(touched).filter(|_| self.carets.len() > 1)
+    }
+
     /// Add a caret, or take away the one that is already there: a modified
     /// click on an existing caret — or anywhere inside its selection — removes
     /// it, which is how every editor spells "not that one". Never the last one,
     /// which would leave nowhere to type.
     pub fn toggle_caret(&mut self, pos: usize) {
-        if self.carets.len() > 1
-            && let Some(index) = self.carets.iter().position(|c| {
-                let (start, end) = c.range();
-                (start..=end).contains(&pos)
-            }) {
+        if let Some(index) = self.taken_away(pos) {
                 self.carets.remove(index);
                 if !self.carets.iter().any(|c| c.primary) {
                     let last = self.carets.len() - 1;

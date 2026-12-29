@@ -31,6 +31,9 @@ pub const EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Regular.tt
 pub const EMOJI_LICENCE: &str = include_str!("../../assets/fonts/NotoEmoji-OFL.txt");
 const EMOJI_NAME: &str = "noto-emoji";
 
+/// How heavy a font found for a character is drawn, where it can vary.
+const REGULAR: u16 = 400;
+
 /// A character no installed font of `family` has: the cluster it starts, as
 /// egui hands it over, since the font found must suit the whole of it.
 pub struct Request {
@@ -122,7 +125,7 @@ fn find(
     let asking = FallbackRequest { cluster: &request.cluster, family: &request.family };
     let first = request.cluster.chars().next()?;
     let (name, data) = match system(&asking) {
-        Some(found) => (found.name, found.data),
+        Some(found) => (found.name, crate::workers::fonts::at_weight(found.data, REGULAR)?),
         None if emoji_has(first) => (EMOJI_NAME.to_string(), FontData::from_static(EMOJI)),
         None => return None,
     };
@@ -208,6 +211,15 @@ mod tests {
             ))
         });
         assert_eq!(got, [("system:Color Emoji".to_string(), vec![FontFamily::Proportional])]);
+    }
+
+    /// One that can vary starts at its lightest, as the CJK fonts of some systems do.
+    #[test]
+    fn a_font_that_can_vary_is_found_at_its_regular_weight() {
+        use crate::workers::fonts::tests::{hack, variable};
+        let request = Request { cluster: "a".into(), family: FontFamily::Monospace };
+        let found = find(&request, &|_| Some(FontInsert::new("system:varies", FontData::from_owned(variable(&hack())), vec![]))).unwrap();
+        assert_eq!(found.data.tweak.coords, egui::epaint::text::VariationCoords::new([(b"wght", 400.0)]));
     }
 
     /// A character asked about again — every rebuild asks about what is still

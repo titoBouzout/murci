@@ -179,6 +179,11 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    sliver at an edge where a taskbar hides. The work area is the whole screen
    there, and a window over all of it keeps the taskbar from coming back.
 
+11. **`src/platform_impl/windows/dark_mode.rs`**, **`event_loop.rs`** —
+   `forget_apps_use_dark_mode`, called on `WM_SETTINGCHANGE` before the theme is
+   asked for. Windows answers a process from memory until it is told to look
+   again, so light or dark changed once, and announced once, went unnoticed.
+
 Reading the list, and writing the answer to a target that asks for one, both
 happen on the event loop's own thread, so both are bounded: `poll` with a
 500 ms deadline, and a peer that never reads or never writes loses its drop
@@ -435,6 +440,18 @@ paste an image when there is no text:
 
 A `return` after each event that is pushed, the outer one deleted, and the
 comment: the chord falls through only when neither text nor an image was there.
+
+## Keys that are not what they were
+
+In `State::on_keyboard_input`, both marked `MURCI PATCH:`:
+
+- Upstream takes a key by its place when it has no name for what it is now, for
+  layouts without Latin letters. That is left to keys that write something:
+  Menu made Compose, or any other key made one egui has no name for, was still
+  Menu, and opened the context menu in the middle of a sequence.
+- On Linux an arrow of the keypad with Shift held is a digit's key with Num Lock
+  on: Shift was spent on making it an arrow, so it goes on without Shift and
+  moves instead of selecting, as Windows has it.
 
 ## The Super key
 

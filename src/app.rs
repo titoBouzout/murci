@@ -34,7 +34,7 @@ fn open_log(log: &std::path::Path) -> std::io::Result<std::fs::File> {
 use crate::state::action::{Action, ClipOp};
 use crate::state::{AppState, ClipboardJob};
 use crate::ui;
-use crate::user::session::Session;
+use crate::user::session::{Geometry, Session};
 use crate::state::window::WindowId;
 use crate::workers::Workers;
 
@@ -288,7 +288,7 @@ impl App {
             app.state.open_named(named, &app.workers);
         }
         match launch.text {
-            Some(text) => app.state.apply(Action::RestoreBuffer { path: None, text }, &app.workers),
+            Some(text) => app.state.apply(Action::RestoreBuffer { path: None, text, disk: None }, &app.workers),
             None if launch.named.iter().all(|named| named.what == crate::launch::What::Folder) => app.state.open_blank(),
             None => {}
         }
@@ -386,9 +386,8 @@ fn centered(ctx: &egui::Context, id: WindowId, size: [f32; 2]) -> Option<[f32; 2
     if let Some(at) = ctx.data(|d| d.get_temp::<[f32; 2]>(key)) {
         return Some(at);
     }
-    // In points, like everything egui lays out; a builder is given logical
-    // pixels, and this window's zoom is the whole of the difference.
-    let monitor = ctx.input(|i| i.viewport().monitor_size)? * ctx.zoom_factor();
+    // In points, like everything egui lays out and what a builder is given.
+    let monitor = ctx.input(|i| i.viewport().monitor_size)?;
     if monitor.x < size[0] || monitor.y < size[1] {
         return None;
     }
@@ -398,6 +397,18 @@ fn centered(ctx: &egui::Context, id: WindowId, size: [f32; 2]) -> Option<[f32; 2
     ];
     ctx.data_mut(|d| d.insert_temp(key, at));
     Some(at)
+}
+
+/// A kept rectangle, in logical pixels, in the points egui makes a window from.
+fn in_points(kept: Geometry, zoom: f32) -> Geometry {
+    Geometry { x: kept.x / zoom, y: kept.y / zoom, w: kept.w / zoom, h: kept.h / zoom, ..kept }
+}
+
+/// Where a window is made, in points. Worked out once: a builder that changed
+/// with the zoom would shove back a window that has been moved since.
+fn made_at(ctx: &egui::Context, id: WindowId, kept: Geometry) -> Geometry {
+    let zoom = ctx.zoom_factor();
+    ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::unique(("made at", id.0)), || in_points(kept, zoom)))
 }
 
 /// Which viewport a window is. One of them is drawn in the window the platform
@@ -438,10 +449,11 @@ fn write_what_paused(ctx: &egui::Context, state: &mut AppState, workers: &Worker
                 let tx = workers.actions.clone();
                 let session = named(*session);
                 std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
-                    if let Err(err) = session.journal() {
+                    let written = session.journal();
+                    if let Err(err) = &written {
                         task.fail(format!("session: {err}"));
                     }
-                    let _ = tx.send(Action::Journaled);
+                    let _ = tx.send(Action::Journaled(written));
                 });
             }
             Err(Some(left)) => ctx.request_repaint_after(left),
@@ -721,27 +733,26 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
         // The position is the *outer* rectangle's, which is where the window
         // manager put the frame; the size is the *inner* one, which is what a
         // builder is given. Asking for the outer size back would grow the
-        // window by its decorations on every restart.
+        // window by its decorations on every restart. Both are told in points,
+        // and kept in logical pixels: the zoom is the whole of the difference.
+        let zoom = ctx.zoom_factor();
         if let Some(outer) = outer {
-            geometry.x = outer.min.x;
-            geometry.y = outer.min.y;
+            geometry.x = outer.min.x * zoom;
+            geometry.y = outer.min.y * zoom;
         }
         match inner {
             Some(inner) => {
-                geometry.w = inner.width();
-                geometry.h = inner.height();
+                geometry.w = inner.width() * zoom;
+                geometry.h = inner.height() * zoom;
             }
             // Wayland tells no client where its window is, and `inner_rect` is
             // built out of a position — so the *size*, which is never in
             // doubt there, was being thrown away with the position it could
             // not be paired with, and every window came back the size the
             // program was compiled with. It is what egui just laid this window
-            // out in. In logical pixels, which is what a `ViewportBuilder` is
-            // given and what the rest of this function deals in: `viewport_rect`
-            // is in points, and this window's zoom is the whole of the
-            // difference between the two.
+            // out in.
             None => {
-                let size = screen.size() * ctx.zoom_factor();
+                let size = screen.size() * zoom;
                 if size.x >= 1.0 && size.y >= 1.0 {
                     geometry.w = size.x;
                     geometry.h = size.y;
@@ -898,7 +909,7 @@ impl eframe::App for App {
             // followed the window would shove it back the moment it was
             // dragged, while one that changed to where it *is* would be a
             // command sent every frame of the drag.
-            let placed = state.win_by(id).and_then(|win| win.placed);
+            let placed = state.win_by(id).and_then(|win| win.placed).map(|kept| made_at(&ctx, id, kept));
             let dropped = state.win_by(id).is_some_and(|win| win.dropped);
             // The settings window is not a place you work in, so it does not
             // open at the size one does: it is a page to read down, and it
@@ -979,6 +990,7 @@ impl eframe::App for App {
             for id in windows.iter().filter(|id| !looked_after.contains(id)) {
                 bring_into_sight(&ctx, viewport_of(state, *id));
             }
+            on_macos::say_what_colors_are();
             *looked_after = windows.clone();
         }
 
@@ -1154,11 +1166,10 @@ impl eframe::App for App {
 
         // Filling the screen is the window manager's to do; all the editor
         // can do is ask, and only from here.
-        if let Some((id, on)) = state.should_fullscreen.take() {
-            ctx.send_viewport_cmd_to(
-                viewport_of(state, id),
-                egui::ViewportCommand::Fullscreen(on),
-            );
+        if let Some(id) = state.should_fullscreen.take() {
+            let viewport = viewport_of(state, id);
+            let now = ctx.input_for(viewport, |i| i.viewport().fullscreen).unwrap_or(false);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(!now));
         }
 
         // The other two things a window's corner does. Minimizing is a command
@@ -1215,13 +1226,14 @@ impl eframe::App for App {
                 ctx.request_repaint();
             } else if now == place.geometry.maximized {
                 if !place.geometry.maximized {
-                    if let Some(size) = place.geometry.size() {
+                    let shape = in_points(place.geometry, ctx.zoom_factor());
+                    if let Some(size) = shape.size() {
                         ctx.send_viewport_cmd_to(
                             viewport,
                             egui::ViewportCommand::InnerSize(size.into()),
                         );
                     }
-                    if let Some(pos) = place.geometry.pos() {
+                    if let Some(pos) = shape.pos() {
                         ctx.send_viewport_cmd_to(
                             viewport,
                             egui::ViewportCommand::OuterPosition(pos.into()),
@@ -1631,6 +1643,35 @@ mod tests {
         // And it is a size worth restoring, which is the whole point of
         // writing it down.
         assert_eq!(geometry.size(), Some([1234.0, 567.0]));
+    }
+
+    /// What is kept is what the window manager deals in, whatever the zoom, and
+    /// a window made at that zoom is asked for in points.
+    #[test]
+    fn a_zoomed_window_comes_back_the_size_and_the_place_it_was() {
+        let (workers, _inbox) = Workers::new();
+        let mut state = AppState::default();
+        let id = state.windows()[0].id;
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(2.0);
+        let window = egui::Rect::from_min_size(egui::pos2(50.0, 20.0), egui::vec2(600.0, 400.0));
+        for _ in 0..2 {
+            let mut raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (info.outer_rect, info.inner_rect) = (Some(window), Some(window));
+            let _ = crate::testing::frame(&ctx, raw, |ui| {
+                let ctx = ui.ctx().clone();
+                geometry(&ctx, &mut state, &workers, id);
+            });
+        }
+        let kept = state.win_by(id).unwrap().geometry;
+        assert_eq!((kept.pos(), kept.size()), (Some([100.0, 40.0]), Some([1200.0, 800.0])));
+
+        let made = super::made_at(&ctx, id, kept);
+        assert_eq!((made.pos(), made.size()), (Some([50.0, 20.0]), Some([600.0, 400.0])));
+        ctx.set_zoom_factor(1.0);
+        let _ = crate::testing::frame(&ctx, egui::RawInput::default(), |_| {});
+        assert_eq!(super::made_at(&ctx, id, kept), made, "zooming moves no window");
     }
 
     /// Started by a double click, no folder was chosen.

@@ -442,8 +442,10 @@ pub enum Pattern {
     Plain(Needle),
     Regex {
         regex: Regex,
-        /// What a word ends at, when a match has to be a whole word.
-        words: Option<String>,
+        /// What a match has to be, when that is a whole word.
+        words: Option<Words>,
+        /// It matches places and never text: `^`, `(?=x)`.
+        is_of_places: bool,
         /// Matched against the whole text rather than each line of it.
         lines: bool,
         any_accent: bool,
@@ -452,12 +454,121 @@ pub enum Pattern {
     },
 }
 
+/// What a word ends at, and the pattern looked for between two such ends.
+#[derive(Clone, Debug)]
+pub struct Words {
+    separators: String,
+    regex: Regex,
+}
+
+impl Words {
+    fn new(pattern: &str, separators: &str) -> Words {
+        // What `is_word_char` says, as a class.
+        let word = format!(
+            r"[[^\s{}]&&[\x00-\x7f\p{{Alphabetic}}\p{{N}}\x{{300}}-\x{{36f}}\x{{1ab0}}-\x{{1aff}}\x{{1dc0}}-\x{{1dff}}\x{{200c}}\x{{200d}}\x{{20d0}}-\x{{20ff}}\x{{fe20}}-\x{{fe2f}}]]",
+            separators.chars().filter(|c| !c.is_whitespace()).map(|c| format!(r"\x{{{:x}}}", u32::from(c))).collect::<String>(),
+        );
+        let bounded = format!("(?<!{word})(?:{pattern})(?!{word})");
+        // A comment at its end takes the bracket with it.
+        let is_read = Regex::try_compile(&bounded).is_none();
+        Words { separators: separators.to_string(), regex: Regex::new(if is_read { bounded } else { pattern.to_string() }) }
+    }
+}
+
+/// Whether all a pattern can match is places, so that a match of no text is
+/// what was asked for: `a*` finds one everywhere, and nobody wants those.
+pub fn is_of_places(pattern: &str) -> bool {
+    /// One group, from after its bracket to after the one that closes it:
+    /// whether it can match text.
+    fn takes_text(pattern: &[char], at: &mut usize, asserts: &mut bool) -> bool {
+        let mut takes = false;
+        while let Some(&c) = pattern.get(*at) {
+            *at += 1;
+            let rest = &pattern[*at..];
+            match c {
+                ')' => return takes,
+                '|' | '*' | '+' | '?' => {}
+                '^' | '$' => *asserts = true,
+                '{' => match rest.iter().position(|c| *c == '}').filter(|end| rest[..*end].iter().all(|c| c.is_ascii_digit() || *c == ',')) {
+                    Some(end) => *at += end + 1,
+                    None => takes = true,
+                },
+                '\\' => {
+                    match rest.first() {
+                        Some('b' | 'B' | 'A' | 'z' | 'Z' | 'G') => *asserts = true,
+                        _ => takes = true,
+                    }
+                    *at += 1;
+                }
+                '[' => {
+                    takes = true;
+                    let mut depth = 1;
+                    *at += rest.iter().take_while(|c| **c == '^').count();
+                    // A bracket that comes first is one of the characters.
+                    *at += usize::from(pattern.get(*at) == Some(&']'));
+                    while let Some(&c) = pattern.get(*at).filter(|_| depth > 0) {
+                        *at += 1;
+                        match c {
+                            '\\' => *at += 1,
+                            '[' => depth += 1,
+                            ']' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+                '(' => {
+                    let opens = |with: &str| rest.iter().copied().take(with.len()).eq(with.chars());
+                    if let Some(with) = ["?=", "?!", "?<=", "?<!"].into_iter().find(|with| opens(with)) {
+                        *at += with.len();
+                        takes_text(pattern, at, asserts);
+                        *asserts = true;
+                    } else if opens("?#") {
+                        *at += rest.iter().position(|c| *c == ')').map_or(rest.len(), |end| end + 1);
+                    } else if opens("?") {
+                        // A name, or flags, which may be all there is in it.
+                        let end = rest[1..].iter().position(|c| !matches!(c, '<' | '\'' | '-' | '_') && !c.is_alphanumeric());
+                        let end = end.map_or(rest.len(), |end| end + 1);
+                        match rest.get(end) {
+                            Some(')') => *at += end + 1,
+                            Some(':' | '>') => {
+                                *at += end + 1;
+                                takes |= takes_text(pattern, at, asserts);
+                            }
+                            _ => return true,
+                        }
+                    } else if opens("*") {
+                        return true;
+                    } else {
+                        takes |= takes_text(pattern, at, asserts);
+                    }
+                }
+                _ => takes = true,
+            }
+        }
+        takes
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let (mut at, mut asserts) = (0, false);
+    !takes_text(&pattern, &mut at, &mut asserts) && asserts
+}
+
+/// Where a step from a caret starts to look. A bare one may be on a place
+/// already found, which is not found again.
+pub fn step_from(caret: &super::Caret, len: usize, forward: bool, is_of_places: bool) -> usize {
+    let (start, end) = caret.range();
+    match (forward, is_of_places && start == end) {
+        (true, false) => end.min(len),
+        (true, true) => end.min(len) + 1,
+        (false, false) => start.min(len),
+        // Before the first place is the last.
+        (false, true) => start.min(len).checked_sub(1).unwrap_or(usize::MAX),
+    }
+}
+
 /// One match, in bytes of what was asked, with the groups there are.
 struct Hit {
     start: usize,
     end: usize,
-    /// Whether it is a whole word, where it has to be.
-    is_word: bool,
     region: Region,
 }
 
@@ -487,7 +598,7 @@ fn breaks_read(pattern: &str) -> (String, bool) {
 }
 
 /// Text as a pattern that matches it and nothing else.
-fn escaped(text: &str) -> String {
+pub fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if r"\.*+?()[]{}|^$".contains(c) {
@@ -519,9 +630,11 @@ impl Pattern {
         if let Some(error) = Regex::try_compile(&pattern) {
             return Err(error.to_string());
         }
+        let is_of_places = regex && is_of_places(&pattern);
         Ok(Pattern::Regex {
+            words: (whole_word && !is_of_places).then(|| Words::new(&pattern, separators)),
             regex: Regex::new(pattern),
-            words: whole_word.then(|| separators.to_string()),
+            is_of_places,
             lines: names_a_break || regex && lines,
             any_accent,
             is_text: !regex,
@@ -535,6 +648,38 @@ impl Pattern {
     /// Whether a match may hold a break, and so is looked for in whole texts.
     pub fn crosses_lines(&self) -> bool {
         matches!(self, Pattern::Regex { lines: true, .. })
+    }
+
+    pub fn is_of_places(&self) -> bool {
+        matches!(self, Pattern::Regex { is_of_places: true, .. })
+    }
+
+    /// Where a search of `start..end` ends. The line that begins there was only
+    /// reached, so a place on it is not inside.
+    fn end_of(&self, text: &Rope, (start, end): (usize, usize)) -> usize {
+        let end = end.min(text.len_chars());
+        let is_reached = self.is_of_places() && end > start && text.line_to_char(text.char_to_line(end)) == end;
+        end - usize::from(is_reached)
+    }
+
+    /// The first match from byte `from` on that is a whole word, if it has to be.
+    fn search(&self, text: &str, from: usize, region: &mut Region) -> Option<(usize, usize)> {
+        let Pattern::Regex { regex, words, is_of_places, .. } = self else { return None };
+        // Always to the end: the engine lets no match go past where a search stops.
+        let mut find = |regex: &Regex, from| regex.search(text, from, text.len(), Some(&mut *region), *is_of_places).then(|| region.pos(0)).flatten();
+        let mut found = find(regex, from)?;
+        let Some(words) = words else { return Some(found) };
+        // Between the ends of a word it may match otherwise: `a|ab` in `ab`.
+        while !is_bounded(text, found.0, found.1, &words.separators) {
+            let inside = find(&words.regex, found.0)?;
+            let next = found.0 + text[found.0..].chars().next().map_or(1, char::len_utf8);
+            found = match inside == found {
+                true if next <= text.len() => find(&words.regex, next)?,
+                true => return None,
+                false => inside,
+            };
+        }
+        Some(found)
     }
 
     fn haystack<'t>(&self, text: &'t str) -> Haystack<'t> {
@@ -555,20 +700,17 @@ impl Pattern {
                     take(rope.char_to_byte(at), rope.char_to_byte(at + width), None)
                 });
             }
-            Pattern::Regex { regex, words, .. } => {
+            Pattern::Regex { is_of_places, .. } => {
                 let mut region = Region::new();
-                // Always to the end: the engine lets no match go past where a
-                // search stops. And never empty: `a*` matches nothing everywhere.
-                while from <= text.len() && go() && regex.search(text, from, text.len(), Some(&mut region), false) {
-                    let Some((start, end)) = region.pos(0) else { break };
-                    if end > start && is_bounded(text, start, end, words.as_deref()) {
-                        if !take(start, end, Some(&region)) {
-                            return;
-                        }
-                        from = end;
-                    } else {
-                        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                while from <= text.len() && go() {
+                    let Some((start, end)) = self.search(text, from, &mut region) else { break };
+                    if (end > start || *is_of_places) && !take(start, end, Some(&region)) {
+                        return;
                     }
+                    from = match end > start {
+                        true => end,
+                        false => start + text[start..].chars().next().map_or(1, char::len_utf8),
+                    };
                 }
             }
         }
@@ -622,7 +764,7 @@ impl Pattern {
     /// Every match in a whole file, as the lines it is on and the character it
     /// starts at in the first.
     pub fn in_text(&self, text: &Rope) -> Vec<Place> {
-        self.find_in(text, 0, text.len_chars(), usize::MAX)
+        self.find_in(text, 0, self.end_of(text, (0, text.len_chars())), usize::MAX)
             .into_iter()
             .map(|(start, end)| {
                 let line = text.char_to_line(start);
@@ -634,7 +776,8 @@ impl Pattern {
 
     /// What is typed in the replacement box, read once. For a regex `$1` or
     /// `\1` is a group, `${12}` and `${name}` too, `$0` the whole match, `\n` a
-    /// line break, `\t` a tab, and `$$`, `\$` and `\\` the sign itself. Text
+    /// line break, `\t` a tab, `\U`, `\L` and `\E` start and end capitals or small
+    /// letters, `\u` and `\l` are for the next one, and `$$`, `\$` and `\\` the sign itself. Text
     /// is only text.
     pub fn replacement(&self, typed: &str, preserve: bool) -> Replacement {
         let Pattern::Regex { regex, is_text: false, .. } = self else {
@@ -680,6 +823,22 @@ impl Pattern {
                 rest = after;
                 continue;
             }
+            let letters = match (c, next) {
+                ('\\', Some('U')) => Some(Letters::Capitals),
+                ('\\', Some('L')) => Some(Letters::Small),
+                ('\\', Some('E')) => Some(Letters::AsTheyAre),
+                ('\\', Some('u')) => Some(Letters::OneCapital),
+                ('\\', Some('l')) => Some(Letters::OneSmall),
+                _ => None,
+            };
+            if let Some(letters) = letters {
+                if !text.is_empty() {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(Piece::Letters(letters));
+                rest = &after[1..];
+                continue;
+            }
             let (put, taken) = match (c, next) {
                 // Both halves of a break are one: the text says which it uses.
                 ('\\', Some('r')) if after.starts_with("r\\n") => ('\n', 3),
@@ -707,14 +866,12 @@ pub struct Place {
     pub last: usize,
 }
 
-/// Whether both sides of `start..end` end a word, when `words` says what does.
-fn is_bounded(text: &str, start: usize, end: usize, words: Option<&str>) -> bool {
-    words.is_none_or(|separators| {
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        let word = |c: Option<char>| c.is_some_and(|c| crate::state::is_word_char(c, separators));
-        !word(before) && !word(after)
-    })
+/// Whether both sides of `start..end` end a word.
+fn is_bounded(text: &str, start: usize, end: usize, separators: &str) -> bool {
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    let word = |c: Option<char>| c.is_some_and(|c| crate::state::is_word_char(c, separators));
+    !word(before) && !word(after)
 }
 
 /// What a match becomes, as [`Pattern::replacement`] read it.
@@ -728,6 +885,28 @@ enum Piece {
     Text(String),
     /// What one of these groups matched: several can have one name.
     Group(Vec<usize>),
+    /// How the letters after it are written.
+    Letters(Letters),
+}
+
+#[derive(Clone, Copy)]
+enum Letters {
+    Capitals,
+    Small,
+    AsTheyAre,
+    /// Only the next one.
+    OneCapital,
+    OneSmall,
+}
+
+impl Letters {
+    fn write(self, text: &str, out: &mut String) {
+        match self {
+            Letters::Capitals | Letters::OneCapital => out.push_str(&text.to_uppercase()),
+            Letters::Small | Letters::OneSmall => out.push_str(&text.to_lowercase()),
+            Letters::AsTheyAre => out.push_str(text),
+        }
+    }
 }
 
 impl Replacement {
@@ -735,12 +914,22 @@ impl Replacement {
     /// is what a group holds and what capitals are taken from.
     fn of(&self, (start, end): (usize, usize), region: Option<&Region>, read: impl Fn(usize, usize) -> String) -> String {
         let mut out = String::new();
+        let (mut letters, mut one) = (Letters::AsTheyAre, None::<Letters>);
+        let mut put = |text: &str, letters: Letters, one: &mut Option<Letters>| {
+            let first = text.chars().next().filter(|_| one.is_some()).map_or(0, char::len_utf8);
+            if first > 0 && let Some(one) = one.take() {
+                one.write(&text[..first], &mut out);
+            }
+            letters.write(&text[first..], &mut out);
+        };
         for piece in &self.pieces {
             match piece {
-                Piece::Text(text) => out.push_str(text),
+                Piece::Letters(one_letter @ (Letters::OneCapital | Letters::OneSmall)) => one = Some(*one_letter),
+                Piece::Letters(all) => letters = *all,
+                Piece::Text(text) => put(text, letters, &mut one),
                 Piece::Group(groups) => {
                     if let Some((start, end)) = groups.iter().rev().find_map(|group| region?.pos(*group)) {
-                        out.push_str(&read(start, end));
+                        put(&read(start, end), letters, &mut one);
                     }
                 }
             }
@@ -985,12 +1174,9 @@ impl<'a> Whole<'a> {
 
     /// The first match that starts at byte `from` or later.
     fn first(&self, from: usize) -> Option<Hit> {
-        let Pattern::Regex { regex, words, .. } = self.pattern else { return None };
         let mut region = Region::new();
-        let is_found = regex.search(&self.hay.text, from, self.hay.text.len(), Some(&mut region), false);
-        let (start, end) = region.pos(0).filter(|_| is_found)?;
-        let is_word = is_bounded(&self.hay.text, start, end, words.as_deref());
-        Some(Hit { start, end, is_word, region })
+        let (start, end) = self.pattern.search(&self.hay.text, from, &mut region)?;
+        Some(Hit { start, end, region })
     }
 
     /// What each of `asked` becomes where it is exactly a match. One search
@@ -1005,7 +1191,7 @@ impl<'a> Whole<'a> {
                 read = Some((from, self.first(from)));
             }
             let hit = read.as_ref()?.1.as_ref()?;
-            let is_one = hit.is_word && (self.char(hit.start), self.char(hit.end)) == (start, end) && hit.start == from;
+            let is_one = (self.char(hit.start), self.char(hit.end)) == (start, end) && hit.start == from;
             is_one.then(|| self.becomes(replacement, (hit.start, hit.end), &hit.region))
         };
         asked.iter().map(becomes).collect()
@@ -1051,7 +1237,11 @@ impl Search {
     }
 
     fn places(&self, text: &Rope) -> Ranges {
-        self.within.clone().unwrap_or_else(|| [(0, text.len_chars())].into())
+        let places = self.within.clone().unwrap_or_else(|| [(0, text.len_chars())].into());
+        match self.pattern.is_of_places() {
+            true => places.iter().map(|&(start, end)| (start, self.pattern.end_of(text, (start, end)))).collect(),
+            false => places,
+        }
     }
 
     /// Every match, in order, at most `limit` of them. Cut short once `go` says
@@ -1103,7 +1293,7 @@ impl Search {
             // Read forwards: what ends where is not known from the right.
             let last = |upto: usize| {
                 let matches = |&place| whole.find(place, 0, usize::MAX, &|| true).into_iter().rfind(|(_, end)| *end <= upto);
-                places.iter().rev().filter(|(start, _)| *start < upto).find_map(matches)
+                places.iter().rev().filter(|(start, _)| *start <= upto).find_map(matches)
             };
             return last(from).or_else(|| last(usize::MAX));
         }
@@ -1111,7 +1301,7 @@ impl Search {
             places
                 .iter()
                 .rev()
-                .filter(|(start, end)| *start < upto && *end > above)
+                .filter(|(start, end)| *start <= upto && *end >= above)
                 .find_map(|&(start, end)| self.pattern.last_in(text, start.max(above), end.min(upto)))
         };
         // What ends at `from` or before was just looked for.
@@ -1687,5 +1877,40 @@ mod tests {
         let words = Pattern::new("ne+dle", Matching { regex: true, whole_word: true, ..Default::default() }, " ").unwrap();
         assert_eq!(words.spans_from("NEEDLE needles needle", 0), [(0, 6), (15, 21)]);
         assert!(Pattern::new("(", how, " ").is_err());
+    }
+
+    /// A whole word is found whichever of its choices the pattern names first.
+    #[test]
+    fn a_choice_does_not_hide_a_whole_word() {
+        for lines in [false, true] {
+            let how = Matching { whole_word: true, regex: true, lines, case: true, ..Default::default() };
+            let found = |query: &str, text: &str| Pattern::new(query, how, ".-(").unwrap().find_in(&Rope::from_str(text), 0, usize::MAX, usize::MAX);
+            assert_eq!(found("fig|figtree", "figtree fig figs x.figtree"), [(0, 7), (8, 11), (19, 26)]);
+            assert_eq!(found("(p)(?:e|ear)", "pear pe pea"), [(0, 4), (5, 7)]);
+            assert_eq!(found("é|éa", "éa-é éab"), [(0, 2), (3, 4)]);
+            let pattern = Pattern::new("(fig)|(figtree)", how, " ").unwrap();
+            assert_eq!(replaced("figtree fig", &pattern, &pattern.replacement("<$1$2>", false)), "<figtree> <fig>");
+        }
+    }
+
+    /// Capitals and small letters, for the rest or for one letter.
+    #[test]
+    fn a_replacement_says_how_its_letters_are_written() {
+        let pattern = Pattern::new(r"(\w+) (\w+)", Matching { regex: true, ..Default::default() }, "").unwrap();
+        let of = |with: &str| replaced("green pEAR", &pattern, &pattern.replacement(with, false));
+        assert_eq!(of(r"\U$1\E $2"), "GREEN pEAR");
+        assert_eq!(of(r"\u$1 \L\u$2!X"), "Green Pear!x");
+        assert_eq!(of(r"\U\l$1 x\E x"), "gREEN X x");
+        assert_eq!(of(r"\\U$1"), r"\Ugreen");
+    }
+
+    #[test]
+    fn a_pattern_of_places_is_known_from_one_that_may_take_text() {
+        for places in ["^", "$", "^$", r"\b", "(?=x)", "(?<!a[)]b)$", "(?i)^", "(^|$)", r"(?:\b)(?!\d{2})", "(?<name>^)", "(?#a note)^"] {
+            assert!(is_of_places(places), "{places}");
+        }
+        for text in ["a*", "^a?", "x|^", r"\s*$", "[]^]", "(?:^x)", r"\^", "(a)", "", "()", "a{0}", r"^\K", "{"] {
+            assert!(!is_of_places(text), "{text}");
+        }
     }
 }

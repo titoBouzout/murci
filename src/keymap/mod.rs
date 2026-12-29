@@ -1368,6 +1368,10 @@ mod tests {
             vendored.contains(r#"egui::Id::unique(("struck-at", self.viewport_id))"#) && vendored.contains("fn side_of("),
             "the patch is not in force: the keypad and the sides of modifiers are not told apart — see vendor/PATCH.md"
         );
+        assert!(
+            vendored.contains("logical_key.or(by_place)") && vendored.contains("modifiers.shift = false;"),
+            "the patch is not in force: Compose opens a menu, or Shift selects with Num Lock's arrows — see vendor/PATCH.md"
+        );
         // What it goes by: logic run without a ui completes no pass.
         let undrawn = egui::Context::default().run_logic(&egui::RawInput::default(), |_| {});
         assert!(

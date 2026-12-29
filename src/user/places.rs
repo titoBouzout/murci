@@ -149,10 +149,7 @@ impl Places {
         let mut entries: Vec<(&PathBuf, &Place)> = self
             .at
             .iter()
-            // A path that is not UTF-8 is left out rather than written lossily:
-            // a mangled key would never match the file it came from again, and
-            // could match a different one.
-            .filter(|(path, _)| path.to_str().is_some())
+            .filter(|(path, _)| super::name_bytes(path).is_some())
             .collect();
         entries.sort_unstable_by(|a, b| b.1.seen.cmp(&a.1.seen).then_with(|| a.0.cmp(b.0)));
 
@@ -165,7 +162,7 @@ impl Places {
         let mut count = 0u32;
         for (path, place) in entries.into_iter().take(MAX_PLACES) {
             let at = out.len();
-            encode_one(&mut out, path.to_str().unwrap_or_default(), place);
+            encode_one(&mut out, super::name_bytes(path).unwrap_or_default(), place);
             if out.len() > MAX_BYTES {
                 out.truncate(at);
                 break;
@@ -190,10 +187,10 @@ const TOLD: u64 = 1 << 63;
 /// One entry: path, when it was seen, where it was scrolled to, how it drew
 /// itself, and its carets. Fixed little-endian fields, lengths ahead of the
 /// things they measure.
-fn encode_one(out: &mut Vec<u8>, path: &str, place: &Place) {
+fn encode_one(out: &mut Vec<u8>, path: &[u8], place: &Place) {
     let view = &place.view;
     out.extend_from_slice(&(path.len().min(u16::MAX as usize) as u16).to_le_bytes());
-    out.extend_from_slice(&path.as_bytes()[..path.len().min(u16::MAX as usize)]);
+    out.extend_from_slice(&path[..path.len().min(u16::MAX as usize)]);
     out.extend_from_slice(&place.seen.to_le_bytes());
     // A scroll that is not a number is a scroll of zero: it can only have come
     // from arithmetic on an empty view, and writing it down would restore a
@@ -328,7 +325,7 @@ pub fn decode(bytes: &[u8]) -> Places {
 
 fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
     let len = r.u16()? as usize;
-    let path = std::str::from_utf8(r.take(len)?).ok()?;
+    let path = super::named(r.take(len)?)?;
     let seen = r.u64()?;
     let scroll_y = r.f32()?;
     let scroll_x = r.f32()?;
@@ -360,7 +357,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         folds,
         told_folds,
     };
-    Some((PathBuf::from(path), Place { view, seen }))
+    Some((path, Place { view, seen }))
 }
 
 /// A position in the block. Every read is checked, so a corrupt length can
@@ -433,6 +430,18 @@ mod tests {
         assert_eq!(a.prefs.folding, Some(true));
         assert!(back.get(Path::new("/tmp/b with spaces.rs")).is_some());
         assert!(back.get(Path::new("/tmp/never.rs")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_text_keeps_its_place() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = |bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+        let mut places = Places::default();
+        places.record(name(b"/tmp/caf\xe9.txt"), view(120.0, vec![(4, 9)]));
+        let back = decode(&places.encode());
+        assert_eq!(back.get(&name(b"/tmp/caf\xe9.txt")).unwrap().carets, vec![(4, 9)]);
+        assert!(back.get(&name(b"/tmp/caf\xe8.txt")).is_none());
     }
 
     /// Nothing a file can say may make this allocate wildly, index past the

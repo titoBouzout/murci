@@ -241,6 +241,57 @@ pub fn line_end(text: &Rope, line: usize) -> usize {
     text.line_to_char(line) + super::document::content_len(text.line(line))
 }
 
+/// Lines one edit takes out and another of the same batch puts back elsewhere,
+/// which is what moving them past others is, and undoing it. A fold in them goes along.
+struct Carried {
+    from: usize,
+    to: usize,
+    /// Where the text itself starts in each, past the break it goes with.
+    out: usize,
+    back: usize,
+    chars: usize,
+}
+
+impl Carried {
+    fn map(&self, edits: &[Edit], at: (usize, usize)) -> Option<(usize, usize)> {
+        use super::document::Moved;
+        let before = Moved::by(&edits[..self.from]);
+        let within = |pos: usize| before.map(pos).checked_sub(self.out).filter(|within| *within <= self.chars);
+        let (head, end) = (within(at.0)?, within(at.1)?);
+        let after = Moved::by(&edits[self.to + 1..]);
+        Some((after.map(self.back + head), after.map(self.back + end)))
+    }
+}
+
+fn carried(edits: &[Edit]) -> Vec<Carried> {
+    const BREAKS: [char; 2] = ['\n', '\r'];
+    let lead = |text: &str| text.chars().take_while(|c| BREAKS.contains(c)).count();
+    let core = |text: &str| -> Option<String> { Some(text.trim_matches(BREAKS)).filter(|core| core.contains(BREAKS)).map(str::to_string) };
+    // Only what has a line break in it can hold a fold.
+    let mut put: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (to, edit) in edits.iter().enumerate().rev() {
+        if let Some(core) = core(&edit.inserted) {
+            put.entry(core).or_default().push(to);
+        }
+    }
+    if put.is_empty() {
+        return Vec::new();
+    }
+    let mut carried = Vec::new();
+    for (from, edit) in edits.iter().enumerate() {
+        let Some(core) = core(&edit.removed) else { continue };
+        let Some(to) = put.get_mut(&core).and_then(Vec::pop).filter(|to| *to != from) else { continue };
+        carried.push(Carried {
+            from,
+            to,
+            out: edit.start + lead(&edit.removed),
+            back: edits[to].start + lead(&edits[to].inserted),
+            chars: core.chars().count(),
+        });
+    }
+    carried
+}
+
 /// One fold, in the coordinates the screen counts in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -592,8 +643,10 @@ impl Folds {
     /// path through [`Folds::edited`] agrees on.
     fn shift_anchors(&mut self, edits: &[Edit]) {
         let moved = super::document::Moved::by(edits);
+        let carried = carried(edits);
         for span in self.spans.iter_mut() {
-            span.at = (moved.map(span.at.0), moved.map(span.at.1));
+            let with_its_lines = carried.iter().find_map(|lines| lines.map(edits, span.at));
+            span.at = with_its_lines.unwrap_or((moved.map(span.at.0), moved.map(span.at.1)));
         }
     }
 

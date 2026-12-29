@@ -19,6 +19,14 @@ enum Kind {
     Dos(&'static DosPage),
 }
 
+/// What a file about to be read was read in before.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted {
+    pub encoding: Enc,
+    /// By somebody, rather than guessed from what it held then.
+    pub is_chosen: bool,
+}
+
 /// A code page of DOS, which no browser reads: ASCII, and these above it. A
 /// byte that is nothing in it is a private character, so it is kept.
 #[derive(Debug, PartialEq, Eq)]
@@ -229,7 +237,11 @@ pub fn utf16_of(bytes: &[u8]) -> Option<Enc> {
     let head = &bytes[..bytes.len().min(LOOKED_AT)];
     let nuls = |odd: usize| head.iter().skip(odd).step_by(2).filter(|byte| **byte == 0).count();
     let (even, odd) = (nuls(0), nuls(1));
-    if head.len() < 2 || even == odd || even.max(odd) * 8 < head.len() {
+    // Text with a NUL here and there may have them all on one side. What is UTF-8
+    // too is Latin letters, with one beside nearly each.
+    let is_utf8 = std::str::from_utf8(head).map_or_else(|err| err.error_len().is_none(), |_| true);
+    let least = if is_utf8 { (head.len() * 3).div_ceil(8) } else { head.len() / 8 };
+    if head.len() < 2 || even == odd || even.max(odd) < least.max(1) {
         return None;
     }
     let encoding = if odd > even { encoding_rs::UTF_16LE } else { encoding_rs::UTF_16BE };
@@ -386,7 +398,7 @@ mod tests {
             assert_eq!(utf16_of(&encode(&long, web(encoding)).unwrap()), Some(web(encoding)));
         }
         let numbers: Vec<u8> = (0..500u16).flat_map(|n| (n % 90).to_le_bytes()).collect();
-        for binary in [&numbers[..], b"", b"\0", b"\0\0\0\0", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0", b"a\0\0b"] {
+        for binary in [&numbers[..], b"", b"\0", b"\0\0\0\0", b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0", b"a\0\0b", b"a\0b\n", b"abc\0def\0ghi\0"] {
             assert_eq!(utf16_of(binary), None, "{binary:?}");
         }
     }

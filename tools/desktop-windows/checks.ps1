@@ -80,6 +80,37 @@ function Saved([string]$meant) {
   try { Until { [IO.File]::ReadAllText($file) -ceq $meant } 'the text' 5 | Out-Null }
   catch { throw "what was saved is '$(([IO.File]::ReadAllText($file).ToCharArray() | ForEach-Object { if ([int]$_ -gt 126 -or [int]$_ -lt 32) { '<{0:X}>' -f [int]$_ } else { $_ } }) -join '')'" }
 }
+# A page of numbered lines in the first tab, and what is written there after something is done to it.
+function After([scriptblock]$do) {
+  Stop-Murci; [IO.File]::WriteAllText("$project\two.txt", (-join (1..300 | ForEach-Object { "line $_ of these`n" }))); Start-Murci
+  # Or a click is the second of a double one.
+  Start-Sleep -Milliseconds 700
+  & $do
+  Press $window 'x', 'ctrl+s'
+  Until { [IO.File]::ReadAllText("$project\two.txt") -match 'x' } 'what was typed' | Out-Null
+  $lines = [IO.File]::ReadAllText("$project\two.txt") -split "`n"
+  $n = 0..($lines.Count - 1) | Where-Object { $lines[$_] -match 'x' } | Select-Object -First 1
+  "$($lines.Count) lines, and $($n + 1) is '$($lines[$n])'"
+}
+# With the input method of a language: `$do` is tried again after `$turn`, for it starts in Latin or not as it was left.
+function With-Method([string]$language, [string]$layout, [string[]]$turn, [scriptblock]$do) {
+  $before = Get-WinUserLanguageList
+  try {
+    $with = Get-WinUserLanguageList
+    if (-not ($with | Where-Object LanguageTag -like "$language*")) { $with.Add($language); Set-WinUserLanguageList $with -Force -WarningAction SilentlyContinue }
+    Start-Sleep -Milliseconds 1500; Start-Murci
+    [Desk]::Layout($window, $layout); Start-Sleep -Milliseconds 1500
+    foreach ($last in $false, $false, $false, $true) {
+      try { & $do; break } catch { if ($last) { throw } }
+      Press $window 'escape', 'escape', 'ctrl+a', 'delete'; Press $window $turn; Start-Sleep -Milliseconds 400
+    }
+  } finally {
+    [Desk]::Layout($window, '00000409'); Stop-Murci
+    Set-WinUserLanguageList $before -Force -WarningAction SilentlyContinue
+  }
+}
+# What window is on a place of the screen.
+function What($at) { $one = [Desk]::Under($at[0], $at[1]); "'$([Desk]::Title($one))', a $([Desk]::Kind($one)) at $([Desk]::Seen($one))" }
 function Listed([string]$folder) { (Get-ChildItem $folder | Sort-Object Name | ForEach-Object Name) -join '|' }
 function Holds([string]$folder, [string[]]$names) {
   $meant = ($names | Sort-Object) -join '|'
@@ -106,6 +137,19 @@ function Pick-There([string]$name) {
 function Close-Explorers {
   @($shell.Windows()) | Where-Object { $_.Document -and "$($_.Document.Folder.Self.Path)" -like "$place*" } | ForEach-Object { $_.Quit() }
 }
+# A console beside Murci, where `g` and Enter run these lines.
+function Terminal([string[]]$lines) {
+  Set-Content "$drop\g.cmd" (@('@echo off') + $lines)
+  Start-Process conhost.exe 'cmd.exe /k title murci-terminal' -WorkingDirectory $drop
+  $script:terminal = Until { $one = [Desk]::Titled('murci-terminal'); if ($one -ne [IntPtr]::Zero) { $one } } 'a terminal' 15
+  $left = [int](720 * $scale)
+  [Desk]::Place($terminal, $left, 40, [Desk]::Room().Right - $left - 10, 400)
+  Start-Sleep -Milliseconds 500
+  # By its bar: a click inside selects, and holds what runs.
+  Click $terminal @(($left + 200), 54)
+}
+function Close-Terminal { Get-Process cmd -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.MainWindowTitle -like '*murci-terminal*' } | Stop-Process -Force }
+function Comes-Forward([IntPtr]$one, [string]$what) { Until { [Desk]::GetForegroundWindow() -eq $one } "$what to come forward, where '$([Desk]::Title([Desk]::GetForegroundWindow()))' is" | Out-Null }
 # A program that started since, by its name; it is ended again.
 function Started([datetime]$since, [string]$name, [string]$title) {
   $one = Until { Get-Process -Name ($name -split '\|') -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.Id -ne $PID -and $_.StartTime -gt $since -and $_.MainWindowTitle -like $title } | Select-Object -First 1 } "$name to start" 15
@@ -290,6 +334,8 @@ $checks = [ordered]@{
   }
   'no window is white before it is drawn' = {
     Stop-Murci; Backdrop
+    New-Item -ItemType Directory -Force "$user\settings" | Out-Null
+    Set-Content "$user\settings\settings.json" '{ "appearance": "dark" }'
     try {
       # What would be: a window that is white, which has to be noticed.
       $looks = [Desk]::Light($PID, 1500)
@@ -402,6 +448,54 @@ $checks = [ordered]@{
     Press $window 'x'
     Saved ("`n" * 9 + "x`n")
   }
+  'point with a pen' = {
+    $at = Text; $to = Spot 260 300
+    $clicked = After { Click $window $at }
+    # Only over the page it does nothing, however it moves.
+    $tapped = After { [Desk]::Pen(@(1..30 | ForEach-Object { $at[0] }), @(1..30 | ForEach-Object { $at[1] - 200 + 10 * $_ }), $false); [Desk]::Pen(@($at[0], $at[0]), @($at[1], $at[1]), $true); Start-Sleep -Milliseconds 300 }
+    Same $tapped $clicked 'what a pen that taps leaves'
+    $dragged = After { Drag $window $at @(, $to) }
+    $drawn = After {
+      $xs = @($at[0]) + @(0..15 | ForEach-Object { [int]($at[0] + ($to[0] - $at[0]) * $_ / 15) }); $ys = @($at[1]) + @(0..15 | ForEach-Object { [int]($at[1] + ($to[1] - $at[1]) * $_ / 15) })
+      [Desk]::Pen($xs, $ys, $true); Start-Sleep -Milliseconds 300
+    }
+    Same $drawn $dragged 'what a pen that draws leaves'
+    if ($drawn -eq $tapped) { throw 'nothing was selected' }
+  }
+  'scroll with a touchpad' = {
+    $by = { param([int]$times, [int]$step) After { $at = Text; [Desk]::PointAt($at[0], $at[1]); 1..$times | ForEach-Object { [Desk]::Wheel($step); Start-Sleep -Milliseconds 12 }; Start-Sleep -Milliseconds 900; Click $window $at } }
+    $wheel = & $by 5 -120
+    Same (& $by 50 -12) $wheel 'where many small steps end'
+    Same (& $by 200 -3) $wheel 'where many smaller ones end'
+    if ($wheel -eq (After { Click $window (Text) })) { throw 'nothing moved' }
+  }
+  'write with the emoji panel' = {
+    Press $window 'a', 'win+190'
+    Start-Sleep -Milliseconds 2500
+    [Desk]::Key(13, $true); [Desk]::Key(13, $false); Start-Sleep -Milliseconds 700
+    [Desk]::Key(27, $true); [Desk]::Key(27, $false); Start-Sleep -Milliseconds 500
+    Press $window 'b', 'ctrl+s'
+    $said = { ([IO.File]::ReadAllText("$project\two.txt").ToCharArray() | ForEach-Object { '{0:X}' -f [int]$_ }) -join ' ' }
+    Until { [IO.File]::ReadAllText("$project\two.txt") -match '^a[\uD83C-\uD83E\u2600-\u27BF].*b' } "an emoji between a and b, where $(& $said) is" 5 | Out-Null
+  }
+  'write Japanese' = {
+    With-Method 'ja-JP' '00000411' '22' {
+      Press $window 'n', 'i', 'h', 'o', 'n', 'g', 'o', 'space', 'space'
+      Start-Sleep -Milliseconds 900
+      # The list hangs from the line, and has a shadow nobody sees around it.
+      $list = [Desk]::Under((Spot 100 110)[0], (Spot 100 110)[1])
+      if ($list -eq $window) { throw 'no list of candidates is under the line' }
+      Near ([Desk]::Seen($list).Top) (Spot 0 32)[1] 'the top of the list'
+      Press $window 'enter', 'enter'
+      $written = "$([char]0x65E5)$([char]0x672C)$([char]0x8A9E)`n"
+      Saved $written
+      # Off, on another window and back, and on again.
+      Press $window 'ctrl+a', 'delete', '26', 'o', 'k'
+      Explorer $drop; Click $beside (Blank); Click $window (Text)
+      Press $window '22', 'n', 'i', 'h', 'o', 'n', 'g', 'o', 'space', 'enter', 'enter'
+      Saved "ok$written"
+    }
+  }
   'the driver of the screen starts again' = {
     Press $window 'a', 'win+ctrl+shift+b'
     Start-Sleep -Seconds 4
@@ -409,6 +503,88 @@ $checks = [ordered]@{
     Press $window 'b'
     Saved "ab`n"
     Click $window (Tab 1); In-Front 'three.txt'
+  }
+  'type on after a dialog of the system' = {
+    Press $window 'ctrl+o'
+    $dialog = Until { $front = [Desk]::GetForegroundWindow(); if ($front -ne $window -and [Desk]::Owner($front) -eq $murci.Id) { $front } } 'the dialog' 20
+    Start-Sleep -Milliseconds 700
+    Press $dialog 'escape'
+    Press $window 'a'
+    Saved "a`n"
+  }
+  'Alt and an arrow write nothing' = {
+    Press $window 'a', 'enter', 'b', 'alt+up', 'alt+down', 'alt+left', 'alt+right'
+    Saved "a`nb`n"
+  }
+  'a file from a terminal comes forward' = {
+    Terminal "`"$place\bin\murci.exe`" `"$project\three.txt`""
+    try {
+      Press $terminal 'g', 'enter'
+      In-Front 'three.txt'; Comes-Forward $window 'Murci'
+    } finally { Close-Terminal }
+  }
+  'a terminal that waited gets the keyboard back' = {
+    Stop-Murci; Remove-Item -Recurse -Force "$user\session\*"
+    Terminal "`"$place\bin\murci.exe`" --wait `"$project\two.txt`"", 'echo over>over.txt'
+    try {
+      Press $terminal 'g', 'enter'
+      $script:window = Until { $one = [Desk]::Titled('two.txt '); if ($one -ne [IntPtr]::Zero) { $one } } 'Murci' 40
+      Comes-Forward $window 'Murci'
+      Start-Sleep -Milliseconds 1000
+      Same (Test-Path "$drop\over.txt") $false 'whether it is over'
+      Press $window 'ctrl+w'
+      Until { Test-Path "$drop\over.txt" } 'the wait to be over' | Out-Null
+      Comes-Forward $terminal 'the terminal'
+    } finally { Close-Terminal }
+  }
+  'light and dark, as Windows says' = {
+    $colors = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    $was = (Get-ItemProperty $colors -EA 0).AppsUseLightTheme
+    $at = Bar
+    try {
+      foreach ($light in 0, 1, 0) {
+        Set-ItemProperty $colors AppsUseLightTheme $light; [Desk]::SayColors()
+        Until { ([Desk]::LightAt($at[0], $at[1]) -gt 128) -eq [bool]$light } "the look to be $light, and it is $([Desk]::LightAt($at[0], $at[1])) light" | Out-Null
+      }
+    } finally {
+      if ($null -eq $was) { Remove-ItemProperty $colors AppsUseLightTheme } else { Set-ItemProperty $colors AppsUseLightTheme $was }
+      [Desk]::SayColors()
+    }
+  }
+  'a hidden taskbar shows over it maximized' = {
+    $x = [int]([Desk]::Room().Right / 2)
+    try {
+      [Desk]::HideTaskbar($true); Start-Sleep -Milliseconds 1500
+      [Desk]::Lower($window)
+      Press $window 'win+up'
+      Until { [Desk]::IsZoomed($window) } 'it to be maximized' | Out-Null
+      Start-Sleep -Milliseconds 1000
+      $bottom = [Windows.Forms.SystemInformation]::PrimaryMonitorSize.Height
+      At $window @($x, ($bottom - 20))
+      foreach ($up in 60, 20, 5, 1) { [Desk]::PointAt($x, $bottom - $up); Start-Sleep -Milliseconds 60 }
+      Until { [Desk]::Kind([Desk]::Under($x, $bottom - 20)) -eq 'Shell_TrayWnd' } "the taskbar, where '$([Desk]::Kind([Desk]::Under($x, $bottom - 20)))' is" | Out-Null
+    } finally { [Desk]::PointAt($x, 300); [Desk]::HideTaskbar($false); Start-Sleep -Milliseconds 800 }
+  }
+  'a window for each virtual desktop' = {
+    $file = "$drop\other.txt"; [IO.File]::WriteAllText($file, '')
+    $titled = { param([string]$name) [Desk]::Windows($murci.Id) | Where-Object { [Desk]::Title($_).StartsWith("$name ") } }
+    Press $window 'win+ctrl+d'
+    try {
+      Until { -not [Desk]::IsHere($window) } 'another desktop' | Out-Null
+      Start-Sleep -Milliseconds 1000
+      Start-Process "$place\bin\murci.exe" $file -WorkingDirectory $place
+      $other = Until { & $titled 'other.txt' } 'a window for the file'
+      Same ([Desk]::IsHere($other)) $true 'whether it is on this desktop'
+      Same ([Desk]::IsHere($window)) $false 'whether the first is'
+      # Closed and opened again on this one: each goes back to its own.
+      Start-Sleep -Milliseconds 1500
+      Same ([Desk]::LogOff([Desk]::Windows($murci.Id))) $true 'whether it may end'
+      Stop-Murci
+      $script:murci = Start-Process "$place\bin\murci.exe" -WorkingDirectory $place -PassThru
+      $first = Until { & $titled 'two.txt' } 'the first window' 40
+      $other = Until { & $titled 'other.txt' } 'the other window' 20
+      Until { [Desk]::IsHere($other) -and -not [Desk]::IsHere($first) } "each on its own: here is the first $([Desk]::IsHere($first)), the other $([Desk]::IsHere($other))" | Out-Null
+    } finally { Press ([Desk]::GetForegroundWindow()) 'win+ctrl+115'; Start-Sleep -Milliseconds 800 }
   }
   'delete into the recycle bin' = {
     Pick 'three.txt'; Press $window 'delete'; Answer 'Move to Trash'

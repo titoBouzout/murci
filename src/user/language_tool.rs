@@ -453,10 +453,12 @@ impl LanguageTool {
     }
 
     /// Is this word one the user said to leave alone? Case-insensitively: a
-    /// word ignored at the start of a sentence is the same word.
+    /// word ignored at the start of a sentence is the same word. And whichever
+    /// of the two apostrophes it is written with, and however its accents are.
     pub fn ignores_word(&self, word: &str) -> bool {
-        let word = word.to_lowercase();
-        self.ignored_words.iter().any(|w| w.to_lowercase() == word)
+        let known = |word: &str| crate::state::haystack::composed(&word.to_lowercase()).replace('\u{2019}', "'");
+        let word = known(word);
+        self.ignored_words.iter().any(|w| known(w) == word)
     }
 
     /// Is this file one the user said to leave alone — this one by name, or
@@ -612,6 +614,15 @@ pub fn names_syntax(list: &[String], syntax: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_ignored_however_it_is_written() {
+        let settings = LanguageTool { ignored_words: vec!["Kučera's".into()], ..Default::default() };
+        for word in ["Kučera's", "kučera’s", "Kuc\u{30c}era's"] {
+            assert!(settings.ignores_word(word), "{word}");
+        }
+        assert!(!settings.ignores_word("Kucera's"));
+    }
 
     /// A read lands after the user ignored a word: the file's settings come
     /// from the read, and the word list from memory, where the word is.
