@@ -171,6 +171,8 @@ pub struct SyntaxName {
     /// every row in the set. The menu *draws* the two halves separately, in two
     /// colours, out of `source.prefix()` and `name`.
     pub caption: std::sync::Arc<str>,
+    /// What a file in it is called to end in, where it says.
+    pub extension: Option<std::sync::Arc<str>>,
 }
 
 impl SyntaxName {
@@ -179,6 +181,7 @@ impl SyntaxName {
             name: std::sync::Arc::from(name),
             source,
             caption: std::sync::Arc::from(format!("{}{name}", source.prefix()).as_str()),
+            extension: None,
         }
     }
 }
@@ -315,7 +318,12 @@ impl Syntaxes {
             // reason. Nothing else is filtered: a definition that says it can
             // colour a file is offered, however obscure the file.
             .filter(|(_, s)| !s.hidden)
-            .map(|(at, s)| (at, SyntaxName::new(&s.name, self.source_at(at))))
+            .map(|(at, s)| {
+                // Whole names are listed among the extensions, and those are of one file.
+                let is_ending = |name: &&String| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                let extension = s.file_extensions.iter().find(is_ending).map(|ending| ending.as_str().into());
+                (at, SyntaxName { extension, ..SyntaxName::new(&s.name, self.source_at(at)) })
+            })
             .collect();
         // By name, and within a name by whichever of them a lookup would
         // find — the tier first, and inside a tier the lower index, which is
@@ -1108,6 +1116,17 @@ mod tests {
         assert!(proser.prose(&comment));
         let code = stack("let x = 1;\n", Language::Rust, 5);
         assert!(!proser.prose(&code));
+    }
+
+    /// What a new file of a language is offered to be called.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_language_says_what_its_files_end_in() {
+        let names = Syntaxes::load().names();
+        for (name, ending) in [("Rust", "rs"), ("Python", "py"), ("JavaScript", "js"), ("TypeScript", "ts"), ("C++", "cpp"), ("Markdown", "md"), ("YAML", "yaml"), ("JSON", "json"), ("HTML", "html"), ("CSS", "css"), ("Go", "go"), ("Java", "java"), ("SQL", "sql"), ("Lua", "lua"), ("Ruby", "rb"), ("PHP", "php")] {
+            let known = names.iter().find(|known| &*known.name == name).unwrap_or_else(|| panic!("no {name}"));
+            assert_eq!(known.extension.as_deref(), Some(ending), "{name}");
+        }
     }
 
     /// Which files are prose and which are code, out of the scope the

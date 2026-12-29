@@ -18,6 +18,7 @@ pub mod action;
 pub mod anything;
 pub mod brackets;
 pub mod codec;
+mod comment;
 pub mod completion;
 pub mod conflict;
 pub mod derived;
@@ -593,6 +594,14 @@ pub struct Placing {
     pub until: std::time::Instant,
 }
 
+/// A save waiting to hear which lines end in a string, of a buffer as it was at
+/// `version`.
+struct Trimming {
+    version: u64,
+    tab: Option<TabId>,
+    as_administrator: bool,
+}
+
 /// A write on its way to the disk: where to, and the buffer state it was of.
 struct Saving {
     path: PathBuf,
@@ -1043,6 +1052,8 @@ pub struct AppState {
     /// By the number the write went out under, not by path: two saves of one
     /// file are in flight at once, and each reply is about its own text.
     saving: HashMap<u64, Saving>,
+    /// Saves waiting on the colourer, which says what is in a string.
+    trimming: HashMap<DocId, Trimming>,
     next_save: u64,
     /// The unsaved work last handed to the journal, by what it was.
     journal: Journal,
@@ -1434,6 +1445,7 @@ impl Default for AppState {
             moves: Vec::new(),
             decoration_epoch: 0,
             saving: HashMap::new(),
+            trimming: HashMap::new(),
             next_save: 0,
             journal: Journal::default(),
             restoring: HashMap::new(),
@@ -3476,6 +3488,7 @@ impl AppState {
             }
             Action::SelectLine { tab, pos, add } => self.select_line(tab, pos, add),
             Action::Fold { tab, at, how } => self.fold(tab, at, how, w),
+            Action::StringsFound { doc, version, lines } => self.strings_found(doc, version, lines, w),
             Action::BlocksFound { doc, version, view, blocks } => {
                 if self.docs.get(doc).is_some_and(|doc| doc.version == version) && self.views.get(&view).is_some_and(|view| view.doc == doc) {
                     self.refold(view, |folds, text, version, tab_width| {
@@ -6270,6 +6283,7 @@ impl AppState {
                 }
             }
         }
+        self.trimming.remove(&doc);
         w.highlight.drop_doc(doc);
         w.prose.drop_doc(doc);
         self.release_held();
@@ -7246,7 +7260,7 @@ fn grouping(op: &EditOp) -> history::Grouping {
 /// match — an exception nobody can see, which comes back as a diff later.
 /// The carets ride the edits like any other (`map_position`), so one
 /// sitting in the whitespace lands at the end of the text that is left.
-fn trailing_blanks(doc: &Document) -> Vec<Edit> {
+fn trailing_blanks(doc: &Document, is_kept: &dyn Fn(usize) -> bool) -> Vec<Edit> {
     let text = &doc.text;
     let last = text.len_lines();
     let lines: Vec<usize> = match &doc.touched {
@@ -7270,7 +7284,7 @@ fn trailing_blanks(doc: &Document) -> Vec<Edit> {
             from -= 1;
         }
         // In a string they are part of what it says.
-        if from == end || doc.is_in_string(end - 1) {
+        if from == end || doc.is_in_string(end - 1) || is_unread(doc, line) && is_kept(line) {
             continue;
         }
         edits.push(Edit {
@@ -7281,6 +7295,13 @@ fn trailing_blanks(doc: &Document) -> Vec<Edit> {
     }
     edits.reverse();
     edits
+}
+
+/// Whether nobody has said yet what is a string on this line. Plain text has none.
+fn is_unread(doc: &Document, line: usize) -> bool {
+    let is_plain = doc.language == Language::PlainText && doc.syntax.as_deref().is_none_or(|syntax| syntax == "Plain Text");
+    let reach = doc.text.line(line).len_chars();
+    !is_plain && !doc.highlights.get().is_some_and(|map| map.covers(line, line + 1, reach))
 }
 
 /// The line terminator a file without a final one is given on save, in the
@@ -8771,6 +8792,38 @@ fn opener_line(doc: &Document, at: usize, close: char) -> Option<usize> {
 /// How far back the opener of a bracket typed at the start of a line is looked for.
 const DEDENT_SCAN: usize = 100_000;
 
+/// The edits that put what is between a block's two lines one step inside its
+/// first, from the last of them up: all moved by what the first needs. Nothing
+/// where the colours have not reached; a line that starts in a string, and one
+/// the language keeps out of its indentation, stay where they are.
+fn indented_inside(doc: &Document, rules: &crate::syntax::SyntaxRules, (open, close): (usize, usize), step: &str) -> Vec<Edit> {
+    let is_text = |line: usize| line > 0 && doc.is_in_string(doc.text.line_to_char(line) - 1);
+    let moves = |line: usize| {
+        let (start, end) = doc.line_range(line);
+        let text = doc.text.slice(start..end).to_string();
+        (!text.trim().is_empty() && !rules.is_unindented(&text) && !is_text(line)).then_some(text)
+    };
+    let Some((first, text)) = (open + 1..close).find_map(|line| Some((line, moves(line)?))) else { return Vec::new() };
+    if (open..close).any(|line| doc.place_of(doc.text.line_to_char(line)).is_none() && moves(line).is_some()) {
+        return Vec::new();
+    }
+    let (has, wants) = (line_indent(doc, first), format!("{}{step}", line_indent(doc, open)));
+    // A `case` may be level with its `switch`.
+    if has == wants || rules.closes_block(&text) {
+        return Vec::new();
+    }
+    (open + 1..close)
+        .rev()
+        .filter(|&line| moves(line).is_some())
+        .filter_map(|line| {
+            // One that is out of the shape the first gives them is not guessed at.
+            let own = line_indent(doc, line);
+            let beyond = own.strip_prefix(has.as_str())?;
+            Some(Edit { start: doc.text.line_to_char(line), removed: own.clone(), inserted: format!("{wants}{beyond}") })
+        })
+        .collect()
+}
+
 /// Where a line that closes a block belongs: level with the line that opened
 /// it, or one step in from the line above.
 ///
@@ -9820,6 +9873,13 @@ fn build_edits(
             {
                 indent.pop();
             }
+            // The next key of a YAML item goes under its first.
+            if auto.indent
+                && doc.language == Language::Yaml
+                && let Some(width) = comment::yaml_item(&before)
+            {
+                indent.extend(std::iter::repeat_n(' ', width));
+            }
             // And about the line above, which is what says whether this line's
             // indent was hung on it by a braceless `if` — one line, and only
             // when there is one, so this is a lookup and not a walk.
@@ -9885,6 +9945,26 @@ fn build_edits(
                 ));
             }
 
+            // The line after one of a comment, where it is all comment. Off the
+            // colours where they reach: the text of a string may look like one.
+            let is_code = doc.place_of(line_start + indent.chars().count()) == Some(brackets::Place::Code);
+            let commented = item.is_none() && auto.comments && !is_code;
+            let comments = commented.then(|| doc.comments_on(line));
+            let line_comment = comments.as_deref().and_then(|comments| comment::line_marker(&before, comments));
+            // One with nothing in it is the end of the comment, and its place
+            // is where the code goes on.
+            if let Some(marker) = line_comment.as_ref().filter(|marker| marker.empty && trailing.is_empty()) {
+                let start = line_start + marker.indent.chars().count();
+                return Some((vec![Edit { start, removed: marker.text.clone(), inserted: String::new() }], start));
+            }
+            let star = comments.as_deref().and_then(|comments| comment::star(doc, line, &before, comments));
+            let goes_on = line_comment.map(|marker| marker.indent + &marker.next).or_else(|| star.clone());
+            // The blanks the line was split at are the marker's to have.
+            let sel_end = match goes_on.is_some() {
+                true => sel_end + trailing.chars().take_while(|c| matches!(c, ' ' | '\t')).count(),
+                false => sel_end,
+            };
+
             // The file's own terminator, not `\n`: a CRLF file typed into
             // otherwise grows lines that end differently from the ones above
             // them, and comes out of a save as a whole-file diff.
@@ -9901,9 +9981,17 @@ fn build_edits(
                     inserted.push_str(&item.indent);
                     inserted.push_str(&item.next);
                 }
-                None => inserted.push_str(deeper.as_deref().unwrap_or(&indent)),
+                None => inserted.push_str(goes_on.as_deref().or(deeper.as_deref()).unwrap_or(&indent)),
             }
             let cursor = sel_start + inserted.chars().count();
+            // What closes the comment goes under the stars.
+            if let Some(star) = &star
+                && let Some((_, close)) = comments.as_deref().and_then(crate::syntax::Comments::pair)
+                && trailing.trim_start().starts_with(close)
+            {
+                inserted.push_str(ending);
+                inserted.extend(star.chars().take_while(|c| c.is_whitespace()));
+            }
             // A block opened above the caret and closed below it — Return
             // pressed between `{` and `}` — gets the closing brace a line of its
             // own, back at the indent of the line that opened it. The caret
@@ -9917,6 +10005,7 @@ fn build_edits(
             // is no body being opened for a closing token to sit under.
             let opened = auto.close_blocks
                 && item.is_none()
+                && goes_on.is_none()
                 && deeper
                     .as_deref()
                     .is_some_and(|new| new.chars().count() > indent.chars().count());

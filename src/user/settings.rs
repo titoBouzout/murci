@@ -388,6 +388,10 @@ pub struct Settings {
     /// Return on an item with nothing in it ends the list rather than writing
     /// another empty one.
     pub continue_lists: bool,
+    /// Return in a comment goes on with it.
+    pub continue_comments: bool,
+    /// The bracket that closes a block moves what is in it to where it belongs.
+    pub indent_closed_block: bool,
     /// Which of the automatic edits above are off in one language:
     /// `{"Markdown": ["auto_indent"]}`.
     ///
@@ -655,6 +659,8 @@ impl Default for Settings {
             indent_brackets: true,
             reindent_paste: true,
             continue_lists: true,
+            continue_comments: true,
+            indent_closed_block: true,
             // Two spaces at the end of a line are a line break in the first, and
             // a blank is part of the line in the others.
             auto_edits_off: ["Markdown", "MultiMarkdown", "Diff", "Diff (Basic)"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
@@ -958,6 +964,10 @@ pub struct AutoEdits {
     pub reindent_paste: bool,
     /// Return carries a list marker down.
     pub lists: bool,
+    /// Return carries the mark of a comment down.
+    pub comments: bool,
+    /// A bracket typed under the lines it closes puts them a step inside it.
+    pub closed_block: bool,
     /// A save gives a file with no final terminator one.
     pub final_newline: bool,
     /// A save takes the blanks off the ends of lines.
@@ -976,6 +986,8 @@ impl AutoEdits {
     pub const BRACKETS: &'static str = "indent_brackets";
     pub const REINDENT_PASTE: &'static str = "reindent_paste";
     pub const LISTS: &'static str = "continue_lists";
+    pub const COMMENTS: &'static str = "continue_comments";
+    pub const CLOSED_BLOCK: &'static str = "indent_closed_block";
     pub const FINAL_NEWLINE: &'static str = "ensure_newline_at_eof_on_save";
     pub const TRIM: &'static str = "trim_trailing_whitespace_on_save";
     /// All of them, in the order they are offered, grouped by what sets them
@@ -984,8 +996,8 @@ impl AutoEdits {
     /// and a list ignores them, so the order and the grouping are said once
     /// here rather than once per place that offers them.
     pub const GROUPS: &'static [&'static [&'static str]] = &[
-        &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS],
-        &[Self::DEDENT, Self::PAIRS],
+        &[Self::INDENT, Self::BRACKETS, Self::CLOSE_BLOCKS, Self::LISTS, Self::COMMENTS],
+        &[Self::DEDENT, Self::CLOSED_BLOCK, Self::PAIRS],
         &[Self::REINDENT_PASTE],
         &[Self::TRIM, Self::FINAL_NEWLINE],
     ];
@@ -1000,6 +1012,8 @@ impl AutoEdits {
             Self::BRACKETS => self.brackets,
             Self::REINDENT_PASTE => self.reindent_paste,
             Self::LISTS => self.lists,
+            Self::COMMENTS => self.comments,
+            Self::CLOSED_BLOCK => self.closed_block,
             Self::FINAL_NEWLINE => self.final_newline,
             Self::TRIM => self.trim,
             _ => return None,
@@ -1018,6 +1032,8 @@ impl AutoEdits {
         brackets: true,
         reindent_paste: true,
         lists: true,
+        comments: true,
+        closed_block: true,
         final_newline: true,
         trim: true,
     };
@@ -1078,6 +1094,8 @@ impl Settings {
             brackets: on(AutoEdits::BRACKETS, self.indent_brackets),
             reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
             lists: on(AutoEdits::LISTS, self.continue_lists),
+            comments: on(AutoEdits::COMMENTS, self.continue_comments),
+            closed_block: on(AutoEdits::CLOSED_BLOCK, self.indent_closed_block),
             final_newline: on(AutoEdits::FINAL_NEWLINE, self.ensure_newline_at_eof_on_save),
             trim: on(AutoEdits::TRIM, self.trim_trailing_whitespace_on_save),
         }
@@ -1489,6 +1507,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("indent_brackets", "Indent the next line after one that ends with an unclosed bracket. The language decides which brackets count."),
     ("reindent_paste", "Lay out text pasted with indentation by the language's rules. Off, such a paste puts back exactly what was copied."),
     ("continue_lists", "Continue a list when you press Return: bullets, numbers, > quotes and [ ] tasks. Only in prose such as Markdown and plain text. Return on an empty item ends the list."),
+    ("continue_comments", "Go on with a comment when you press Return in one: \"// \" and what the language has like it, and the \" * \" of a /** comment. Return on an empty one ends it."),
+    ("indent_closed_block", "When you type the bracket that closes a block under lines already there, indent them one step inside it. What each has beyond that stays, and one undo takes it back."),
     ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break, and in patches, where a blank is part of the line. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Underline color values in the text with the color they name."),
     ("color_scopes", "Where to look for color values, as a scope selector. The default covers CSS and its relatives. Empty turns the preview off."),

@@ -1114,6 +1114,8 @@ pub enum Action {
     FileGone { path: PathBuf },
     /// The blocks a fold command asked the colourer for, first and last line.
     BlocksFound { doc: DocId, version: u64, view: TabId, blocks: Vec<(usize, usize)> },
+    /// Of the lines a save asked about, those that end in a string, or may.
+    StringsFound { doc: DocId, version: u64, lines: Vec<usize> },
     /// What branch the repository holding `dir` is on — `None` when there is
     /// no repository above it. Answered by folder rather than by document,
     /// because the question is about where the file *is*: every open document

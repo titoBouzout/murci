@@ -680,7 +680,7 @@ impl AppState {
     /// Whether a save of this document is waiting on a server or a formatter:
     /// of the document, since two views of a file are one buffer.
     pub(super) fn save_waiting(&self, doc: DocId) -> bool {
-        self.asks.values().any(|ask| ask.save && ask.doc == doc) || self.formats.values().any(|job| job.save && job.doc == doc)
+        self.asks.values().any(|ask| ask.save && ask.doc == doc) || self.formats.values().any(|job| job.save && job.doc == doc) || self.trimming.contains_key(&doc)
     }
 
     /// Whether this *document* already has a formatter running over it.
@@ -890,14 +890,10 @@ impl AppState {
     }
 
     /// What saving does to the text first: trailing blanks off, and a final
-    /// terminator on, each as the settings say. One undo step for both.
-    pub(super) fn tidy_for_save(&mut self, tab: TabId, doc_id: DocId, w: &Workers) {
-        let before: Vec<Caret> = self
-            .views
-            .get(&tab)
-            .map(|v| v.carets().to_vec())
-            .unwrap_or_default();
-
+    /// terminator on, each as the settings say. One undo step for both. A line
+    /// the colours have not reached keeps its blanks unless it was `asked`
+    /// about, which says those that end in a string.
+    pub(super) fn tidy_for_save(&mut self, tab: TabId, doc_id: DocId, asked: Option<&[usize]>, w: &Workers) {
         let Some(doc) = self.docs.get(doc_id) else { return };
         if doc.read_only {
             return;
@@ -905,12 +901,20 @@ impl AppState {
         let auto = self.auto_edits(doc);
         // Bottom-up like the trims below it, so the one at the very end goes
         // first and the trim of the last line still finds its blanks.
-        let trims = if auto.trim { trailing_blanks(doc) } else { Vec::new() };
+        let is_kept = |line: usize| asked.is_none_or(|strings| strings.contains(&line));
+        let trims = if auto.trim { trailing_blanks(doc, &is_kept) } else { Vec::new() };
         let mut edits: Vec<Edit> = final_newline_edit(doc, &trims).filter(|_| auto.final_newline).into_iter().collect();
         edits.extend(trims);
+        self.splice(tab, doc_id, edits, history::Grouping::Tidying, w);
+    }
+
+    /// Edits the editor makes by itself, bottom to top: an undo step of their
+    /// own, with every caret carried along.
+    pub(super) fn splice(&mut self, tab: TabId, doc_id: DocId, edits: Vec<Edit>, grouping: history::Grouping, w: &Workers) {
         if edits.is_empty() {
             return;
         }
+        let before: Vec<Caret> = self.views.get(&tab).map(|v| v.carets().to_vec()).unwrap_or_default();
 
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
         doc.apply_edits(&edits);
@@ -930,10 +934,20 @@ impl AppState {
         self.record(
             doc_id,
             Transaction::new(Carets::Of(tab, before, after), edits),
-            history::Grouping::Tidying,
+            grouping,
         );
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+    }
+
+    /// What to call a document that has no name yet: what it is called on its
+    /// tab, ending as files in its language do.
+    pub(super) fn name_to_save(&self, doc: &Document) -> String {
+        let name = doc.file_name();
+        let is_named = doc.path.is_some() || Path::new(&name).extension().is_some();
+        let syntax = doc.syntax.as_deref().filter(|syntax| !is_named && *syntax != "Plain Text");
+        let ending = syntax.and_then(|syntax| self.syntax_names.iter().find(|known| &*known.name == syntax)?.extension.clone());
+        ending.map_or(name.clone(), |ending| format!("{name}.{ending}"))
     }
 
     /// Ask where a document goes, and then save it there the ordinary way.
@@ -955,7 +969,7 @@ impl AppState {
         let Some(document) = self.docs.get(doc) else { return };
         let tx = w.actions.clone();
         let start = self.cwd();
-        let suggested = document.file_name();
+        let suggested = self.name_to_save(document);
         ask_the_desktop(&w.actions, move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
             // Made here rather than where it was chosen: the scratch folder is

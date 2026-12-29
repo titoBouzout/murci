@@ -1346,6 +1346,20 @@ impl Command {
                 },
             ),
             (
+                "Continue Comments Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::COMMENTS.into(),
+                },
+            ),
+            (
+                "Indent a Block When It Is Closed Here".into(),
+                Command::ToggleAutoEdit {
+                    syntax: None,
+                    setting: crate::user::settings::AutoEdits::CLOSED_BLOCK.into(),
+                },
+            ),
+            (
                 "Trim Trailing Whitespace on Save Here".into(),
                 Command::ToggleAutoEdit {
                     syntax: None,

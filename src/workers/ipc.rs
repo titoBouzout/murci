@@ -309,6 +309,7 @@ fn start_apart() -> Option<std::process::Child> {
 }
 
 /// How long an editor started apart is given to open before it is believed to.
+#[cfg(unix)]
 const OPENING: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// With no editor running and a terminal to let go of, start one apart, and

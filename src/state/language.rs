@@ -1499,22 +1499,25 @@ impl AppState {
     ///
     /// One caret only: each answer is about the text before any of the others,
     /// so of a column of carets all but the first would be laid out wrong.
-    pub(super) fn lay_out_typed(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+    ///
+    /// Says whether it was asked to.
+    pub(super) fn lay_out_typed(&mut self, view: TabId, op: &EditOp, w: &Workers) -> bool {
         if !self.format_settings.while_typing {
-            return;
+            return false;
         }
         let typed = match op {
             EditOp::Insert(text) => single_char(text),
             EditOp::Newline => Some('\n'),
             _ => None,
         };
-        let Some(text) = typed.filter(|typed| self.able(view).is_some_and(|able| able.typed.contains(typed))) else { return };
+        let Some(text) = typed.filter(|typed| self.able(view).is_some_and(|able| able.typed.contains(typed))) else { return false };
         if self.views.get(&view).is_none_or(|view| view.carets().len() != 1) {
-            return;
+            return false;
         }
-        let Some(doc) = self.doc_of(view) else { return };
+        let Some(doc) = self.doc_of(view) else { return false };
         let detail = Detail::Typed { text, width: self.tab_width(doc), spaces: !self.indent_tabs(doc) };
         self.lsp_query(view, Question { auto: true, detail, ..Question::about(Ask::Typed) }, w);
+        true
     }
 
     /// What a question needs beyond the position, worked out from the view.
@@ -1588,12 +1591,42 @@ impl AppState {
     }
 
     pub(super) fn write_doc_as(&mut self, doc_id: DocId, tab: Option<TabId>, as_administrator: bool, w: &Workers) {
+        // One write is coming already, of the text as it is by then.
+        if let Some(waiting) = self.trimming.get_mut(&doc_id) {
+            waiting.as_administrator |= as_administrator;
+            return;
+        }
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        let lines = match self.auto_edits(doc).trim && !doc.read_only && doc.path.is_some() {
+            true => trailing_blanks(doc, &|_| false).iter().map(|edit| doc.text.char_to_line(edit.start)).filter(|line| is_unread(doc, *line)).collect(),
+            false => Vec::new(),
+        };
+        let version = doc.version;
+        if !lines.is_empty()
+            && let Some(text) = self.highlight_request(doc_id)
+        {
+            self.trimming.insert(doc_id, Trimming { version, tab, as_administrator });
+            return w.highlight.strings(crate::workers::highlight::StringsRequest { lines: lines.into_iter().rev().collect(), text: Box::new(text) });
+        }
+        self.write_tidied(doc_id, tab, as_administrator, None, w);
+    }
+
+    /// What a save waited for to take the blanks off the ends of lines. Of text
+    /// that has moved on, the lines it was about are left alone.
+    pub(super) fn strings_found(&mut self, doc_id: DocId, version: u64, lines: Vec<usize>, w: &Workers) {
+        let Some(waiting) = self.trimming.remove(&doc_id) else { return };
+        let is_of_this = waiting.version == version && self.docs.get(doc_id).is_some_and(|doc| doc.version == version);
+        let tab = waiting.tab.filter(|tab| self.views.contains_key(tab));
+        self.write_tidied(doc_id, tab, waiting.as_administrator, is_of_this.then_some(&lines[..]), w);
+    }
+
+    fn write_tidied(&mut self, doc_id: DocId, tab: Option<TabId>, as_administrator: bool, asked: Option<&[usize]>, w: &Workers) {
         let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
             return;
         };
         if let Some(tab) = tab.or_else(|| self.views.iter().find(|(_, view)| view.doc == doc_id).map(|(id, _)| *id)) {
             self.follow_config(tab, doc_id, w);
-            self.tidy_for_save(tab, doc_id, w);
+            self.tidy_for_save(tab, doc_id, asked, w);
         }
         let Some(doc) = self.docs.get(doc_id) else { return };
         // `saving` is what says the write is in flight; the reply says what

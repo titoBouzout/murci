@@ -239,6 +239,7 @@ enum Message {
     Request(Box<HighlightRequest>),
     Scope(Box<ScopeRequest>),
     Fold(Box<FoldRequest>),
+    Strings(Box<StringsRequest>),
     Drop(DocId),
     /// The definitions on disk changed. Rebuild the set and forget every
     /// checkpoint: they were produced by syntaxes that may no longer exist.
@@ -260,6 +261,9 @@ impl HighlightHandle {
     }
     pub fn fold(&self, req: FoldRequest) {
         let _ = self.tx.send(Message::Fold(Box::new(req)));
+    }
+    pub fn strings(&self, req: StringsRequest) {
+        let _ = self.tx.send(Message::Strings(Box::new(req)));
     }
     pub fn drop_doc(&self, doc: DocId) {
         let _ = self.tx.send(Message::Drop(doc));
@@ -696,6 +700,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     let mut jobs: Vec<Job> = Vec::new();
     // Blocks being looked for, a slice between one slice of colours and the next.
     let mut folding: Vec<FoldJob> = Vec::new();
+    // Lines a save asked about, ahead of everything: somebody waits for the file.
+    let mut asked: Vec<StringsJob> = Vec::new();
     // Where each document on screen is. Empty until the state layer has said,
     // and then nothing runs: everything it asks for is on screen, and it says
     // so in the same frame.
@@ -705,7 +711,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         // Block only when there is nothing to do, and work only once the
         // channel has run dry, so no choice is ever made with a message still
         // unread.
-        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc)) || !folding.is_empty() || !kept.cold.is_empty();
+        let runnable = jobs.iter().any(|job| shown.contains_key(&job.req.doc)) || !folding.is_empty() || !asked.is_empty() || !kept.cold.is_empty();
         let msg = match runnable {
             false => match rx.recv() {
                 Ok(msg) => Some(msg),
@@ -718,6 +724,18 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             },
         };
         let Some(msg) = msg else {
+            if let Some(mut job) = asked.pop() {
+                let deadline = std::time::Instant::now() + SLICE;
+                match job.step(&syntaxes, &mut docs, &mut || std::time::Instant::now() >= deadline) || job.until <= std::time::Instant::now() {
+                    true => {
+                        if actions.send(job.answer()).is_err() {
+                            return;
+                        }
+                    }
+                    false => asked.insert(0, job),
+                }
+                continue;
+            }
             if let Some(mut job) = folding.pop() {
                 let deadline = std::time::Instant::now() + SLICE;
                 let is_over = job.step(&syntaxes, &mut docs, &mut || std::time::Instant::now() >= deadline);
@@ -770,7 +788,28 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             continue;
         };
+        // A save is answered whatever becomes of the text it asked about.
+        let is_over = |job: &StringsJob| match &msg {
+            Message::Drop(doc) => job.req.text.doc == *doc,
+            Message::Reload => true,
+            Message::Request(req) => job.req.text.doc == req.doc && job.req.text.version != req.version,
+            Message::Scope(req) => job.req.text.doc == req.doc && job.req.text.version != req.version,
+            Message::Fold(req) => job.req.text.doc == req.text.doc && job.req.text.version != req.text.version,
+            Message::Strings(req) => job.req.text.doc == req.text.doc,
+            Message::Showing(_) | Message::Keep(_) => false,
+        };
+        for job in asked.extract_if(.., |job| is_over(job)) {
+            if actions.send(job.answer()).is_err() {
+                return;
+            }
+        }
         match msg {
+            Message::Strings(req) => {
+                let text = &req.text;
+                arrived(&mut docs, &mut jobs, text.doc, text.version, &text.text, &text.dirty);
+                folding.retain(|job| job.req.text.doc != text.doc || job.req.text.version == text.version);
+                asked.push(StringsJob::new(*req, &actions));
+            }
             Message::Drop(doc) => {
                 let closed = docs.remove(&doc).map(|cache| cache.uses).unwrap_or_default();
                 // Its checkpoints are gone, so a walk into it would start from
@@ -1370,6 +1409,69 @@ impl FoldJob {
                 None
             }
         }
+    }
+}
+
+/// Which of these lines, in order, end in a string: a colour request for the
+/// text and how it is read, whose window is not looked at.
+pub struct StringsRequest {
+    pub lines: Vec<usize>,
+    pub text: Box<HighlightRequest>,
+}
+
+/// How long a save waits for its [`StringsRequest`]. The lines not read by then
+/// are said to end in one, which leaves them as they are.
+const SAVE_WAITS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A [`StringsRequest`] on its way, a run of lines at a time.
+struct StringsJob {
+    req: StringsRequest,
+    /// How many of its lines are read.
+    read: usize,
+    found: Vec<usize>,
+    /// The run being read, when time ran out inside it.
+    run: Option<(Box<HighlightRequest>, Option<Box<Walk>>)>,
+    until: std::time::Instant,
+    _task: Reporter,
+}
+
+impl StringsJob {
+    fn new(req: StringsRequest, actions: &Sender<Action>) -> StringsJob {
+        let task = Work::new("Reading what is in a string before saving").start(actions);
+        StringsJob { req, read: 0, found: Vec::new(), run: None, until: std::time::Instant::now() + SAVE_WAITS, _task: task }
+    }
+
+    /// Read on until `out_of_time` says so. `true` once every line has its answer.
+    fn step(&mut self, syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, out_of_time: &mut dyn FnMut() -> bool) -> bool {
+        let text = self.req.text.text.clone();
+        while let Some(&first) = self.req.lines.get(self.read) {
+            let here = &self.req.lines[self.read..];
+            let here = &here[..here.partition_point(|line| *line < first + STRIDE)];
+            let lines = (first, here.last().map_or(first, |last| last + 1).min(text.len_lines()));
+            let (req, walk) = self.run.take().unwrap_or_else(|| (bare(&self.req.text, lines), None));
+            match aside(syntaxes, docs, req, walk, lines, out_of_time) {
+                Pass::More(req, walk) => self.run = Some((req, Some(walk))),
+                Pass::Preview { req, walk, .. } => self.run = Some((req, walk)),
+                Pass::Done(map, ..) => {
+                    let ends_in_one = |line: &usize| {
+                        let length = crate::state::document::content_len(text.line(*line));
+                        // Past where a long line is read, it is not known.
+                        !map.covers(*line, line + 1, length) || length > 0 && map.is_in_string(*line, length - 1)
+                    };
+                    self.found.extend(here.iter().filter(|line| ends_in_one(line)));
+                    self.read += here.len();
+                }
+            }
+            if out_of_time() {
+                break;
+            }
+        }
+        self.read == self.req.lines.len()
+    }
+
+    fn answer(mut self) -> Action {
+        self.found.extend(&self.req.lines[self.read..]);
+        Action::StringsFound { doc: self.req.text.doc, version: self.req.text.version, lines: self.found }
     }
 }
 
@@ -4064,6 +4166,28 @@ mod tests {
         });
         let found = found.collect();
         (heads, found)
+    }
+
+    /// Lines far from any window, read a slice at a time, and those there was no
+    /// time for.
+    #[test]
+    #[ignore = "loads the compiled syntax set"]
+    fn a_save_hears_which_lines_end_in_a_string() {
+        let mut worker = Worker::new();
+        let filler = "let a = 1;\n".repeat(500);
+        let source = format!("const s = `one  \ntwo  \n`;  \n{filler}const t = `  \n`;\n// a  \nx  \n");
+        let (actions, _kept) = crossbeam_channel::unbounded();
+        let asked = vec![0, 1, 2, 503, 505, 506];
+        let job = |worker: &mut Worker| StringsJob::new(StringsRequest { lines: asked.clone(), text: worker.request(&source, Language::JavaScript, (0, 10)) }, &actions);
+        let found = |job: StringsJob| match job.answer() {
+            Action::StringsFound { lines, .. } => lines,
+            _ => panic!("another answer"),
+        };
+        let mut whole = job(&mut worker);
+        let steps = (0..10_000).take_while(|_| !whole.step(&worker.syntaxes, &mut worker.docs, &mut || true)).count();
+        assert!(steps > 1 && steps < 10_000, "{steps}");
+        assert_eq!(found(whole), [0, 1, 503]);
+        assert_eq!(found(job(&mut worker)), asked, "what is not read may be in one");
     }
 
     #[test]

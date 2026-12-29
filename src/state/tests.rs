@@ -325,7 +325,140 @@
         assert_eq!(broken("f(a|)\n").0, "f(a\n)\n");
         // Under a comment, where its first line started.
         assert_eq!(broken("  /**\n   * a\n   */|\n").0, "  /**\n   * a\n   */\n  \n");
-        assert_eq!(broken("  /**\n   * a|\n   */\n").0, "  /**\n   * a\n   \n   */\n");
+        assert_eq!(broken("  /**\n   * a|\n   */\n").0, "  /**\n   * a\n   * \n   */\n");
+    }
+
+    /// Return in a comment goes on with it, at every caret, splits it in two
+    /// comments, and on an empty one leaves it.
+    #[test]
+    fn return_goes_on_with_a_comment() {
+        let broken = |text: &str| {
+            let at: Vec<(usize, usize)> = text.char_indices().filter(|(_, c)| *c == '|').enumerate().map(|(nth, (at, _))| (at - nth, at - nth)).collect();
+            at_carets_of(&text.replace('|', ""), &at, EditOp::Newline, Some(braces()))
+        };
+        for (text, wanted) in [
+            ("// a|", "// a\n// "),
+            ("  /// a| b\n", "  /// a\n  /// b\n"),
+            ("  // |\nx", "  \nx"),
+            ("// a\n// |", "// a\n"),
+            ("a(); // b|", "a(); // b\n"),
+            ("|// a", "\n// a"),
+            ("/| / a", "/\n / a"),
+            ("// a {|", "// a {\n// "),
+            ("/**|", "/**\n * "),
+            ("  /**|*/", "  /**\n   * \n   */"),
+            ("/** a| */", "/** a\n * \n */"),
+            ("/**\n * a |b */", "/**\n * a \n * b */"),
+            ("/* a|", "/* a\n"),
+            ("a\n * b|", "a\n * b\n "),
+        ] {
+            assert_eq!(broken(text).0, wanted, "{text:?}");
+        }
+        assert_eq!(broken("// a|\n// b|\n"), ("// a\n// \n// b\n// \n".into(), vec![(8, 8), (17, 17)]));
+        assert_eq!(broken("// a|\r\nb").0, "// a\r\n// \r\nb");
+    }
+
+    #[test]
+    fn the_next_key_of_a_yaml_item_goes_under_the_first() {
+        let rules = crate::syntax::SyntaxRules { increase_indent: Some(r"^.*[:\[{]\s*$".into()), ..Default::default() };
+        for (text, wanted) in [
+            ("- a: 1|", "- a: 1\n  "),
+            ("  - a: 1|\n  - b", "  - a: 1\n    \n  - b"),
+            ("- a:|", "- a:\n      "),
+            ("- a|", "- a\n"),
+            ("- a|: 1", "- a\n: 1"),
+            ("  a: 1|", "  a: 1\n  "),
+        ] {
+            let at = text.find('|').unwrap();
+            let mut doc = Document::new(None, Rope::from_str(&text.replace('|', "")));
+            doc.language = Language::Yaml;
+            let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, Some(rules.clone()));
+            apply_at_carets(&mut doc, &fold::Folds::default(), &[Caret::at(at)], &EditOp::Newline, &prefs).unwrap();
+            assert_eq!(doc.text.to_string(), wanted, "{text:?}");
+        }
+    }
+
+    /// Typed under lines already there, the bracket takes them a step inside the
+    /// block as they stand to each other, and one undo leaves the bracket.
+    #[test]
+    fn a_block_closed_takes_its_lines_inside_it() {
+        for (text, wanted) in [
+            ("if (a) {\nb;\nc;\n", "if (a) {\n    b;\n    c;\n}"),
+            ("  if (a) {\n  b(1,\n    2);\n\n  c;\n  ", "  if (a) {\n      b(1,\n        2);\n\n      c;\n  }"),
+            ("a {\n        b;\n          c;\n", "a {\n    b;\n      c;\n}"),
+            // Where they belong, and one the first says nothing of.
+            ("a {\n    b;\n  c;\n", "a {\n    b;\n  c;\n}"),
+            ("a {\n  b;\nc;\n", "a {\n    b;\nc;\n}"),
+            ("a {\n", "a {\n}"),
+            ("a;\nb;\n", "a;\nb;\n}"),
+            ("a {\nb; ", "a {\nb; }"),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            let doc = state.views[&tab].doc;
+            state.settings_mut().auto_close_brackets = false;
+            state.docs[doc].chosen.indent = crate::user::settings::SyntaxIndent { tabs: Some(false), width: Some(4) };
+            state.docs[doc].syntax_rules = Some(std::sync::Arc::new(braces()));
+            let source = syntect::parsing::Scope::new("source").unwrap();
+            let lines = Rope::from_str(text).lines().map(|line| Box::from([crate::syntax::Span { start: 0, end: line.len_chars() as u32, scope: 0 }])).collect();
+            let version = state.docs[doc].version;
+            assert!(state.docs[doc].highlights.accept(version, crate::syntax::HighlightMap { lines, stacks: vec![Box::from([source])], ..Default::default() }));
+            select(&mut state, tab, &[(text.len(), text.len())]);
+            state.apply(Action::Edit { tab, op: EditOp::Insert("}".into()) }, &w);
+            assert_eq!(state.docs[doc].text.to_string(), wanted, "{text:?}");
+            assert_eq!(state.views[&tab].cursor(), wanted.len(), "after the bracket");
+            if state.docs[doc].history.steps().len() > 1 {
+                state.apply(Action::Undo { tab }, &w);
+                assert!(state.docs[doc].text.to_string().ends_with('}'), "the bracket stays");
+            }
+        }
+    }
+
+    /// A file saved before its colours came waits to hear what is in a string,
+    /// and text that has moved on since keeps the blanks nobody can vouch for.
+    #[test]
+    fn a_save_asks_about_what_was_never_colored() {
+        for is_edited in [false, true] {
+            let (mut state, w, tab) = with_a_file();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = Rope::from_str("a  \nb  \n");
+            state.docs[doc].touched = document::Touched::All;
+            state.docs[doc].language = Language::Rust;
+            let version = state.docs[doc].version;
+            state.write_doc(doc, Some(tab), &w);
+            state.write_doc(doc, Some(tab), &w);
+            assert!(state.saving.is_empty() && state.save_waiting(doc), "it waits, and once");
+            if is_edited {
+                state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+            }
+            state.apply(Action::StringsFound { doc, version, lines: vec![1] }, &w);
+            let written: Vec<String> = state.saving.values().map(|saving| saving.text.to_string()).collect();
+            assert_eq!(written, [if is_edited { "xa  \nb  \n" } else { "a\nb  \n" }]);
+            assert!(!state.save_waiting(doc));
+            state.apply(Action::StringsFound { doc, version, lines: vec![] }, &w);
+            assert_eq!(state.saving.len(), 1, "an answer nobody waits for");
+        }
+    }
+
+    #[test]
+    fn a_name_to_save_under_ends_as_its_language_does() {
+        use crate::syntax::sublime::{Source, SyntaxName};
+        let (mut state, _w, tab) = holding("");
+        let rust = SyntaxName { extension: Some("rs".into()), ..SyntaxName::new("Rust", Source::Sublime) };
+        state.syntax_names = vec![rust, SyntaxName { extension: Some("txt".into()), ..SyntaxName::new("Plain Text", Source::Sublime) }, SyntaxName::new("Odd", Source::Bat)];
+        for (label, path, syntax, wanted) in [
+            (None, None, Some("Rust"), "untitled.rs"),
+            (None, None, Some("Plain Text"), "untitled"),
+            (None, None, Some("Odd"), "untitled"),
+            (None, None, None, "untitled"),
+            (Some("notes.d"), None, Some("Rust"), "notes.d"),
+            (None, Some("/p/Makefile"), Some("Rust"), "Makefile"),
+        ] {
+            let doc = state.views[&tab].doc;
+            state.docs[doc].label = label.map(Into::into);
+            state.docs[doc].path = path.map(Into::into);
+            state.docs[doc].syntax = syntax.map(Into::into);
+            assert_eq!(state.name_to_save(&state.docs[doc]), wanted, "{label:?} {path:?} {syntax:?}");
+        }
     }
 
     #[test]
@@ -1521,7 +1654,7 @@
     #[test]
     fn a_save_leaves_the_blanks_of_a_string() {
         let mut doc = Document::new(None, Rope::from_str("s = `a  \nb`;  \n"));
-        assert_eq!(trailing_blanks(&doc).len(), 2, "nothing known of it");
+        assert_eq!(trailing_blanks(&doc, &|_| false).len(), 2, "nothing known of it");
         let stack = |scopes: &str| scopes.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice().into();
         let span = |start, end, scope| crate::syntax::Span { start, end, scope };
         let map = crate::syntax::HighlightMap {
@@ -1530,7 +1663,7 @@
             ..Default::default()
         };
         assert!(doc.highlights.accept(0, map));
-        let left: Vec<usize> = trailing_blanks(&doc).iter().map(|edit| edit.start).collect();
+        let left: Vec<usize> = trailing_blanks(&doc, &|_| false).iter().map(|edit| edit.start).collect();
         assert_eq!(left, [12]);
     }
 
@@ -1547,7 +1680,7 @@
         }
         let text = |state: &AppState| state.docs[doc].text.to_string();
         state.apply(Action::Undo { tab }, &w);
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(text(&state), "milk\neggs\n");
         state.apply(Action::Redo { tab }, &w);
         assert_eq!(text(&state), "milk  \neggs\nbread");
@@ -1598,7 +1731,7 @@
         };
 
         set(&mut state, "a  \nb  ");
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a\nb\n");
         // Trimmed and ended in one step.
         assert_eq!(state.docs[doc].history.steps().len(), 1);
@@ -1608,10 +1741,10 @@
         // In the file's own line ending, and never into an empty file.
         set(&mut state, "a");
         state.docs.get_mut(doc).unwrap().line_ending = document::LineEnding::Crlf;
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a\r\n");
         set(&mut state, "");
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "");
 
         // Off in one language, and only there.
@@ -1621,19 +1754,19 @@
             vec![crate::user::settings::AutoEdits::FINAL_NEWLINE.into()],
         );
         set(&mut state, "a");
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a");
         state.docs.get_mut(doc).unwrap().syntax = Some("Other".into());
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a\r\n");
 
         // Two blanks at the end of a line of Markdown are a line break.
         state.docs.get_mut(doc).unwrap().syntax = Some("Markdown".into());
         set(&mut state, "a  \nb\r\n");
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a  \nb\r\n");
         state.toggle_auto_edit("Markdown".into(), crate::user::settings::AutoEdits::TRIM.into());
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, Some(&[]), &w);
         assert_eq!(state.docs[doc].text.to_string(), "a\nb\r\n");
     }
 
@@ -6408,7 +6541,7 @@ delete::file(&a.join("one")).unwrap();
             .unwrap()
             .set_carets(vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }]);
 
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),
             "one\ntwo\nthree\n\n"
@@ -6439,7 +6572,7 @@ delete::file(&a.join("one")).unwrap();
         state.docs.get_mut(doc).unwrap().text = Rope::from_str("a  \nb  \nc  \n");
         // As if it had just been written out: nothing has been typed since.
         state.docs.get_mut(doc).unwrap().touched.saved();
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),
             "a  \nb  \nc  \n",
@@ -6458,7 +6591,7 @@ delete::file(&a.join("one")).unwrap();
             state.docs.get(doc).unwrap().touched,
             Touched::Lines(vec![1])
         );
-        state.tidy_for_save(tab, doc, &w);
+        state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "a  \nbX\nc  \n");
     }
 
@@ -20722,7 +20855,7 @@ fn a_language_can_have_its_headers_pinned_or_not() {
             let (mut state, w, tab) = holding(text);
             let doc = state.views[&tab].doc;
             state.docs[doc].touched = document::Touched::All;
-            state.tidy_for_save(tab, doc, &w);
+            state.tidy_for_save(tab, doc, None, &w);
             assert_eq!(state.docs[doc].text.to_string(), wanted, "{text:?}");
         }
     }

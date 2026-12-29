@@ -639,7 +639,35 @@ impl AppState {
         // And it may be the bracket that opened a call, or the comma that
         // moved along it.
         self.refresh_signature(tab, &op, w);
-        self.lay_out_typed(tab, &op, w);
+        if !self.lay_out_typed(tab, &op, w) {
+            self.indent_closed(tab, &op, w);
+        }
+    }
+
+    /// Move the lines a bracket has just been typed under to a step inside the
+    /// block it closes, each keeping what it has beyond the first of them. An
+    /// undo step of its own, so one press takes back only this.
+    fn indent_closed(&mut self, tab: TabId, op: &EditOp, w: &Workers) {
+        let EditOp::Insert(typed) = op else { return };
+        let Some(close) = single_char(typed).filter(|close| opener_of(*close).is_some()) else { return };
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(doc) = self.docs.get(view.doc) else { return };
+        let auto = self.auto_edits(doc);
+        let Some(rules) = doc.syntax_rules.as_deref().filter(|_| auto.closed_block) else { return };
+        let step = if self.indent_tabs(doc) { "\t".to_string() } else { " ".repeat(self.tab_width(doc)) };
+        let mut edits: Vec<Edit> = Vec::new();
+        // From the bottom, and a block inside one done already is left as it is.
+        for caret in view.carets().iter().rev() {
+            let Some(at) = caret.cursor.checked_sub(1).filter(|at| !caret.has_selection() && doc.text.get_char(*at) == Some(close)) else { continue };
+            let line = doc.text.char_to_line(at);
+            let is_first = doc.text.slice(doc.text.line_to_char(line)..at).chars().all(char::is_whitespace);
+            let Some(open) = opener_line(doc, at, close).filter(|open| is_first && open + 1 < line) else { continue };
+            if edits.last().is_none_or(|last| doc.text.line_to_char(line) <= last.start) {
+                edits.extend(indented_inside(doc, rules, (open, line), &step));
+            }
+        }
+        let doc_id = view.doc;
+        self.splice(tab, doc_id, edits, history::Grouping::Alone, w);
     }
 
     /// The names of the tags an edit renames: the one each caret is in, and the
