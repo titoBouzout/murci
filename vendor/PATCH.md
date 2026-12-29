@@ -503,6 +503,9 @@ leaves one number for each press in egui's memory, in the order of the events:
 `ui::in_order` pairs them with the events. `WindowEvent::ModifiersChanged` and
 losing the focus forget the modifiers let go of meanwhile.
 
+egui has no key at all for the `*` of the keypad, so `on_keyboard_input` says
+`F35` struck on the keypad, which no keyboard has: `keymap::MULTIPLY`.
+
 ## A frame nobody drew
 
 While a window is hidden, or is late to be drawn as on a busy machine, `eframe`

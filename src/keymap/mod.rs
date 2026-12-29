@@ -38,10 +38,9 @@
 //!              `tripleclick`, `middleclick`, `rightclick`)
 //! `left_` or `right_` before a modifier asks for that one of the pair
 //! (`right_ctrl+j`), and `keypad_` before a key for the one on the keypad
-//! (`keypad_enter`, `keypad_5`, `keypad_plus`, `keypad_divide`); without them
+//! (`keypad_enter`, `keypad_5`, `keypad_plus`, `keypad_multiply`); without them
 //! either will do. A keypad key is named by what it types, so it is
-//! `keypad_home` while Num Lock is off, and its `*` cannot be bound: egui has
-//! no such key. A right Alt that types characters (AltGr) is not a modifier.
+//! `keypad_home` while Num Lock is off. A right Alt that types characters (AltGr) is not a modifier.
 //! Only keys have sides, not clicks nor the wheel.
 //! A shifted chord may name the key rather than what it types: `ctrl+shift+/`
 //! is matched by where the key sits whenever its `?` is bound to nothing.
@@ -253,8 +252,11 @@ impl Chord {
                 false => parts.extend(sided),
             }
         }
-        let keypad = if Place::KEYPAD.takes(self.place) { "Keypad " } else { "" };
-        parts.push(format!("{keypad}{}", self.key.symbol_or_name()));
+        parts.push(match Place::KEYPAD.takes(self.place) {
+            true if self.key == MULTIPLY => "Keypad *".into(),
+            true => format!("Keypad {}", self.key.symbol_or_name()),
+            false => self.key.symbol_or_name().into(),
+        });
         parts.join("+")
     }
 }
@@ -1208,12 +1210,16 @@ fn click_trigger(name: &str) -> Option<Trigger> {
     Some(Trigger::Click { button, count })
 }
 
+/// The `*` of the keypad, which egui has no key for, as `vendor/egui-winit` says it.
+const MULTIPLY: Key = Key::F35;
+
 fn keypad_key(name: &str) -> Option<Key> {
     key_from_name(match name {
         "add" => "plus",
         "subtract" => "minus",
         "divide" => "slash",
         "decimal" => "period",
+        "multiply" | "*" => return Some(MULTIPLY),
         other => other,
     })
 }
@@ -1372,7 +1378,7 @@ mod tests {
              holds no text — see vendor/PATCH.md"
         );
         assert!(
-            vendored.contains(r#"egui::Id::unique(("struck-at", self.viewport_id))"#) && vendored.contains("fn side_of("),
+            vendored.contains(r#"egui::Id::unique(("struck-at", self.viewport_id))"#) && vendored.contains("true => Some(egui::Key::F35)") && vendored.contains("fn side_of("),
             "the patch is not in force: the keypad and the sides of modifiers are not told apart — see vendor/PATCH.md"
         );
         assert!(
@@ -1916,12 +1922,12 @@ mod tests {
         assert_eq!(parsed("left_ctrl+j"), (CONTROL, Trigger::Key(Key::J), LEFT_CTRL));
         assert_eq!(parsed("RightControl+j"), (CONTROL, Trigger::Key(Key::J), RIGHT_CTRL));
         assert_eq!(parsed("left_ctrl+right_ctrl+j").2, LEFT_CTRL.with(RIGHT_CTRL));
-        for (name, key) in [("keypad_plus", Key::Plus), ("numpad_divide", Key::Slash), ("keypad7", Key::Num7), ("keypad_home", Key::Home), ("keypad_decimal", Key::Period)] {
+        for (name, key) in [("keypad_plus", Key::Plus), ("numpad_divide", Key::Slash), ("keypad7", Key::Num7), ("keypad_home", Key::Home), ("keypad_decimal", Key::Period), ("keypad_multiply", super::MULTIPLY), ("keypad_*", super::MULTIPLY)] {
             assert_eq!(parsed(name), (Modifiers::NONE, Trigger::Key(key), Place::KEYPAD), "{name}");
         }
         // The arrows are keys, not sides.
         assert_eq!(parsed("ctrl+left"), (CONTROL, Trigger::Key(Key::ArrowLeft), Place::ANYWHERE));
-        for wrong in ["keypad", "keypad_multiply", "keypad_click", "left+j", "right_ctrl+click", "left_alt+wheelup", "left_hyper+j"] {
+        for wrong in ["keypad", "keypad_click", "left+j", "right_ctrl+click", "left_alt+wheelup", "left_hyper+j"] {
             assert!(super::parse_chord(wrong).is_err(), "{wrong}");
         }
         let ctx = egui::Context::default();
@@ -1931,6 +1937,7 @@ mod tests {
         };
         if !MAC {
             assert_eq!(shown("right_ctrl+shift+keypad_5"), "Right Ctrl+Shift+Keypad 5");
+            assert_eq!(shown("ctrl+keypad_multiply"), "Ctrl+Keypad *");
             assert_eq!(shown("left_super+j"), "Left Super+J");
             assert_eq!(shown("ctrl+j"), "Ctrl+J");
         }

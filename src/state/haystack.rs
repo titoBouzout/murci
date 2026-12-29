@@ -20,8 +20,8 @@ pub struct Haystack<'t> {
 
 impl<'t> Haystack<'t> {
     /// Text asked as it is.
-    pub fn same(text: &'t str) -> Haystack<'t> {
-        Haystack { text: Cow::Borrowed(text), turns: Vec::new() }
+    pub fn same(text: Cow<'t, str>) -> Haystack<'t> {
+        Haystack { text, turns: Vec::new() }
     }
 
     pub fn new(original: Cow<'t, str>, any_accent: bool) -> Haystack<'t> {

@@ -38,6 +38,7 @@ pub mod linked;
 pub mod list;
 pub mod log;
 pub mod needle;
+mod stoppable;
 pub mod palette;
 pub mod paths;
 pub mod popup;
@@ -3553,6 +3554,8 @@ impl AppState {
                     });
                 }
             }
+            Action::FoldLevel { tab, level } => self.fold_level(tab, level, w),
+            Action::LevelFound { tab, version, level, blocks } => self.level_found(tab, version, level, blocks, w),
             Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
             Action::NextDiagnostic { tab, severity, back } => {
                 self.go_to_diagnostic(tab, severity, back)
@@ -6768,13 +6771,15 @@ impl AppState {
         }
         // What a server knows folds beside what the indentation says: a run of
         // imports, a comment.
-        let doc = self.views.get(&tab).and_then(|view| self.docs.get(view.doc));
-        let told = |line| (line, doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)), doc.is_some_and(|doc| fold::cut_short(&doc.text, self.tab_width(doc), line).is_some_and(|head| doc.opens_by_scope(head))));
+        let view = self.views.get(&tab);
+        let doc = view.and_then(|view| self.docs.get(view.doc));
+        let around = |line| view.zip(doc).filter(|_| how == tab::FoldOp::Fold).and_then(|(view, doc)| self.around_fold(view, doc, line));
+        let told = |line| (line, around(line), doc.and_then(|doc| doc.block_around(line)), doc.is_some_and(|doc| doc.opens_by_scope(line)), doc.is_some_and(|doc| fold::cut_short(&doc.text, self.tab_width(doc), line).is_some_and(|head| doc.opens_by_scope(head))));
         let lines: Vec<_> = lines.into_iter().map(told).collect();
         // Those only the colourer can find the block of.
         let mut by_scope = Vec::new();
         self.refold(tab, |folds, text, version, tab_width| {
-            for (line, block, opens, short) in lines {
+            for (line, around, block, opens, short) in lines {
                 // A line already folded, or hidden inside a fold, names that
                 // fold: the arrow in the gutter and a caret parked on a head
                 // both mean "this one".
@@ -6788,11 +6793,17 @@ impl AppState {
                     folds.unfold(text, version, line);
                     continue;
                 }
+                // Asked again, it is the block that one is in.
                 if folded {
+                    match around {
+                        Some(folding::Around::Block(block)) if folds.fold_at(block.head).is_none() => folds.fold_all(text, version, vec![block]),
+                        Some(folding::Around::ByScope(head)) => by_scope.push((head, true)),
+                        _ => {}
+                    }
                     continue;
                 }
                 if short && block.is_none() {
-                    by_scope.push(line);
+                    by_scope.push((line, false));
                     continue;
                 }
                 // The block this line heads, or — with the caret out in the
@@ -6802,7 +6813,7 @@ impl AppState {
                     true => Some(line),
                     // The one it opens itself, rather than the one it is in.
                     false if opens && block.is_none_or(|(head, _)| head < line) => {
-                        by_scope.push(line);
+                        by_scope.push((line, false));
                         continue;
                     }
                     false => fold::enclosing(text, tab_width, line),
@@ -6812,11 +6823,11 @@ impl AppState {
                 match (read, block) {
                     (Some((head, end)), other) if other.is_none_or(|(other, _)| other <= head) => folds.fold(text, version, head, end),
                     (_, Some((head, end))) => folds.fold_told(text, version, head, end),
-                    _ => by_scope.push(line),
+                    _ => by_scope.push((line, false)),
                 }
             }
         });
-        self.fold_by_scope(tab, by_scope, w);
+        self.ask_blocks(tab, by_scope, w);
     }
 
     /// The lines a fold command acts on: the one that was pointed at, or the

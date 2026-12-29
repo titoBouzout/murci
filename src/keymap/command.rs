@@ -491,6 +491,8 @@ pub enum Command {
     /// The same with every block inside it: what Alt and a click on the arrow
     /// in the gutter does.
     ToggleFoldInside,
+    /// Every block so many deep, wherever the caret is.
+    FoldLevel(usize),
     /// Everything the view is hiding, back on screen.
     UnfoldAll,
     /// Go to the next thing the language server complained about — the one
@@ -953,6 +955,11 @@ impl Command {
             ("Toggle Fold".into(), Command::ToggleFold),
             ("Toggle Fold With Everything Inside".into(), Command::ToggleFoldInside),
             ("Unfold All".into(), Command::UnfoldAll),
+            ("Fold Level 1".into(), Command::FoldLevel(1)),
+            ("Fold Level 2".into(), Command::FoldLevel(2)),
+            ("Fold Level 3".into(), Command::FoldLevel(3)),
+            ("Fold Level 4".into(), Command::FoldLevel(4)),
+            ("Fold Level 5".into(), Command::FoldLevel(5)),
             (
                 "Next Problem".into(),
                 Command::NextDiagnostic { severity: None, back: false },
@@ -1923,6 +1930,7 @@ impl Command {
             "toggle_fold" => Command::ToggleFold,
             "toggle_fold_inside" => Command::ToggleFoldInside,
             "unfold_all" => Command::UnfoldAll,
+            "fold_level" => Command::FoldLevel(usize::try_from(integer("level", 1)?).ok().filter(|level| *level > 0).ok_or("`level` counts from 1")?),
             "next_diagnostic" | "next_problem" => {
                 Command::NextDiagnostic { severity: None, back: false }
             }
@@ -2896,6 +2904,7 @@ impl Command {
                 how: crate::state::tab::FoldOp::ToggleInside,
             },
             Command::UnfoldAll => Action::UnfoldAll { tab: view? },
+            Command::FoldLevel(level) => Action::FoldLevel { tab: view?, level: *level },
             Command::NextDiagnostic { severity, back } => Action::NextDiagnostic {
                 tab: view?,
                 severity: *severity,

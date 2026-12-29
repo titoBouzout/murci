@@ -681,6 +681,9 @@ pub enum Action {
     /// Show everything this view is hiding. Costs nothing: it is a list being
     /// emptied, not a document being read.
     UnfoldAll { tab: TabId },
+    /// Fold every block so many deep, the outermost being the first.
+    FoldLevel { tab: TabId, level: usize },
+    LevelFound { tab: TabId, version: u64, level: usize, blocks: Vec<(usize, usize)> },
     /// Put the caret on the next problem the server reported in this view's
     /// document — the previous one when `back` — wrapping at the end of the
     /// file so the counts on the status line can be clicked round and round.

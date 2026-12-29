@@ -115,6 +115,11 @@ impl AppState {
 
     /// Ask the colourer where the blocks starting on these lines end.
     pub(super) fn fold_by_scope(&mut self, tab: TabId, lines: Vec<usize>, w: &Workers) {
+        self.ask_blocks(tab, lines.into_iter().map(|line| (line, false)).collect(), w);
+    }
+
+    /// The same, and with each line whether it is the block around the one it starts.
+    pub(super) fn ask_blocks(&mut self, tab: TabId, lines: Vec<(usize, bool)>, w: &Workers) {
         if lines.is_empty() {
             return;
         }
@@ -123,6 +128,71 @@ impl AppState {
             w.highlight.fold(FoldRequest { view: tab, lines, text: Box::new(text) });
         }
     }
+}
+
+impl AppState {
+    /// The block around the fold a line is in: by the indentation, by what a
+    /// server says, and failing both, whether its scopes may tell.
+    pub(super) fn around_fold(&self, view: &EditorView, doc: &Document, line: usize) -> Option<Around> {
+        let head = match view.folds.fold_at(line) {
+            Some(_) => line,
+            None => view.folds.head_of(line)?,
+        };
+        let tab_width = self.tab_width(doc);
+        let end = view.folds.fold_at(head)?;
+        let read = fold::enclosing(&doc.text, tab_width, head).and_then(|head| Some((head, fold::extent(&doc.text, tab_width, head)?, false)));
+        let told = doc.block_over(head).map(|(head, end)| (head, end, true));
+        // The nearest of those that hold all of it.
+        let nearest = [read, told].into_iter().flatten().filter(|(_, last, _)| *last >= end).max_by_key(|(head, ..)| *head);
+        Some(match nearest {
+            Some((head, end, told)) => Around::Block(fold::Block { head, end, told }),
+            None if doc.opens_by_scope(head) => Around::ByScope(head),
+            None => return None,
+        })
+    }
+
+    /// Fold every block that is so many deep, the outermost being the first.
+    /// The whole text is read for it, away from here.
+    pub(super) fn fold_level(&mut self, tab: TabId, level: usize, w: &Workers) {
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(doc) = self.docs.get(view.doc) else { return };
+        if !view.prefs.folding(self.settings(), self.syntax_of(view.doc)) {
+            return;
+        }
+        let (text, version, tab_width, tx) = (doc.text.clone(), doc.version, self.tab_width(doc), w.actions.clone());
+        std::thread::spawn(move || {
+            let _task = progress::Work::new("Finding the blocks to fold").start(&tx);
+            let _ = tx.send(Action::LevelFound { tab, version, level, blocks: fold::at_level(&text, tab_width, level) });
+        });
+    }
+
+    pub(super) fn level_found(&mut self, tab: TabId, version: u64, level: usize, blocks: Vec<(usize, usize)>, w: &Workers) {
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(doc) = self.docs.get(view.doc) else { return };
+        if doc.version != version {
+            return self.fold_level(tab, level, w);
+        }
+        if blocks.is_empty() {
+            return self.set_status(format!("nothing folds at level {level}"));
+        }
+        let tab_width = self.tab_width(doc);
+        let mut found = Blocks::default();
+        // What is folded already is left as it is, and so is what is in it.
+        for (head, end) in blocks.into_iter().filter(|(head, _)| view.folds.fold_at(*head).is_none() && !view.folds.hides(*head)) {
+            match doc.opens_by_scope(head) && fold::cut_short(&doc.text, tab_width, head) == Some(head) {
+                true => found.by_scope.push(head),
+                false => found.found.push(fold::Block { head, end, told: false }),
+            }
+        }
+        self.fold_found(tab, found, w);
+    }
+}
+
+/// What a fold is inside of.
+pub(super) enum Around {
+    Block(fold::Block),
+    /// The colourer is to say what is around the block starting on this line.
+    ByScope(usize),
 }
 
 /// The lines a caret has selected some of, when there is more than one: the

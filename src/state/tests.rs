@@ -21075,6 +21075,65 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         }
     }
 
+    /// Folding what is folded folds what it is in, out to the outermost.
+    #[test]
+    fn folding_again_takes_the_block_around() {
+        let text = "a\n  b\n    c\n      d\n  e\nf\n  g\n";
+        let (mut state, w, tab) = holding(text);
+        let at = |line: usize| Rope::from_str(text).line_to_char(line);
+        select(&mut state, tab, &[(at(3) + 6, at(3) + 6), (at(6) + 2, at(6) + 2)]);
+        for heads in [vec![2, 5], vec![1, 2, 5], vec![0, 1, 2, 5], vec![0, 1, 2, 5]] {
+            state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Fold }, &w);
+            let mut folded = state.views[&tab].folds.heads();
+            folded.sort_unstable();
+            assert_eq!(folded, heads);
+        }
+        state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Unfold }, &w);
+        assert!(state.views[&tab].folds.fold_at(1).is_some(), "one layer at a time");
+    }
+
+    #[test]
+    fn a_level_folds_wherever_the_caret_is_and_leaves_what_is_folded() {
+        use crate::keymap::Command;
+        let text = "a\n  b\n    c\n  d\n    e\nf\n  g\n    h\n";
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let heads = |state: &AppState| {
+            let mut heads = state.views[&tab].folds.heads();
+            heads.sort_unstable();
+            heads
+        };
+        let answer = |state: &mut AppState| loop {
+            let action = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("no answer");
+            let is_it = matches!(action, Action::LevelFound { .. });
+            state.apply(action, &w);
+            if is_it {
+                break;
+            }
+        };
+        state.views.get_mut(&tab).unwrap().set_cursor(text.len() - 2, false);
+        state.apply(Command::FoldLevel(2).to_action(&state).unwrap(), &w);
+        // Typed over meanwhile, it is asked again of what is there now.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        answer(&mut state);
+        assert!(heads(&state).is_empty());
+        answer(&mut state);
+        assert_eq!(heads(&state), [1, 3, 6]);
+        state.apply(Action::UnfoldAll { tab }, &w);
+
+        state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Fold }, &w);
+        state.apply(Command::FoldLevel(2).to_action(&state).unwrap(), &w);
+        answer(&mut state);
+        assert_eq!(heads(&state), [0, 6], "what is inside a fold is left alone");
+        state.apply(Command::FoldLevel(9).to_action(&state).unwrap(), &w);
+        answer(&mut state);
+        assert_eq!(heads(&state), [0, 6]);
+        assert!(Command::parse("fold_level", &serde_json::json!({ "level": 0 })).is_err());
+    }
+
     /// With what is inside, one press closes every layer and one opens them all.
     #[test]
     fn a_block_folds_with_every_one_inside_it() {

@@ -1303,7 +1303,8 @@ fn aside(
 /// request for the text and how it is read, whose window is not looked at.
 pub struct FoldRequest {
     pub view: crate::state::tab::TabId,
-    pub lines: Vec<usize>,
+    /// And whether what is asked for is only what the block starting there is in.
+    pub lines: Vec<(usize, bool)>,
     pub text: Box<HighlightRequest>,
 }
 
@@ -1324,7 +1325,7 @@ struct FoldJob {
 /// Where the search for one line's block has got to.
 enum Seek {
     /// Up from the line, for what opens the block; with what was read since `top`.
-    Up { line: usize, top: usize, read: Vec<(usize, Marks)> },
+    Up { line: usize, is_around: bool, top: usize, read: Vec<(usize, Marks)> },
     /// Down from what opens it, for what closes it; read to `next`.
     Down { head: Open, next: usize, blocks: Blocks },
 }
@@ -1343,9 +1344,9 @@ impl FoldJob {
             let seek = match self.seek.take() {
                 Some(seek) => seek,
                 None => match self.req.lines.pop() {
-                    Some(line) => {
+                    Some((line, is_around)) => {
                         let line = line.min(text.len_lines() - 1);
-                        Seek::Up { line, top: line + 1, read: Vec::new() }
+                        Seek::Up { line, is_around, top: line + 1, read: Vec::new() }
                     }
                     None => return true,
                 },
@@ -1378,14 +1379,15 @@ impl FoldJob {
     /// Go on with what a run of lines came to, or be done with this block.
     fn went(&mut self, seek: Seek, (first, last): (usize, usize), mut tokens: Vec<(usize, Marks)>, text: &Rope) -> Option<Seek> {
         match seek {
-            Seek::Up { line, read, .. } => {
+            Seek::Up { line, is_around, read, .. } => {
                 tokens.extend(read);
                 let mut blocks = Blocks::default();
                 tokens.iter().for_each(|(line, marks)| blocks.read(*line, *marks, |_| {}));
-                match blocks.innermost() {
+                let block = blocks.iter().filter(|open| !is_around || open.line < line).last();
+                match block {
                     Some(head) => Some(Seek::Down { head, next: head.line, blocks: Blocks::default() }),
                     None if first == 0 || line - first > ABOVE => None,
-                    None => Some(Seek::Up { line, top: first, read: tokens }),
+                    None => Some(Seek::Up { line, is_around, top: first, read: tokens }),
                 }
             }
             Seek::Down { head, mut blocks, .. } => {
@@ -2561,7 +2563,9 @@ fn runs_of(
             }),
         }
     };
-    let push = |from: usize, to: usize, scope: u32, spans: &mut Vec<Span>| {
+    // Two brackets side by side are two, though the same scopes are around both.
+    let mut is_apart = false;
+    let push = |from: usize, to: usize, scope: u32, is_apart: bool, spans: &mut Vec<Span>| {
         if to <= from {
             return;
         }
@@ -2570,7 +2574,7 @@ fn runs_of(
         // calls: two scopes are often one colour, and the paint pass merges
         // again on the colour they come to, which is the thing it draws.
         match spans.last_mut() {
-            Some(last) if last.end == from as u32 && last.scope == scope => {
+            Some(last) if last.end == from as u32 && last.scope == scope && !is_apart => {
                 last.end = to as u32;
             }
             _ => spans.push(Span {
@@ -2598,7 +2602,9 @@ fn runs_of(
             // — an entry in the table for it would be a stack nothing points
             // at, and one more colour for every scheme to work out.
             if let Some(scopes) = scopes.as_deref_mut() {
-                push(from, to, scopes.intern(stack.as_slice()), &mut spans);
+                is_apart = is_apart && marker.as_deref_mut().is_some_and(|marker| marker.marks(stack.as_slice()));
+                push(from, to, scopes.intern(stack.as_slice()), is_apart, &mut spans);
+                is_apart = false;
             }
             if let Some(sink) = prose.as_mut() {
                 push_prose(from, to, is_prose, sink);
@@ -2619,6 +2625,7 @@ fn runs_of(
         if stack.apply(&op).is_err() {
             break;
         }
+        is_apart = true;
         if let Some(sink) = prose.as_mut() {
             is_prose = sink.proser.prose(stack.as_slice());
         }
@@ -2630,7 +2637,8 @@ fn runs_of(
         let from = column_at(run_start);
         let to = column_at(visible);
         if let Some(scopes) = scopes.as_deref_mut() {
-            push(from, to, scopes.intern(stack.as_slice()), &mut spans);
+            is_apart = is_apart && marker.as_deref_mut().is_some_and(|marker| marker.marks(stack.as_slice()));
+            push(from, to, scopes.intern(stack.as_slice()), is_apart, &mut spans);
         }
         if let Some(sink) = prose.as_mut() {
             push_prose(from, to, is_prose, sink);
@@ -4150,6 +4158,21 @@ mod tests {
         assert!(map.colors.is_empty());
     }
 
+    /// Two that open or close a block are told apart; two of anything else are one run.
+    #[test]
+    fn two_brackets_side_by_side_are_two() {
+        let scope = |name: &str| Scope::new(name).unwrap();
+        for (name, runs) in [("markup.heading.1", vec![(0, 1), (1, 2), (2, 3)]), ("punctuation.other", vec![(0, 2), (2, 3)])] {
+            let mut marker = Marker::new(std::sync::Arc::new(crate::syntax::blocks::AllRules::of(&Default::default())));
+            let mut stack = ScopeStack::new();
+            stack.push(scope("text"));
+            let ops = [(0, ScopeStackOp::Push(scope(name))), (1, ScopeStackOp::Pop(1)), (1, ScopeStackOp::Push(scope(name))), (2, ScopeStackOp::Pop(1))];
+            let mut extras = Extras { prose: None, color: None, marker: Some(&mut marker) };
+            let spans = runs_of(Some(&mut Scopes::default()), &mut stack, "}}a", ops.into_iter(), &mut extras);
+            assert_eq!(spans.iter().map(|span| (span.start, span.end)).collect::<Vec<_>>(), runs, "{name}");
+        }
+    }
+
     /// The lines of `source` that open a block by their scopes, and the block
     /// each line is found to be in.
     fn folding(source: &str, language: Language, at: &[usize]) -> (Vec<usize>, Vec<Option<(usize, usize)>>) {
@@ -4157,7 +4180,7 @@ mod tests {
         let heads = worker.ask(source, language, (0, 40), 0).heads;
         let (actions, _kept) = crossbeam_channel::unbounded();
         let found = at.iter().map(|&line| {
-            let req = FoldRequest { view: crate::state::tab::TabId(0), lines: vec![line], text: worker.request(source, language, (0, 40)) };
+            let req = FoldRequest { view: crate::state::tab::TabId(0), lines: vec![(line, false)], text: worker.request(source, language, (0, 40)) };
             let mut job = FoldJob::new(req, &actions);
             // Out of time at every turn, as under a long walk.
             let steps = (0..10_000).take_while(|_| !job.step(&worker.syntaxes, &mut worker.docs, &mut || true)).count();

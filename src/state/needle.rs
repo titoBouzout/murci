@@ -18,13 +18,14 @@
 //! between a chord costing the distance to the hit and costing the file.
 
 use std::borrow::Cow;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use syntect::parsing::{Regex, Region};
 
 use super::haystack::Haystack;
+use super::stoppable::Stoppable;
 
 /// How what is typed is matched: the boxes of a find row that say what a match
 /// is, whichever of the rows they are on.
@@ -441,13 +442,15 @@ pub fn preserving(was: &str, replacement: &str) -> String {
 pub enum Pattern {
     Plain(Needle),
     Regex {
-        regex: Regex,
+        regex: Engine,
         /// What a match has to be, when that is a whole word.
         words: Option<Words>,
         /// It matches places and never text: `^`, `(?=x)`.
         is_of_places: bool,
         /// Matched against the whole text rather than each line of it.
         lines: bool,
+        /// It asks for a `\r` that is not half of a `\r\n`, so breaks stay as they are.
+        is_raw: bool,
         any_accent: bool,
         /// The query was text, and so is what replaces it.
         is_text: bool,
@@ -458,11 +461,35 @@ pub enum Pattern {
 #[derive(Clone, Debug)]
 pub struct Words {
     separators: String,
+    regex: Engine,
+}
+
+/// A pattern as it is run. One asked of a whole text can be stopped on the way:
+/// there a match may be a long way off, where a line is soon read.
+#[derive(Clone, Debug)]
+pub struct Engine {
     regex: Regex,
+    stoppable: Option<Arc<Stoppable>>,
+}
+
+impl Engine {
+    fn new(pattern: String, lines: bool, may_be_empty: bool) -> Engine {
+        let stoppable = if lines { Stoppable::new(&pattern, may_be_empty).map(Arc::new) } else { None };
+        Engine { regex: Regex::new(pattern), stoppable }
+    }
+
+    fn find(&self, text: &str, from: usize, region: &mut Region, may_be_empty: bool, go: &impl Fn() -> bool) -> Option<(usize, usize)> {
+        let from = match &self.stoppable {
+            Some(stoppable) => stoppable.first(text, from, go)?,
+            None => from,
+        };
+        // Always to the end: the engine lets no match go past where a search stops.
+        self.regex.search(text, from, text.len(), Some(region), may_be_empty).then(|| region.pos(0)).flatten()
+    }
 }
 
 impl Words {
-    fn new(pattern: &str, separators: &str) -> Words {
+    fn new(pattern: &str, separators: &str, lines: bool) -> Words {
         // What `is_word_char` says, as a class.
         let word = format!(
             r"[[^\s{}]&&[\x00-\x7f\p{{Alphabetic}}\p{{N}}\x{{300}}-\x{{36f}}\x{{1ab0}}-\x{{1aff}}\x{{1dc0}}-\x{{1dff}}\x{{200c}}\x{{200d}}\x{{20d0}}-\x{{20ff}}\x{{fe20}}-\x{{fe2f}}]]",
@@ -471,7 +498,7 @@ impl Words {
         let bounded = format!("(?<!{word})(?:{pattern})(?!{word})");
         // A comment at its end takes the bracket with it.
         let is_read = Regex::try_compile(&bounded).is_none();
-        Words { separators: separators.to_string(), regex: Regex::new(if is_read { bounded } else { pattern.to_string() }) }
+        Words { separators: separators.to_string(), regex: Engine::new(if is_read { bounded } else { pattern.to_string() }, lines, false) }
     }
 }
 
@@ -572,11 +599,22 @@ struct Hit {
     region: Region,
 }
 
+/// What a pattern says of breaks: nothing, that there is one whatever it is
+/// written as, or which characters it is written as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Breaks {
+    None,
+    Named,
+    Raw,
+}
+
 /// A pattern as it is asked of a [`Haystack`], where a break is always `\n`,
 /// and whether it names a break itself.
-fn breaks_read(pattern: &str) -> (String, bool) {
+fn breaks_read(pattern: &str) -> (String, Breaks) {
     let mut out = String::with_capacity(pattern.len());
     let mut names_one = pattern.contains('\n');
+    let mut is_raw = false;
+    let mut is_in_class = false;
     let mut rest = pattern;
     while let Some(c) = rest.chars().next() {
         // `\r\n?` is a break of any kind, not one there may be.
@@ -591,10 +629,21 @@ fn breaks_read(pattern: &str) -> (String, bool) {
             _ => c.len_utf8(),
         };
         names_one |= matches!(&rest[..taken], r"\n" | r"\R");
+        match c {
+            '[' => is_in_class = true,
+            ']' => is_in_class = false,
+            _ => {}
+        }
+        // `\r?\n` is any break too.
+        is_raw |= &rest[..taken] == r"\r" && !is_in_class && !rest[taken..].starts_with(r"?\n");
         out.push_str(&rest[..taken]);
         rest = &rest[taken..];
     }
-    (out, names_one)
+    match is_raw {
+        true => (pattern.to_string(), Breaks::Raw),
+        false if names_one => (out, Breaks::Named),
+        false => (out, Breaks::None),
+    }
 }
 
 /// Text as a pattern that matches it and nothing else.
@@ -617,9 +666,10 @@ impl Pattern {
             return Ok(Pattern::Plain(Needle::new(query, case, whole_word, separators)));
         }
         let query = Haystack::new(query.into(), any_accent).text;
-        let (query, names_a_break) = match regex {
+        let (query, breaks) = match regex {
             true => breaks_read(&query),
-            false => (escaped(&query), query.contains('\n')),
+            false if query.contains('\n') => (escaped(&query), Breaks::Named),
+            false => (escaped(&query), Breaks::None),
         };
         // `(?i)` is how a pattern says capitals do not count, so the box
         // beside the field says it the same way.
@@ -631,18 +681,16 @@ impl Pattern {
             return Err(error.to_string());
         }
         let is_of_places = regex && is_of_places(&pattern);
+        let lines = breaks != Breaks::None || regex && lines;
         Ok(Pattern::Regex {
-            words: (whole_word && !is_of_places).then(|| Words::new(&pattern, separators)),
-            regex: Regex::new(pattern),
+            words: (whole_word && !is_of_places).then(|| Words::new(&pattern, separators, lines)),
+            regex: Engine::new(pattern, lines, is_of_places),
             is_of_places,
-            lines: names_a_break || regex && lines,
+            lines,
+            is_raw: breaks == Breaks::Raw,
             any_accent,
             is_text: !regex,
         })
-    }
-
-    fn any_accent(&self) -> bool {
-        matches!(self, Pattern::Regex { any_accent: true, .. })
     }
 
     /// Whether a match may hold a break, and so is looked for in whole texts.
@@ -663,10 +711,9 @@ impl Pattern {
     }
 
     /// The first match from byte `from` on that is a whole word, if it has to be.
-    fn search(&self, text: &str, from: usize, region: &mut Region) -> Option<(usize, usize)> {
+    fn search(&self, text: &str, from: usize, region: &mut Region, go: &impl Fn() -> bool) -> Option<(usize, usize)> {
         let Pattern::Regex { regex, words, is_of_places, .. } = self else { return None };
-        // Always to the end: the engine lets no match go past where a search stops.
-        let mut find = |regex: &Regex, from| regex.search(text, from, text.len(), Some(&mut *region), *is_of_places).then(|| region.pos(0)).flatten();
+        let mut find = |regex: &Engine, from| regex.find(text, from, region, *is_of_places, go);
         let mut found = find(regex, from)?;
         let Some(words) = words else { return Some(found) };
         // Between the ends of a word it may match otherwise: `a|ab` in `ab`.
@@ -682,10 +729,11 @@ impl Pattern {
         Some(found)
     }
 
-    fn haystack<'t>(&self, text: &'t str) -> Haystack<'t> {
+    fn haystack<'t>(&self, text: Cow<'t, str>) -> Haystack<'t> {
         match self {
-            Pattern::Regex { lines: false, any_accent: false, .. } | Pattern::Plain(_) => Haystack::same(text),
-            Pattern::Regex { any_accent, .. } => Haystack::new(Cow::Borrowed(text), *any_accent),
+            Pattern::Regex { any_accent: false, lines, is_raw, .. } if *is_raw || !lines => Haystack::same(text),
+            Pattern::Plain(_) => Haystack::same(text),
+            Pattern::Regex { any_accent, .. } => Haystack::new(text, *any_accent),
         }
     }
 
@@ -703,7 +751,7 @@ impl Pattern {
             Pattern::Regex { is_of_places, .. } => {
                 let mut region = Region::new();
                 while from <= text.len() && go() {
-                    let Some((start, end)) = self.search(text, from, &mut region) else { break };
+                    let Some((start, end)) = self.search(text, from, &mut region, go) else { break };
                     if (end > start || *is_of_places) && !take(start, end, Some(&region)) {
                         return;
                     }
@@ -720,7 +768,7 @@ impl Pattern {
     pub fn is_in(&self, text: &str) -> bool {
         let has_one = |text: &str| {
             let mut found = false;
-            self.walk(&self.haystack(text).text, 0, &|| true, |_, _, _| {
+            self.walk(&self.haystack(text.into()).text, 0, &|| true, |_, _, _| {
                 found = true;
                 false
             });
@@ -747,7 +795,7 @@ impl Pattern {
 
     /// [`Pattern::walk`], in characters of the text itself.
     fn walk_chars(&self, text: &str, from: usize, mut take: impl FnMut(usize, usize) -> bool) {
-        let hay = self.haystack(text);
+        let hay = self.haystack(text.into());
         let (mut byte, mut chars) = (0, 0);
         let mut to_chars = |at: usize| {
             let at = hay.original(at);
@@ -816,7 +864,7 @@ impl Pattern {
     /// The names of the groups, by number, the whole match first.
     fn group_names(&self) -> Vec<Option<String>> {
         let Pattern::Regex { regex, is_text: false, .. } = self else { return Vec::new() };
-        let compiled = ferroni::Regex::builder(regex.regex_str()).capture_group(true).build();
+        let compiled = ferroni::Regex::builder(regex.regex.regex_str()).capture_group(true).build();
         compiled.map_or_else(|_| Vec::new(), |r| r.capture_names().map(|n| n.map(str::to_string)).collect())
     }
 
@@ -1094,7 +1142,7 @@ impl Pattern {
         let row = text.char_to_line(start.min(text.len_chars()));
         let line_start = text.line_to_char(row);
         let line = row_text(text, row);
-        let hay = self.haystack(&line);
+        let hay = self.haystack(line.as_str().into());
         // Nothing past where it would start is read.
         let place = |at: usize| hay.at(byte_of(&line, at.saturating_sub(line_start)));
         let (from, to) = (place(start), place(end));
@@ -1133,7 +1181,7 @@ impl Pattern {
         for row in rows {
             let line = row_text(text, row);
             let line_start = text.line_to_char(row);
-            let hay = self.haystack(&line);
+            let hay = self.haystack(line.as_str().into());
             let (mut byte, mut chars) = (0, 0);
             let mut to_chars = |at: usize| {
                 let at = hay.original(at);
@@ -1163,7 +1211,7 @@ struct Whole<'a> {
 
 impl<'a> Whole<'a> {
     fn new(pattern: &'a Pattern, text: &'a Rope) -> Whole<'a> {
-        Whole { pattern, text, hay: Haystack::new(Cow::Owned(text.to_string()), pattern.any_accent()) }
+        Whole { pattern, text, hay: pattern.haystack(Cow::Owned(text.to_string())) }
     }
 
     fn at(&self, char: usize) -> usize {
@@ -1201,7 +1249,7 @@ impl<'a> Whole<'a> {
     /// The first match that starts at byte `from` or later.
     fn first(&self, from: usize) -> Option<Hit> {
         let mut region = Region::new();
-        let (start, end) = self.pattern.search(&self.hay.text, from, &mut region)?;
+        let (start, end) = self.pattern.search(&self.hay.text, from, &mut region, &|| true)?;
         Some(Hit { start, end, region })
     }
 
@@ -1763,6 +1811,10 @@ mod tests {
             (r"a(\r\n?|\n)b", "ab a\r\nb", vec!["a\r\nb"]),
             (r"a\\n", "a\\n a\n", vec!["a\\n"]),
             (r"\n+", "a\r\n\r\nb", vec!["\r\n\r\n"]),
+            // One that is asked for by itself is the character.
+            (r"\r", "a\r\nb\rc\n", vec!["\r", "\r"]),
+            (r"\r(?!\n)", "a\r\nb\rc\n", vec!["\r"]),
+            (r"(\r|\n)c", "a\r\nc\rc", vec!["\nc", "\rc"]),
             (r"^b$\n", "ab\nb\r\nbb\nb", vec!["b\r\n"]),
             // Without a break in it a pattern stays on its line.
             (r"a\s+b", "a\nb a b", vec!["a b"]),

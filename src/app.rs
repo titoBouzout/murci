@@ -432,9 +432,6 @@ fn made_at(ctx: &egui::Context, id: WindowId, kept: Geometry) -> Geometry {
     ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::unique(("made at", id.0)), || in_points(kept, zoom)))
 }
 
-/// Which viewport a window is. One of them is drawn in the window the platform
-/// gave us, which is always `ROOT`; the rest are keyed by their id. Which one
-/// that is can change — see `AppState::close_window`.
 /// What a menu asks of the clipboard, on its way to the window it was asked in.
 /// eframe answers the root alone: a request made for another window is never read.
 #[derive(Default)]
@@ -492,6 +489,9 @@ impl Handed {
     }
 }
 
+/// Which viewport a window is. One of them is drawn in the window the platform
+/// gave us, which is always `ROOT`; the rest are keyed by their id. Which one
+/// that is can change — see `AppState::close_window`.
 fn viewport_of(state: &AppState, id: WindowId) -> egui::ViewportId {
     match state.root_window() == id {
         true => egui::ViewportId::ROOT,

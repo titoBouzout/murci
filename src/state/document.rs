@@ -2253,6 +2253,12 @@ impl Document {
         self.blocks[..past].iter().rfind(|(_, end)| *end >= line).copied()
     }
 
+    /// The innermost block that starts above `line` and holds it.
+    pub fn block_over(&self, line: usize) -> Option<(usize, usize)> {
+        let above = self.blocks.partition_point(|(head, _)| *head < line);
+        self.blocks[..above].iter().rfind(|(_, end)| *end >= line).copied()
+    }
+
     /// The colours that reach into `from..to`.
     pub fn tints_on(&self, from: usize, to: usize) -> &[Tint] {
         let first = self.tints.partition_point(|tint| tint.end <= from);

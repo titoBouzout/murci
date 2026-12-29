@@ -17,6 +17,8 @@ pub struct EditorConfig {
     pub charset: Option<Enc>,
     pub trim: Option<bool>,
     pub final_newline: Option<bool>,
+    /// The column no line should go past, where a ruler is drawn.
+    pub max_line_length: Option<usize>,
     /// The files that were read for it, whatever they said.
     pub files: Vec<PathBuf>,
 }
@@ -86,6 +88,7 @@ impl From<&ec4rs::Properties> for EditorConfig {
             charset: value("charset").and_then(|charset| encoding::named(&charset)),
             trim: flag("trim_trailing_whitespace"),
             final_newline: flag("insert_final_newline"),
+            max_line_length: value("max_line_length").and_then(|length| length.parse().ok()).filter(|length| *length > 0),
             files: Vec::new(),
         }
     }
@@ -179,6 +182,13 @@ mod tests {
             let is_for = |path: &str| said(&[("", &text)], path).indent.width == Some(7);
             assert!(inside.iter().all(|path| is_for(path)), "[{section}] is for {inside:?}");
             assert!(!outside.iter().any(|path| is_for(path)), "[{section}] is not for {outside:?}");
+        }
+    }
+
+    #[test]
+    fn a_length_is_a_column_or_nothing() {
+        for (said_of_it, column) in [("80", Some(80)), ("off", None), ("0", None), ("unset", None), ("-3", None)] {
+            assert_eq!(said(&[("", &format!("root = true\n[*]\nmax_line_length = {said_of_it}\n"))], "a.rs").max_line_length, column, "{said_of_it}");
         }
     }
 }

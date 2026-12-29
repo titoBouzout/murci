@@ -179,6 +179,33 @@ pub fn extent(text: &Rope, tab_width: usize, head: usize) -> Option<usize> {
     Some(end)
 }
 
+/// The blocks that are `level` deep by their indentation, the outermost being 1:
+/// each the line it starts on and its last. Reads the whole text once.
+pub fn at_level(text: &Rope, tab_width: usize, level: usize) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    // The blocks a line is in, and the last line that said anything.
+    let mut open: Vec<(usize, u32)> = Vec::new();
+    let mut last: Option<(usize, u32)> = None;
+    let lines = text.lines().map(|line| indent_of(line.chars(), tab_width)).enumerate();
+    for (line, col) in lines.filter_map(|(line, col)| Some((line, col?))) {
+        if let Some((above, at)) = last {
+            if col > at && line - above <= HEAD_GAP {
+                open.push((above, at));
+            }
+            while let Some((head, _)) = open.pop_if(|(_, at)| *at >= col) {
+                if open.len() + 1 == level {
+                    found.push((head, above));
+                }
+            }
+        }
+        last = Some((line, col));
+    }
+    if let (Some(&(head, _)), Some((end, _))) = (level.checked_sub(1).and_then(|at| open.get(at)), last) {
+        found.push((head, end));
+    }
+    found
+}
+
 /// The head of the block `line` heads or is in, where the indentation of that
 /// block is not to be believed: it comes back to the head's at something that
 /// closes nothing, as the text of a string or a label at the margin.
@@ -437,6 +464,11 @@ impl Folds {
         self.rows
             .get(at.checked_sub(1)?)
             .filter(|r| line > r.head && line <= r.end)
+    }
+
+    /// The line on screen that a hidden one is folded under.
+    pub fn head_of(&self, line: usize) -> Option<usize> {
+        self.covering(line).map(|row| row.head)
     }
 
     /// The next line the view would draw after `line`: the one after it, or the
@@ -1025,6 +1057,23 @@ mod tests {
         // And a motion out of the fold now has somewhere to land.
         let head_end = line_end(&text, 0);
         assert_eq!(folds.step_out(head_end + 1, true), text.line_to_char(2));
+    }
+
+    #[test]
+    fn a_level_is_every_block_as_deep_as_that() {
+        let text = Rope::from_str("a\n  b\n    c\n\n  d\n    e\n      f\n\ng\nh\n\ti\n\nj\n");
+        assert_eq!(at_level(&text, 4, 1), [(0, 6), (9, 10)]);
+        assert_eq!(at_level(&text, 4, 2), [(1, 2), (4, 6)]);
+        assert_eq!(at_level(&text, 4, 3), [(5, 6)]);
+        assert_eq!((at_level(&text, 4, 4), at_level(&text, 4, 0)), (vec![], vec![]));
+        // Open to the end of the text, and each as long as folding it alone says.
+        let open = Rope::from_str("x\n    y\n  z\n    w\n\n\n\n\n\n\n        far\n");
+        assert_eq!((at_level(&open, 4, 1), at_level(&open, 4, 2)), (vec![(0, 10)], vec![(2, 10)]));
+        for (text, level) in [(&text, 1), (&text, 2), (&open, 1), (&open, 2)] {
+            for (head, end) in at_level(text, 4, level) {
+                assert_eq!(extent(text, 4, head), Some(end));
+            }
+        }
     }
 
     #[test]

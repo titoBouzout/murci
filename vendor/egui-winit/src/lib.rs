@@ -1162,7 +1162,14 @@ impl State {
             None
         };
 
-        let logical_key = key_from_winit_key(winit_logical_key);
+        // MURCI PATCH: egui has no key for the `*` of the keypad, so it is one no
+        // keypad has. See vendor/PATCH.md.
+        let is_multiply = *location == winit::keyboard::KeyLocation::Numpad
+            && matches!(winit_logical_key, winit::keyboard::Key::Character(typed) if typed.as_str() == "*");
+        let logical_key = match is_multiply {
+            true => Some(egui::Key::F35),
+            false => key_from_winit_key(winit_logical_key),
+        };
 
         // Helpful logging to enable when adding new key support
         log::trace!(

@@ -180,10 +180,7 @@ impl Blocks {
         }
     }
 
-    pub fn innermost(&self) -> Option<Open> {
-        self.open.last().copied()
-    }
-
+    /// Outermost first.
     pub fn iter(&self) -> impl Iterator<Item = Open> {
         self.open.iter().copied()
     }

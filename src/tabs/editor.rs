@@ -2283,7 +2283,9 @@ impl Page<'_> {
             rect.max,
         ));
         let ruled = painter.with_clip_rect(text_area);
-        for &col in &state.settings().rulers {
+        let rulers = &state.settings().rulers;
+        let of_project = doc.config.max_line_length.filter(|col| !rulers.contains(col));
+        for col in rulers.iter().copied().chain(of_project) {
             let x = (m.text_x0 + col as f32 * char_w).round() + 0.5;
             if x >= text_area.left() && x <= text_area.right() {
                 ruled.vline(x, text_area.y_range(), Stroke::new(1.0, g.rulers));
