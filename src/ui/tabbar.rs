@@ -289,6 +289,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // out of the theme rather than one typed here, so it follows the bar it is
     // measured against when the chrome is scaled.
     let detach = metrics.tabbar_height;
+    // Held still, a tab is not being taken anywhere: the ones from it to the
+    // pointer are chosen together, and letting go brings the menu for them.
+    let choosing_id = ui.scope_id().with(CHOOSING);
 
     for index in 0..count {
         let tab = &state.win().tabs[index];
@@ -318,7 +321,25 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             && let Some(pos) = response.interact_pointer_pos() {
                 ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
             }
-        let dragging = response.dragged();
+        let is_down = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        if is_down && !response.dragged() && count > 1 {
+            let (now, since) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time)));
+            if now - since >= HOLD {
+                ui.data_mut(|d| d.insert_temp(choosing_id, tab.id));
+            } else {
+                ui.ctx().request_repaint_after_secs((HOLD - (now - since)) as f32);
+            }
+        }
+        let is_choosing = ui.data(|d| d.get_temp::<TabId>(choosing_id)) == Some(tab.id);
+        if is_choosing && let Some(pointer) = response.interact_pointer_pos() {
+            let at = pointer.x - strip.left() + scroll;
+            let under = slots.iter().rposition(|slot| *slot <= at).unwrap_or(0);
+            let chosen: Vec<TabId> = state.win().tabs[index.min(under)..=index.max(under)].iter().map(|tab| tab.id).collect();
+            if chosen != state.win().chosen {
+                actions.push(Action::ChooseTabs(chosen));
+            }
+        }
+        let dragging = response.dragged() && !is_choosing;
         // How far out of the bar's band the pointer has taken it. Vertically
         // only: this row runs across the window, so travel *along* it is the
         // reorder the bar is for, and only travel away from it says the tab is
@@ -392,14 +413,23 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         }
 
+        let released = ui.input(|i| i.pointer.interact_pos()).filter(|_| is_choosing && !is_down);
+        let asked = released.map(super::context_menu::Asked::ByPointer);
         super::context_menu::attach(
             state,
             &response,
             MenuId::Tab,
-            Target::Tab(index),
-            None,
+            state.win().tab_target(index),
+            asked,
             &mut actions,
         );
+        if is_choosing && !is_down {
+            ui.data_mut(|d| d.remove::<TabId>(choosing_id));
+            if state.win().chosen.len() < 2 {
+                actions.push(Action::ChooseTabs(Vec::new()));
+            }
+            continue;
+        }
 
         if response.middle_clicked() {
             actions.push(Action::CloseTab(index));
@@ -432,8 +462,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 (false, true) => Some(crate::keymap::Command::TearOffTab),
                 (false, false) => None,
             };
+            if command.is_none() && state.win().chosen_with(index).len() > 1 {
+                actions.push(Action::GatherTabs(index));
+            }
             if let Some(command) = command {
-                actions.extend(command.to_action_for(state, &Target::Tab(index)));
+                actions.extend(command.to_action_for(state, &state.win().tab_target(index)));
             }
             // Nothing is in the air any more, whichever way this ends: the
             // windows that were lit go dark on this frame rather than on the
@@ -591,6 +624,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     actions
 }
+
+/// How long a tab is held still before the ones the pointer goes over are
+/// chosen with it, in seconds: longer than a click, and less than what egui
+/// takes for a drag.
+const HOLD: f64 = 0.4;
+/// Which tab that began on, while it lasts.
+const CHOOSING: &str = "tabs_choosing";
 
 /// A button's place on a title bar, `back` places from the end of it.
 fn corner_button(bar: Rect, back: f32) -> Rect {
@@ -799,7 +839,7 @@ fn paint_tab(
         painter.rect_filled(
             face,
             rounding,
-            match response.hovered() {
+            match response.hovered() || state.win().chosen.contains(&tab.id) {
                 true => theme.chrome_active,
                 // Most of the way from the bar to the document, which is where
                 // a tab not in force belongs: enough of a box to be plainly one
@@ -883,16 +923,22 @@ fn paint_tab(
     // twitching under the pointer. `ink::mark` centres the glyph on its own ink
     // rather than on its line box, which is a taller thing than the mark drawn
     // in it and is what put the two a pixel apart.
+    // The tabs chosen together are lit along the bottom, the one in front too.
+    if state.win().chosen.contains(&tab.id) {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(face.left(), face.bottom() - 2.0), face.max), 0.0, theme.accent);
+    }
+    // A pinned tab has its pin where the others have a cross.
+    let mark = if tab.is_pinned { super::icon::PIN } else { super::icon::CLOSE };
     if close_hovered {
         painter.rect_filled(
             close_hit,
             metrics.rounding(metrics.row_rounding),
             theme.chrome_active,
         );
-        super::ink::mark(painter, close_center, super::icon::CLOSE, CLOSE_SIZE, theme.text);
+        super::ink::mark(painter, close_center, mark, CLOSE_SIZE, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
-    } else if response.hovered() && face.width() >= NAMED {
+    } else if (tab.is_pinned || response.hovered()) && face.width() >= NAMED {
         // The dim cross the rest of the tab's hover brings up, but only while
         // the tab is wide enough to have a name beside it. Squeezed past that
         // the tab *is* the close box: a cross appearing the moment the pointer
@@ -906,15 +952,19 @@ fn paint_tab(
             true => state.scheme().globals().gutter_foreground,
             false => theme.text_dim,
         };
-        super::ink::mark(painter, close_center, super::icon::CLOSE, CLOSE_SIZE, dim);
+        super::ink::mark(painter, close_center, mark, CLOSE_SIZE, dim);
     }
 
     if let Some(hover) = tab.content.tooltip(&cx) {
         super::tooltip::on(state, response, hover);
     }
 
-    if response.clicked() {
-        if close_hovered {
+    // Let go of after choosing, it was held and not clicked.
+    let is_choosing = ui.data(|d| d.get_temp::<TabId>(ui.scope_id().with(CHOOSING))).is_some();
+    if response.clicked() && !is_choosing {
+        if close_hovered && tab.is_pinned {
+            actions.extend(crate::keymap::Command::ToggleTabPin.to_action_for(state, &Target::Tab(index)));
+        } else if close_hovered {
             actions.push(Action::CloseTab(index));
         } else {
             actions.push(Action::SelectTab(index));
@@ -1020,5 +1070,73 @@ mod tests {
         state.apply(Action::ScrollTabs { dx: -100_000.0 }, &w);
         assert!(!shown(&mut state, 700.0));
         assert!(!shown(&mut state, 600.0), "slid away from by hand");
+    }
+
+    /// A tab held still chooses the ones the pointer goes over, and letting go
+    /// brings their menu; one moved at once is dragged as ever.
+    #[test]
+    fn holding_a_tab_chooses_those_the_pointer_goes_over() {
+        use crate::state::action::Action;
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.menus.tab = crate::user::menus::parse(crate::user::menus::MenuId::Tab.default_json(), "test", &mut Vec::new()).unwrap();
+        for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            state.apply(Action::FileLoaded { path: format!("/held/{name}").into(), text: "text".into(), disk: None }, &w);
+        }
+        let ids: Vec<_> = state.win().tabs.iter().map(|tab| tab.id).collect();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |state: &mut crate::state::AppState, events: Vec<Event>| {
+            clock.set(clock.get() + 0.1);
+            state.sync_tab_labels();
+            let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        // The strip slides its tabs into place.
+        (0..5).for_each(|_| drop(frame(&mut state, vec![])));
+        let shown = frame(&mut state, vec![]);
+        let at = |shown: &[(String, Pos2)], name: &str| shown.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {shown:?}")).1;
+        let (b, c, d) = (at(&shown, "b.rs"), at(&shown, "c.rs"), at(&shown, "d.rs"));
+
+        frame(&mut state, vec![Event::PointerMoved(b), button(b, true)]);
+        assert!(state.win().chosen.is_empty(), "not yet");
+        (0..6).for_each(|_| drop(frame(&mut state, vec![])));
+        assert_eq!(state.win().chosen, ids[1..2]);
+        for (to, chosen) in [(d, &ids[1..4]), (c, &ids[1..3])] {
+            frame(&mut state, vec![Event::PointerMoved(to)]);
+            assert_eq!(state.win().chosen, chosen);
+        }
+        frame(&mut state, vec![button(c, false)]);
+        let shown = frame(&mut state, vec![]);
+        assert_eq!(state.win().active_tab, Some(3), "held and not clicked");
+        assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), ids, "nor dragged");
+        let row = at(&shown, "Close");
+        for pressed in [true, false] {
+            frame(&mut state, vec![Event::PointerMoved(row), button(row, pressed)]);
+        }
+        assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[0], ids[3]]);
+        assert!(state.win().chosen.is_empty());
+
+        (0..5).for_each(|_| drop(frame(&mut state, vec![])));
+        let shown = frame(&mut state, vec![]);
+        let (a, d) = (at(&shown, "a.rs"), at(&shown, "d.rs"));
+        frame(&mut state, vec![Event::PointerMoved(a), button(a, true)]);
+        for step in [10.0, 60.0, d.x - a.x + 40.0] {
+            (0..3).for_each(|_| drop(frame(&mut state, vec![Event::PointerMoved(a + vec2(step, 0.0))])));
+        }
+        frame(&mut state, vec![button(d, false)]);
+        assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[3], ids[0]], "dragged");
+        assert!(state.win().chosen.is_empty());
     }
 }

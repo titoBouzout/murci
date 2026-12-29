@@ -125,6 +125,8 @@ pub const RESET: &str = "\u{e166}"; // undo
 /// One file in the tree.
 pub const FILE: &str = "\u{e873}"; // description
 /// What `ink::linked` hangs on the icon of a symlink.
+pub const SORT: &str = "\u{e164}"; // sort
+pub const PIN: &str = "\u{f10d}"; // push_pin
 pub const LINK: &str = "\u{e250}"; // link
 /// An arrow into a tray: the status line's offer to fetch a language server
 /// this machine does not have.

@@ -186,6 +186,11 @@ pub struct Settings {
     /// found by walking up from the first row on screen — never by scanning
     /// the tree.
     pub tree_sticky_parents: bool,
+    /// What the rows of a folder are in order of.
+    pub tree_order: TreeOrder,
+    pub tree_folders_first: bool,
+    /// `image2` before `image10`.
+    pub tree_natural_numbers: bool,
     /// What the status line shows: see [`StatusItem`].
     pub status_line_number: bool,
     pub status_column_number: bool,
@@ -623,6 +628,9 @@ impl Default for Settings {
             sidebar_visible: true,
             tree_animation: false,
             tree_sticky_parents: true,
+            tree_order: TreeOrder::Name,
+            tree_folders_first: true,
+            tree_natural_numbers: true,
             status_line_number: true,
             status_column_number: true,
             status_selection: true,
@@ -856,6 +864,16 @@ pub enum Background {
 /// Which look is worn.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum TreeOrder {
+    #[default]
+    Name,
+    Extension,
+    /// The last written first.
+    Modified,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Appearance {
     Dark,
     Light,
@@ -1081,6 +1099,11 @@ impl Settings {
     /// are two: the switch itself, and the languages it has been turned off in
     /// (`auto_edits_off`). Resolved once per edit from the name the colourer
     /// reported, which is the same name the status bar and the map's keys use.
+    /// How the folders of the sidebar are listed.
+    pub fn order(&self) -> crate::state::filetree::Order {
+        crate::state::filetree::Order { by: self.tree_order, is_mixed: !self.tree_folders_first, is_by_digit: !self.tree_natural_numbers }
+    }
+
     pub fn auto_edits(&self, syntax: Option<&str>) -> AutoEdits {
         let off = syntax.and_then(|syntax| self.auto_edits_off.get(syntax));
         let on = |name: &str, global: bool| {
@@ -1434,6 +1457,9 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("sidebar_visible", "Show the sidebar. A window where it was shown or hidden by hand keeps its own answer."),
     ("tree_animation", "Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once."),
     ("tree_sticky_parents", "Keep the parent folders of the rows on screen pinned to the top of the sidebar while it scrolls."),
+    ("tree_order", "What the rows of a folder in the sidebar are in order of: \"name\", \"extension\", or \"modified\" for the last written first. The button over the file tree has these too."),
+    ("tree_folders_first", "Show the folders in the sidebar before the files. Off, they are among them."),
+    ("tree_natural_numbers", "Put the numbers in the names in the sidebar in their order, image2 before image10. Off, a digit at a time."),
     ("status_line_number", "Show the number of the line the caret is on, on the status line. Right-click the line to choose."),
     ("status_column_number", "Show the column the caret is in, on the status line."),
     ("status_selection", "Show how many characters are selected, while any are, on the status line."),

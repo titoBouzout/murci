@@ -3501,7 +3501,7 @@
         /// heard of, and a listing is answered after the requests before it.
         fn settle(&mut self) {
             let nowhere = crate::testing::temp_path("settled");
-            self.w.fs.list_dir(nowhere.clone());
+            self.w.fs.list_dir(nowhere.clone(), Default::default());
             self.until("settled", |shown| shown.state.tree_cache.has_listing(&nowhere));
         }
 
@@ -3701,7 +3701,7 @@
         shown.toggle("a");
         shown.until_rows(&["a"]);
         // The watches are off once a listing asked for after them is here.
-        shown.w.fs.list_dir(shown.root.clone());
+        shown.w.fs.list_dir(shown.root.clone(), Default::default());
         while !matches!(shown.rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), Action::DirListed { path, .. } if path == shown.root) {}
         crate::workers::delete::dir_all(&shown.root.join("a/b/gone")).unwrap();
         shown.toggle("a");
@@ -6799,8 +6799,7 @@ delete::file(&a.join("one")).unwrap();
         let written = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab: written, op: EditOp::Paste("hello".into()) }, &w);
 
-        let at = state.win().tabs.iter().position(|t| t.id == keep).unwrap();
-        state.apply(Action::CloseOtherTabs { keep: at, force: false }, &w);
+        state.apply(Action::CloseOtherTabs { keep: vec![keep], force: false }, &w);
 
         let left: Vec<_> = state.win().tabs.iter().map(|t| t.id).collect();
         assert!(left.contains(&keep), "the tab it was told to keep");
@@ -21218,4 +21217,119 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         let mark = crate::workers::fs::mark("{}\n");
         assert!(pump(&mut state, &w, &rx, |state| state.user_marks.get(&link) == Some(&mark)));
         assert!(!state.user_marks.contains_key(&kept));
+    }
+
+    fn strip(state: &AppState) -> Vec<TabId> {
+        state.win().tabs.iter().map(|tab| tab.id).collect()
+    }
+
+    /// As many tabs as there are names, each a file with nothing unsaved.
+    fn with_tabs(names: &[&str]) -> (AppState, Workers, Vec<TabId>) {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        for name in names {
+            state.apply(Action::FileLoaded { path: format!("/tabs/{name}").into(), text: "text".into(), disk: None }, &w);
+        }
+        let ids = strip(&state);
+        (state, w, ids)
+    }
+
+    #[test]
+    fn a_pinned_tab_stays_when_many_are_closed() {
+        let (mut state, w, ids) = with_tabs(&["a", "b", "c", "d"]);
+        let pin = Command::ToggleTabPin;
+        assert_eq!(pin.caption_for(&state, &Target::Tab(1)).as_deref(), Some("Pin"));
+        state.apply(pin.to_action_for(&state, &Target::Tab(1)).unwrap(), &w);
+        assert_eq!(pin.caption_for(&state, &Target::Tab(1)).as_deref(), Some("Unpin"));
+        state.apply(Action::CloseOtherTabs { keep: vec![ids[3]], force: true }, &w);
+        assert_eq!(strip(&state), [ids[1], ids[3]]);
+        assert_eq!(state.win().active_tab, Some(1));
+        state.apply(Action::CloseAllTabs, &w);
+        assert_eq!(strip(&state), [ids[1]]);
+        assert_eq!(state.offers(&Action::CloseAllTabs, None), crate::state::menu::Offer::NotNow);
+
+        // Kept in the session, whether its file has landed or not.
+        let session = state.session();
+        assert!(session.tabs[0].is_pinned);
+        let (w, _rx) = Workers::new();
+        let mut again = AppState::default();
+        again.apply(Action::RestoreSession(Box::new(session)), &w);
+        assert!(again.session().tabs[0].is_pinned, "still on its way");
+        again.apply(Action::FileLoaded { path: "/tabs/b".into(), text: "text".into(), disk: None }, &w);
+        assert!(again.win().tabs[0].is_pinned);
+        // Asked for by itself, it closes.
+        again.apply(Action::NewFile, &w);
+        again.apply(Action::CloseTab(0), &w);
+        assert_eq!(again.win().tabs.len(), 1);
+        assert!(!again.win().tabs[0].is_pinned);
+    }
+
+    #[test]
+    fn what_is_done_to_tabs_chosen_together_is_done_to_all() {
+        let (mut state, w, ids) = with_tabs(&["a", "b", "c", "d", "e"]);
+        let choose = |state: &mut AppState, tabs: &[TabId]| state.apply(Action::ChooseTabs(tabs.to_vec()), &w);
+        choose(&mut state, &[ids[1], ids[3]]);
+        assert_eq!(state.win().tab_target(0), Target::Tab(0), "one that is not among them is alone");
+        let target = state.win().tab_target(3);
+        for command in [Command::CloneTab, Command::SaveAs, Command::Reveal] {
+            assert!(command.to_action_for(&state, &target).is_none(), "{command:?}");
+        }
+        state.apply(Command::ToggleTabPin.to_action_for(&state, &target).unwrap(), &w);
+        assert!(state.are_pinned(&[ids[1], ids[3]]) && !state.are_pinned(&[ids[0], ids[1]]));
+
+        // Dragged along the strip, the others come to it, in their order.
+        state.apply(Action::MoveTab { from: 1, to: 4 }, &w);
+        state.apply(Action::GatherTabs(4), &w);
+        assert_eq!(strip(&state), [ids[0], ids[2], ids[4], ids[1], ids[3]]);
+        assert_eq!(state.active_tab_id(), Some(ids[1]));
+
+        // Unsaved work in one of them is asked about before any closes.
+        state.apply(Action::Edit { tab: ids[3], op: EditOp::Insert("x".into()) }, &w);
+        // A key is about them all with one of them in front.
+        state.apply(Command::CloseTab.to_action(&state).unwrap(), &w);
+        assert_eq!(state.win().tabs.len(), 5);
+        assert!(state.win().dialog.is_some());
+        state.apply(Action::AnswerDialog(1), &w);
+        assert_eq!(strip(&state), [ids[0], ids[2], ids[4]]);
+        assert!(state.win().chosen.is_empty());
+
+        // To a window of their own, but for all there are.
+        choose(&mut state, &[ids[0], ids[2], ids[4]]);
+        assert!(Command::TearOffTab.to_action_for(&state, &state.win().tab_target(0)).is_none());
+        choose(&mut state, &[ids[0], ids[4]]);
+        let first = state.win().id;
+        state.apply(Command::TearOffTab.to_action_for(&state, &state.win().tab_target(0)).unwrap(), &w);
+        assert_eq!((strip(&state), state.win().active_tab), (vec![ids[0], ids[4]], Some(0)));
+        // And back, dragged.
+        choose(&mut state, &[ids[0], ids[4]]);
+        state.apply(Action::DropTab(1), &w);
+        state.apply(Action::TakeDropped(first), &w);
+        assert_eq!(state.windows().len(), 1, "the window left empty is gone");
+        assert_eq!(strip(&state), [ids[2], ids[0], ids[4]]);
+        choose(&mut state, &[ids[0], ids[4]]);
+        state.apply(Action::SelectTab(0), &w);
+        assert!(state.win().chosen.is_empty(), "a tab clicked is chosen alone");
+    }
+
+    /// The rows follow the order asked for, a listing already on its way in the
+    /// one before included.
+    #[test]
+    fn the_sidebar_is_listed_again_in_another_order() {
+        let root = crate::testing::temp_root().join(format!("te-reorder-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.rs", "c.rs"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let names = |state: &AppState| -> Vec<String> {
+            state.tree_cache.listing(&root).map(|listing| listing.entries.iter().map(|entry| entry.name.clone()).collect()).unwrap_or_default()
+        };
+        state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+        state.apply(Command::TreeOrder(crate::user::settings::TreeOrder::Extension).to_action(&state).unwrap(), &w);
+        assert!(pump(&mut state, &w, &rx, |state| names(state) == ["b.rs", "c.rs", "a.txt"]), "{:?}", names(&state));
+        state.apply(Action::SetTreeOrder(crate::user::settings::TreeOrder::Name), &w);
+        assert!(pump(&mut state, &w, &rx, |state| names(state) == ["a.txt", "b.rs", "c.rs"]), "{:?}", names(&state));
+        let _ = crate::workers::delete::dir_all(&root);
     }

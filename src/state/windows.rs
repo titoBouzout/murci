@@ -18,6 +18,7 @@ impl AppState {
         let id = self.next_tab();
         let mut view = self.new_view(doc);
         let mut was_at = None;
+        let mut is_pinned = false;
         // A tab coming back — from the session, or from "reopen closed tab" —
         // is put back where it was looking. Taken, not read: the next tab onto
         // the same file is a new view and starts where a new view starts.
@@ -32,6 +33,7 @@ impl AppState {
                 .flatten();
             let reopening = self.reopening.remove(&(self.window, path));
             was_at = reopening.as_ref().and_then(|reopening| reopening.at);
+            is_pinned = reopening.as_ref().is_some_and(|reopening| reopening.is_pinned);
             if let Some(session) = reopening.map(|reopening| reopening.view).or(remembered)
                 && let Some(document) = self.docs.get(doc)
             {
@@ -51,6 +53,7 @@ impl AppState {
             Tab {
                 id,
                 content: Box::new(EditorTab { chrome: Chrome::FULL }),
+                is_pinned,
             },
         );
         self.win_mut().active_tab = Some(at);
@@ -79,6 +82,40 @@ impl AppState {
         self.window = to;
         self.win_mut().tabs.push(tab);
         self.win_mut().active_tab = Some(0);
+    }
+
+    /// The same for several, in their order, with the first in front.
+    pub(super) fn tabs_to_new_window(&mut self, tabs: &[TabId], w: &Workers) {
+        let Some((window, index)) = tabs.first().and_then(|first| self.locate_view(*first)) else { return };
+        self.window = window;
+        self.tab_to_new_window(index, w);
+        let to = self.window;
+        for tab in &tabs[1..] {
+            self.move_view_to_window(*tab, to, w);
+        }
+        self.window = to;
+        self.win_mut().active_tab = Some(0);
+    }
+
+    /// Bring the tabs chosen with one that was dragged along the strip to it, in
+    /// the order they were chosen in.
+    pub(super) fn gather_tabs(&mut self, index: usize) {
+        let chosen = self.win().chosen_with(index);
+        let front = self.win().active_tab_id();
+        let win = self.win_mut();
+        let is_chosen = |tab: &Tab| chosen.contains(&tab.id);
+        let at = win.tabs[..index.min(win.tabs.len())].iter().filter(|tab| !is_chosen(tab)).count();
+        let (mut held, mut rest): (Vec<Tab>, Vec<Tab>) = win.tabs.drain(..).partition(is_chosen);
+        held.sort_by_key(|tab| chosen.iter().position(|id| *id == tab.id));
+        rest.splice(at..at, held);
+        win.tabs = rest;
+        win.active_tab = front.and_then(|id| win.tabs.iter().position(|tab| tab.id == id));
+    }
+
+    pub(super) fn pin_tabs(&mut self, tabs: &[TabId], is_pinned: bool) {
+        for tab in self.windows.iter_mut().flat_map(|win| &mut win.tabs).filter(|tab| tabs.contains(&tab.id)) {
+            tab.is_pinned = is_pinned;
+        }
     }
 
     /// Has this window's active tab anywhere to go if it is let go of outside?
@@ -949,10 +986,11 @@ impl AppState {
                         self.close_popups_from(0, w);
                     }
                     self.win_mut().active_tab = Some(index);
+                    self.win_mut().chosen.clear();
                 }
     }
 
-    pub(super) fn close_other_tabs(&mut self, keep: usize, force: bool, w: &Workers) {
+    pub(super) fn close_other_tabs(&mut self, keep: &[TabId], force: bool, w: &Workers) {
                 // Back to front: closing shifts every later index. Without
                 // `force` a tab whose work would be lost stays — "close others"
                 // is a tidying gesture, not a way to lose work.
@@ -963,10 +1001,10 @@ impl AppState {
                 // second view of a rope another tab still shows loses nothing
                 // either. Both used to survive a tidy-up that was asked to take
                 // them, and the second one left the thing being tidied behind.
-                let keep_id = self.win().tabs.get(keep).map(|t| t.id);
+                let front = self.win().active_tab_id().filter(|front| keep.contains(front)).or(keep.first().copied());
                 for index in (0..self.win().tabs.len()).rev() {
-                    let id = self.win().tabs[index].id;
-                    if Some(id) == keep_id {
+                    let Tab { id, is_pinned, .. } = self.win().tabs[index];
+                    if is_pinned || keep.contains(&id) {
                         continue;
                     }
                     if !force && self.would_lose_work(id) {
@@ -974,32 +1012,35 @@ impl AppState {
                     }
                     self.close_tab(index, w);
                 }
-                self.win_mut().active_tab = keep_id.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
+                self.win_mut().active_tab = front.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
     }
 
     pub(super) fn close_all_tabs(&mut self, w: &Workers) {
-                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
+        let tabs = self.win().tabs.iter().filter(|tab| !tab.is_pinned).map(|tab| tab.id).collect();
+        self.close_tabs(tabs, w);
+    }
+
+    pub(super) fn close_tabs(&mut self, views: Vec<TabId>, w: &Workers) {
                 let mut at_risk: Vec<String> =
                     self.work_lost(&views).into_iter().filter_map(|doc| self.docs.get(doc)).map(|doc| doc.title()).collect();
                 at_risk.sort();
                 if at_risk.is_empty() {
-                    self.apply(Action::CloseAllTabsNow { save: false }, w);
+                    self.apply(Action::CloseTabsNow { tabs: views, save: false }, w);
                     return;
                 }
                 let mut question = dialog::Dialog::confirm(
                     "Unsaved changes",
                     "Save the changes to these before closing them?",
-                    dialog::Button::new("Save", Action::CloseAllTabsNow { save: true }),
+                    dialog::Button::new("Save", Action::CloseTabsNow { tabs: views.clone(), save: true }),
                 )
                 .about(at_risk);
-                question.buttons.insert(1, dialog::Button::new("Don't Save", Action::CloseAllTabsNow { save: false }));
+                question.buttons.insert(1, dialog::Button::new("Don't Save", Action::CloseTabsNow { tabs: views, save: false }));
                 question.default = 0;
                 question.cancel = 2;
                 self.ask(question);
     }
 
-    pub(super) fn close_all_tabs_now(&mut self, save: bool, w: &Workers) {
-                let views: Vec<TabId> = self.win().tabs.iter().map(|tab| tab.id).collect();
+    pub(super) fn close_tabs_now(&mut self, views: Vec<TabId>, save: bool, w: &Workers) {
                 for view in views {
                     // The last of its views: closing the clones before it is
                     // what makes it the last, so it is asked as each goes.
@@ -1034,14 +1075,12 @@ impl AppState {
     }
 
     pub(super) fn drop_tab(&mut self, index: usize) {
-                let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
-                    return;
-                };
-                if !self.tab_can_leave() {
+                let tabs = self.win().chosen_with(index);
+                if tabs.is_empty() || !self.tab_can_leave() {
                     return;
                 }
                 self.pending_drop = Some(PendingDrop {
-                    what: Dropped::Tab(view),
+                    what: Dropped::Tabs(tabs),
                     from: self.win().id,
                     at: std::time::Instant::now(),
                     at_top: self.carried_to_top(),
@@ -1067,7 +1106,11 @@ impl AppState {
                     return;
                 }
                 match drop.what {
-                    Dropped::Tab(view) => self.move_view_to_window(view, to, w),
+                    Dropped::Tabs(tabs) => {
+                        for tab in tabs {
+                            self.move_view_to_window(tab, to, w);
+                        }
+                    }
                     Dropped::Paths(paths) => self.take_paths(paths, to, w),
                 }
     }
@@ -1081,18 +1124,17 @@ impl AppState {
                 let Some(drop) = self.pending_drop.take() else { return };
                 let like = self.win_by(drop.from).map(|win| win.geometry).unwrap_or_default();
                 match drop.what {
-                    Dropped::Tab(view) => {
-                        let Some((window, index)) = self.locate_view(view) else {
+                    Dropped::Tabs(tabs) => {
+                        let Some((window, _)) = tabs.first().and_then(|first| self.locate_view(*first)) else {
                             return;
                         };
                         // A window whose only tab was dropped on the desktop
                         // would be an empty shell and a new window saying the
                         // same thing.
-                        if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
+                        if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) <= tabs.len() {
                             return;
                         }
-                        self.window = window;
-                        self.tab_to_new_window(index, w);
+                        self.tabs_to_new_window(&tabs, w);
                     }
                     // Rows dropped where no window is: a window is what they
                     // were dropped *into*, so one is opened for them. The same

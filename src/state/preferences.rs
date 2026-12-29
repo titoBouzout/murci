@@ -959,6 +959,10 @@ impl AppState {
     /// it, so the nearest entry at or before the path is the only one that can
     /// contain it. The same trick [`crate::state::filetree::FileTree::targets`]
     /// is sorted for.
+    pub fn is_unsaved(&self, path: &Path) -> bool {
+        self.docs.values().any(|doc| doc.path.as_deref() == Some(path) && doc.is_dirty())
+    }
+
     pub fn is_cut(&self, path: &Path) -> bool {
         let at = self.cut.partition_point(|cut| cut.as_path() <= path);
         self.cut

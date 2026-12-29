@@ -519,8 +519,8 @@ struct PendingDrop {
 /// two gestures that resemble each other.
 #[derive(Clone, PartialEq, Debug)]
 enum Dropped {
-    /// A tab, by its view: the same carets, selection and scroll arrive with it.
-    Tab(TabId),
+    /// Tabs, by their views: the same carets, selection and scroll arrive with them.
+    Tabs(Vec<TabId>),
     /// Rows out of the file tree. A folder becomes a root of the sidebar it
     /// lands in and a file is opened there — which is what those two things
     /// already mean in a window, so a drop is not a third meaning.
@@ -621,6 +621,7 @@ struct Saving {
 struct Reopening {
     view: session::ViewSession,
     at: Option<usize>,
+    is_pinned: bool,
 }
 
 /// Text a session kept for a file, and the mark of what that file held then.
@@ -2516,6 +2517,16 @@ impl AppState {
         }
     }
 
+    /// The folders on screen are listed again when their order is another. What
+    /// is on its way in the old one is asked for once more as it lands.
+    fn sync_tree_order(&mut self, w: &Workers) {
+        let order = self.settings().order();
+        if self.tree_cache.order != order {
+            self.tree_cache.order = order;
+            self.list_shown(|_| true, w);
+        }
+    }
+
     /// These were just opened: watched first, so nothing falls between, and
     /// listed with the open folders in them, which nobody watched until now.
     fn opened_dirs(&mut self, opened: &[PathBuf], w: &Workers) {
@@ -2870,6 +2881,7 @@ impl AppState {
             }
             self.note_pane(pane);
             self.windows.iter_mut().for_each(Window::note_visit);
+            self.sync_tree_order(w);
             self.settle_signature(w);
             // A caret that went into lines of a file not open yet opens it,
             // so typing there has a buffer to land in.
@@ -2978,6 +2990,9 @@ impl AppState {
                 self.set_status(format!("scroll past end {}", if on { "on" } else { "off" }));
             }
             Action::SetStickyHeaderLines { view, lines } => self.set_sticky_header_lines(view, lines),
+            Action::SetTreeOrder(order) => self.settings_mut().tree_order = order,
+            Action::ToggleTreeFoldersFirst => self.settings_mut().tree_folders_first ^= true,
+            Action::ToggleTreeNumbers => self.settings_mut().tree_natural_numbers ^= true,
             Action::ToggleTreeStickyParents => {
                 self.settings_mut().tree_sticky_parents = !self.settings().tree_sticky_parents;
                 let on = self.settings().tree_sticky_parents;
@@ -3174,9 +3189,15 @@ impl AppState {
                 self.close_last_tab(index, w);
             }
             Action::SaveAndCloseView(view) => self.save_and_close_view(view, w),
-            Action::CloseOtherTabs { keep, force } => self.close_other_tabs(keep, force, w),
+            Action::CloseOtherTabs { keep, force } => self.close_other_tabs(&keep, force, w),
             Action::CloseAllTabs => self.close_all_tabs(w),
-            Action::CloseAllTabsNow { save } => self.close_all_tabs_now(save, w),
+            Action::CloseTabs(tabs) => self.close_tabs(tabs, w),
+            Action::CloseTabsNow { tabs, save } => self.close_tabs_now(tabs, save, w),
+            Action::PinTabs { tabs, is_pinned } => self.pin_tabs(&tabs, is_pinned),
+            Action::ChooseTabs(tabs) => self.win_mut().chosen = tabs,
+            Action::GatherTabs(index) => self.gather_tabs(index),
+            Action::TabsToNewWindow(tabs) => self.tabs_to_new_window(&tabs, w),
+            Action::Each(actions) => actions.into_iter().for_each(|action| self.apply(action, w)),
             Action::SaveTab { index, format } => self.save_tab(index, w, false, format),
             Action::SaveAllTabs => self.save_all_tabs(w),
             Action::CloneTab(index) => self.clone_tab(index),
@@ -3248,7 +3269,7 @@ impl AppState {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
-                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at) });
+                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at), is_pinned: false });
                     self.open_path(path, w);
                 }
                 // Neither a path nor a command: nothing is ever pushed like
@@ -4073,7 +4094,7 @@ impl AppState {
     /// how the cases that *are* say so.
     fn list_dir(&mut self, dir: PathBuf, w: &Workers) {
         if self.tree_cache.claim(&dir) {
-            w.fs.list_dir(dir);
+            w.fs.list_dir(dir, self.tree_cache.order);
         }
     }
 

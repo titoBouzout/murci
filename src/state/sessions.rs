@@ -193,12 +193,11 @@ impl AppState {
                         // a tab that comes back at the top of the file is a
                         // tab you have to find your place in again.
                         view,
-                        git: None,
-                        find: None,
-                        search: None,
+                        ..Default::default()
                     },
                 ))
             })
+            .map(|(index, tab)| (index, session::TabSession { is_pinned: win.tabs[index].is_pinned, ..tab }))
             .collect();
         // What was typed through a tab of results is in files nothing else
         // shows, and comes back as tabs of those files.
@@ -232,9 +231,7 @@ impl AppState {
                         text: Some(text),
                         disk: document.disk,
                         view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
-                        git: None,
-                        find: None,
-                        search: None,
+                        ..Default::default()
                     },
                 ));
             }
@@ -255,6 +252,7 @@ impl AppState {
                     text: self.restoring.get(path).map(|unsaved| Rope::from_str(&unsaved.text)),
                     disk: self.restoring.get(path).and_then(|unsaved| unsaved.disk),
                     view: self.reopening.get(&(win.id, path.clone())).map(|reopening| reopening.view.clone()).unwrap_or_default(),
+                    is_pinned: self.reopening.get(&(win.id, path.clone())).is_some_and(|reopening| reopening.is_pinned),
                     ..session::TabSession::default()
                 },
             ));
@@ -566,12 +564,16 @@ impl AppState {
             for tab in window.tabs {
                 let before = self.win().tabs.len();
                 let path = tab.path.clone();
+                let is_pinned = tab.is_pinned;
                 self.restore_tab(tab, w);
                 let restored = match (self.win().tabs.len() > before, self.win().active_tab_id(), path) {
                     (true, Some(id), _) => Restored::Tab(id),
                     (_, _, Some(path)) => Restored::Path(path),
                     _ => Restored::Missing,
                 };
+                if let Restored::Tab(id) = restored {
+                    self.pin_tabs(&[id], is_pinned);
+                }
                 self.win_mut().pending_order.push(restored);
             }
         }
@@ -627,7 +629,7 @@ impl AppState {
                         self.senders.insert(path.clone(), sender);
                     }
                     // Two tabs of one window onto one file come back as one, the first.
-                    self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None });
+                    self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None, is_pinned: tab.is_pinned });
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
                 match tab.text {

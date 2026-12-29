@@ -82,7 +82,7 @@ impl WatchScope {
 }
 
 pub enum FsRequest {
-    ListDir(PathBuf),
+    ListDir(PathBuf, crate::state::filetree::Order),
     /// Every folder inside this one: the user folder, which is followed whole.
     FoldersIn(PathBuf),
     /// Read a file into a tab. `binary` says whether a file with a NUL in it
@@ -328,8 +328,8 @@ impl Drop for Quiet {
 }
 
 impl FsHandle {
-    pub fn list_dir(&self, path: PathBuf) {
-        let _ = self.tree.send(FsRequest::ListDir(path));
+    pub fn list_dir(&self, path: PathBuf, order: crate::state::filetree::Order) {
+        let _ = self.tree.send(FsRequest::ListDir(path, order));
     }
     /// Answered once what was asked to be watched before it is.
     pub fn folders_in(&self, root: PathBuf) {
@@ -839,7 +839,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                         lanes.send_all(|| FsRequest::Quiet(None));
                     }
                 }
-                FsRequest::ListDir(path) => lanes.send(disk_of(&path), FsRequest::ListDir(path)),
+                FsRequest::ListDir(path, order) => lanes.send(disk_of(&path), FsRequest::ListDir(path, order)),
                 FsRequest::FoldersIn(root) => lanes.send(disk_of(&root), FsRequest::FoldersIn(root)),
                 FsRequest::GitHead(dir) => lanes.send(disk_of(&dir), FsRequest::GitHead(dir)),
                 FsRequest::FindProject { path, language } => lanes.send(disk_of(&path), FsRequest::FindProject { path, language }),
@@ -1274,7 +1274,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // Fold in everything already queued: a burst that names the same
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
-        let mut listings: Vec<PathBuf> = Vec::new();
+        let mut listings: Vec<(PathBuf, crate::state::filetree::Order)> = Vec::new();
         let mut within: Option<PathBuf> = None;
         // Dropped, which is the answer, once this burst is through.
         let mut quieted: Vec<Sender<()>> = Vec::new();
@@ -1285,11 +1285,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         let _taken = Taken(&load, batch.len());
         for req in batch {
             match req {
-                FsRequest::ListDir(path) => {
-                    if !listings.contains(&path) {
-                        listings.push(path);
-                    }
-                }
+                FsRequest::ListDir(path, order) => match listings.iter_mut().find(|(asked, _)| *asked == path) {
+                    Some((_, wanted)) => *wanted = order,
+                    None => listings.push((path, order)),
+                },
                 FsRequest::FoldersIn(root) => within = Some(root),
                 FsRequest::Watch { scope, dirs, files } => {
                     if scope == WatchScope::Docs {
@@ -1402,7 +1401,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             }
             let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
             let _turn = take(&turn);
-            for path in &listings {
+            for (path, _) in &listings {
                 checker.catch_up(path);
             }
             checker.want(&wanted.whole, &wanted.files);
@@ -1410,10 +1409,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 checker.hurry();
             }
         }
-        for path in listings {
+        for (path, order) in listings {
             let listing = {
                 let _turn = take(&turn);
-                list_dir(&path)
+                list_dir(&path, order)
             };
             let _ = actions.send(Action::DirListed { path, listing });
         }
@@ -1634,7 +1633,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     let _ = arrived.send(());
                 }
                 // Listings and watches belong to the tree thread.
-                FsRequest::ListDir(_)
+                FsRequest::ListDir(..)
                 | FsRequest::FoldersIn(_)
                 | FsRequest::Watch { .. }
                 | FsRequest::Rewatch
@@ -2270,19 +2269,53 @@ fn name_order(name: &str) -> (String, String) {
     (crate::state::haystack::order(&name).0.into_owned(), name)
 }
 
+/// What puts an entry in its place in a folder, ending in its name.
+type Standing = (bool, std::cmp::Reverse<Option<std::time::SystemTime>>, String, (String, String));
+
+fn place_in(entry: &FsEntry, written: Option<std::time::SystemTime>, order: crate::state::filetree::Order) -> Standing {
+    use crate::user::settings::TreeOrder;
+    // A folder has no extension: what is after its dot is its name.
+    let extension = match order.by {
+        TreeOrder::Extension if !entry.is_dir => Path::new(&entry.name).extension().map(|ending| ending.to_string_lossy().to_lowercase()),
+        _ => None,
+    };
+    let (folded, name) = name_order(&entry.name);
+    let folded = if order.is_by_digit { folded } else { with_numbers(&folded) };
+    (!order.is_mixed && !entry.is_dir, std::cmp::Reverse(written), extension.unwrap_or_default(), (folded, name))
+}
+
+/// A name whose numbers compare as numbers: each with how long it is before it,
+/// where a digit was, so it stays between what digits are between.
+fn with_numbers(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut rest = name;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, from) = rest.split_at(at);
+        let (digits, after) = from.split_at(from.find(|c: char| !c.is_ascii_digit()).unwrap_or(from.len()));
+        let number = digits.trim_start_matches('0');
+        out.push_str(before);
+        out.push('0');
+        out.extend(char::from_u32(number.len() as u32 + 1));
+        out.push_str(number);
+        rest = after;
+    }
+    out + rest
+}
+
 /// One directory, everything in it. A plain `read_dir`, deliberately: the
 /// sidebar shows the filesystem, not a filtered view of it — no hidden-file
 /// rule, no `.gitignore`, no `.git` special case. Beyond being what the user
 /// asked to see, it is also the cheap way to answer: an ignore-aware walk
 /// reads and compiles the ignore files of every parent directory on *every*
 /// listing, to decide something the sidebar does not act on.
-fn list_dir(dir: &Path) -> DirListing {
+fn list_dir(dir: &Path, order: crate::state::filetree::Order) -> DirListing {
+    use crate::user::settings::TreeOrder;
     let mut entries = Vec::new();
     let reader = match crate::disk::listed(dir) {
         Ok(reader) => reader,
         Err(e) => {
             return DirListing {
-                entries,
+                entries: Vec::new(),
                 is_link: dir.is_symlink(),
                 error: Some(match e.kind() {
                     std::io::ErrorKind::NotFound => Unlisted::Missing,
@@ -2303,17 +2336,18 @@ fn list_dir(dir: &Path) -> DirListing {
         } else {
             kind.is_some_and(|k| k.is_dir())
         };
-        entries.push(std::sync::Arc::new(FsEntry {
-            path: dir.join(&name),
-            name: name.to_string_lossy().into_owned(),
-            is_dir,
-            is_link,
-        }));
+        // One more look at each, and only for who wants to know.
+        let written = match order.by {
+            TreeOrder::Modified => entry.metadata().and_then(|meta| meta.modified()).ok(),
+            _ => None,
+        };
+        let entry = FsEntry { path: dir.join(&name), name: name.to_string_lossy().into_owned(), is_dir, is_link };
+        // Worked out once a name, and not once a comparison.
+        entries.push((place_in(&entry, written, order), std::sync::Arc::new(entry)));
     }
 
-    // Directories first, then case-insensitive by name.
-    // Cached, so a name is folded once and not once a comparison.
-    entries.sort_by_cached_key(|entry| (!entry.is_dir, name_order(&entry.name)));
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let entries = entries.into_iter().map(|(_, entry)| entry).collect();
 
     DirListing {
         entries,
@@ -3901,9 +3935,9 @@ mod tests {
         on.fs.git_head(on.dead.clone());
         // In its own round, so the branch is what the disk is at.
         on.until(|action| matches!(action, Action::Status(_)));
-        on.fs.list_dir(on.dead.clone());
+        on.fs.list_dir(on.dead.clone(), Default::default());
         on.fs.watch(WatchScope::Tree, vec![on.live.clone(), on.dead.clone()], Vec::new());
-        on.fs.list_dir(on.live.clone());
+        on.fs.list_dir(on.live.clone(), Default::default());
         let listed = |action: &Action, wanted: &Path| matches!(action, Action::DirListed { path, .. } if path == wanted);
         let seen = on.until(|action| listed(action, &on.live));
         assert!(!seen.iter().any(|action| listed(action, &on.dead)));
@@ -4020,7 +4054,7 @@ mod tests {
         let fs = spawn_checked(actions);
         fs.attend(false);
         fs.watch(WatchScope::Tree, vec![root.clone()], Vec::new());
-        fs.list_dir(root.clone());
+        fs.list_dir(root.clone(), Default::default());
         while !matches!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Action::DirListed { .. }) {}
         // Whether the file was heard of in this long.
         let heard = |wait: Duration| {
@@ -4916,6 +4950,28 @@ mod tests {
         let _ = delete::dir_all(&root);
     }
 
+    #[test]
+    fn a_folder_is_listed_in_the_order_asked_for() {
+        use crate::state::filetree::Order;
+        use crate::user::settings::TreeOrder;
+        let root = crate::testing::temp_root().join(format!("te-order-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("lib.d")).unwrap();
+        let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        for (at, name) in ["image10.png", "image2.png", "Image1.rs", "zeta", "image02.txt"].into_iter().enumerate() {
+            let file = std::fs::File::create(root.join(name)).unwrap();
+            file.set_modified(start + Duration::from_secs(at as u64)).unwrap();
+        }
+        let names = |order: Order| list_dir(&root, order).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>().join(" ");
+        let by = |by: TreeOrder| Order { by, ..Default::default() };
+        assert_eq!(names(Order::default()), "lib.d Image1.rs image2.png image02.txt image10.png zeta");
+        assert_eq!(names(Order { is_by_digit: true, ..Default::default() }), "lib.d image02.txt Image1.rs image10.png image2.png zeta");
+        assert_eq!(names(Order { is_mixed: true, ..Default::default() }), "Image1.rs image2.png image02.txt image10.png lib.d zeta");
+        assert_eq!(names(by(TreeOrder::Extension)), "lib.d zeta image2.png image10.png Image1.rs image02.txt");
+        assert_eq!(names(by(TreeOrder::Modified)), "lib.d image02.txt zeta Image1.rs image2.png image10.png");
+        let _ = delete::dir_all(&root);
+    }
+
     /// The sidebar shows the filesystem, not a filtered view of it: a folder
     /// its parent's `.gitignore` excludes still lists its children, or an
     /// expanded row looks empty while holding a whole project.
@@ -4929,12 +4985,12 @@ mod tests {
         std::fs::write(root.join("projects/.hidden"), "").unwrap();
         std::fs::write(root.join("visible.rs"), "").unwrap();
 
-        let mut names: Vec<String> = list_dir(&root).entries.iter().map(|e| e.name.clone()).collect();
+        let mut names: Vec<String> = list_dir(&root, Default::default()).entries.iter().map(|e| e.name.clone()).collect();
         names.sort();
         assert_eq!(names, [".git", ".gitignore", "projects", "visible.rs"]);
 
         // And inside the ignored folder, which is where the empty row was.
-        let mut names: Vec<String> = list_dir(&root.join("projects"))
+        let mut names: Vec<String> = list_dir(&root.join("projects"), Default::default())
             .entries
             .iter()
             .map(|e| e.name.clone())
@@ -5111,8 +5167,8 @@ mod tests {
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(root.join("real.rs"), root.join("link.rs")).unwrap();
 
-        assert!(!list_dir(&root).is_link && list_dir(&root.join("link")).is_link, "a root learns it from its own");
-        let mut entries = list_dir(&root).entries;
+        assert!(!list_dir(&root, Default::default()).is_link && list_dir(&root.join("link"), Default::default()).is_link, "a root learns it from its own");
+        let mut entries = list_dir(&root, Default::default()).entries;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         let seen: Vec<(&str, bool, bool)> = entries
             .iter()

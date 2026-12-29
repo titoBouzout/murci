@@ -26,6 +26,15 @@
   // Keep the parent folders of the rows on screen pinned to the top of the sidebar while it scrolls.
   "tree_sticky_parents": true,
 
+  // What the rows of a folder in the sidebar are in order of: "name", "extension", or "modified" for the last written first. The button over the file tree has these too.
+  "tree_order": "name",
+
+  // Show the folders in the sidebar before the files. Off, they are among them.
+  "tree_folders_first": true,
+
+  // Put the numbers in the names in the sidebar in their order, image2 before image10. Off, a digit at a time.
+  "tree_natural_numbers": true,
+
   // Show the number of the line the caret is on, on the status line. Right-click the line to choose.
   "status_line_number": true,
 

@@ -18,6 +18,8 @@ pub struct Tab {
     /// An immutable descriptor. All mutable view state lives in `AppState.views`,
     /// which is what keeps the render pass a pure function.
     pub content: Box<dyn TabContent>,
+    /// Kept by what closes many tabs at once.
+    pub is_pinned: bool,
 }
 
 /// One insertion point and the anchor its selection grew from. A view holds a

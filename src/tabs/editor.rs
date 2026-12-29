@@ -1424,7 +1424,7 @@ fn draw(
     if let Some(pos) = caret {
         ui.data_mut(|d| d.insert_temp(menu_at, pos));
     }
-    crate::ui::context_menu::attach(state, &response, menu, target, under, &mut actions);
+    crate::ui::context_menu::attach(state, &response, menu, target, under.map(crate::ui::context_menu::Asked::ByKey), &mut actions);
 
     // And not while the *sidebar* has the keyboard: the tree's map claims the
     // chords it wants, but a letter is not a chord — held on to here it would

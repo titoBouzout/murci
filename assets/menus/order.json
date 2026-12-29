@@ -1,0 +1,8 @@
+[
+  { "caption": "By Name", "command": "tree_order", "args": { "by": "name" } },
+  { "caption": "By Extension", "command": "tree_order", "args": { "by": "extension" } },
+  { "caption": "By Date, Newest First", "command": "tree_order", "args": { "by": "modified" } },
+  { "caption": "-" },
+  { "caption": "Folders First", "command": "toggle_tree_folders_first" },
+  { "caption": "Numbers in Order (2 Before 10)", "command": "toggle_tree_natural_numbers" }
+]

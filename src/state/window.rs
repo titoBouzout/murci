@@ -251,6 +251,9 @@ pub struct Window {
     /// where every other window reads them from — which is what makes a
     /// change in here visible everywhere the moment it is made.
     pub settings: Option<crate::state::settings_page::SettingsPage>,
+    /// The tabs chosen together, as they stand in the strip: what is done to one
+    /// of them from its menu, or by dragging it, is done to all.
+    pub chosen: Vec<TabId>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -259,10 +262,33 @@ pub struct Window {
     pub tab_scroll: f32,
 }
 
+impl crate::state::AppState {
+    /// Whether every one of these tabs is pinned.
+    pub fn are_pinned(&self, tabs: &[TabId]) -> bool {
+        self.win().tabs.iter().filter(|tab| tabs.contains(&tab.id)).all(|tab| tab.is_pinned)
+    }
+}
+
 impl Window {
     /// Whether a view is a page about a row of this window's completions.
     pub fn has_page(&self, view: TabId) -> bool {
         self.completion.as_ref().is_some_and(|list| list.pages().any(|page| page == view))
+    }
+
+    /// The tabs a gesture on this one is about: those chosen with it, or itself.
+    pub fn chosen_with(&self, index: usize) -> Vec<TabId> {
+        let Some(id) = self.tabs.get(index).map(|tab| tab.id) else { return Vec::new() };
+        match self.chosen.contains(&id) {
+            true => self.chosen.clone(),
+            false => vec![id],
+        }
+    }
+
+    /// What a menu on this tab is about.
+    pub fn tab_target(&self, index: usize) -> crate::keymap::command::Target {
+        use crate::keymap::command::Target;
+        let tabs = self.chosen_with(index);
+        if tabs.len() > 1 { Target::Tabs(tabs) } else { Target::Tab(index) }
     }
 
     /// Notice which tab is in front.
@@ -279,6 +305,7 @@ impl Window {
         let was_in_front = self.active_tab == Some(index);
         let tab = self.tabs.remove(index);
         self.visited.retain(|id| *id != tab.id);
+        self.chosen.retain(|id| *id != tab.id);
         let last_used = self.visited.iter().rev().find_map(|id| self.tabs.iter().position(|tab| tab.id == *id));
         if let Some(at) = last_used.filter(|_| was_in_front && to_last_used) {
             self.active_tab = Some(at);
@@ -314,6 +341,7 @@ impl Window {
             labels_from: 0,
             active_tab: None,
             visited: Vec::new(),
+            chosen: Vec::new(),
             popups: Vec::new(),
             tree: FileTree::default(),
             sidebar: Default::default(),

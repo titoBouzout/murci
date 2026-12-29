@@ -15,6 +15,16 @@ pub struct FsEntry {
     pub is_link: bool,
 }
 
+/// How a folder is listed. The default is what the settings start as.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub by: crate::user::settings::TreeOrder,
+    /// Folders are among the files, not before them.
+    pub is_mixed: bool,
+    /// `image10` before `image2`.
+    pub is_by_digit: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirListing {
     /// Shared with the rows drawn from them, which are laid out again whenever
@@ -99,6 +109,8 @@ pub struct TreeCache {
     /// shows are derived from this and from that window's own `FileTree`, and
     /// they are rebuilt when one of the two moves rather than every frame.
     rev: u64,
+    /// What the listings are asked in.
+    pub order: Order,
 }
 
 impl TreeCache {

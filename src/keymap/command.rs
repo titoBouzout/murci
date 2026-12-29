@@ -21,7 +21,7 @@ use crate::state::tab::{Case, EditOp, Motion, Occurrence, TabId, Transform, Tran
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
-use crate::user::settings::{CaretStyle, StatusItem};
+use crate::user::settings::{CaretStyle, StatusItem, TreeOrder};
 use crate::workers::lsp::{Ask, ServerOp};
 
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
@@ -32,6 +32,8 @@ pub enum Target {
     #[default]
     None,
     Tab(usize),
+    /// Several tabs, chosen together.
+    Tabs(Vec<TabId>),
     /// What was pointed at in the file tree: the whole selection when the click
     /// landed inside it, and just the row otherwise — already collapsed, so a
     /// selected folder stands for everything under it. Commands that can only
@@ -134,6 +136,8 @@ pub enum Command {
     /// Close the other tabs; `force` closes the modified ones too.
     CloseOtherTabs { force: bool },
     CloseAllTabs,
+    /// Keep a tab from what closes many at once, or stop keeping it.
+    ToggleTabPin,
     /// Reopen the file of the tab closed most recently.
     ReopenClosedTab,
     /// A second tab onto the same document.
@@ -320,6 +324,12 @@ pub enum Command {
     /// Keep the folders a sidebar row is inside pinned to the top of the tree
     /// as it scrolls, or let them go.
     ToggleTreeStickyParents,
+    /// What the rows of the file tree are in order of.
+    TreeOrder(TreeOrder),
+    /// Folders before files in it, or among them.
+    ToggleTreeFoldersFirst,
+    /// The numbers in names in their order, or a digit at a time.
+    ToggleTreeNumbers,
     /// Show one of the things on the status line, or leave it out.
     ToggleStatusItem(StatusItem),
     /// What shape the caret is: a line, a block, or a bar underneath.
@@ -900,6 +910,7 @@ impl Command {
                 Command::CloseOtherTabs { force: false },
             ),
             ("Close All Tabs".into(), Command::CloseAllTabs),
+            ("Pin or Unpin Tab".into(), Command::ToggleTabPin),
             ("Reopen Closed Tab".into(), Command::ReopenClosedTab),
             ("Quit".into(), Command::Quit),
             ("Undo".into(), Command::Undo),
@@ -1238,6 +1249,11 @@ impl Command {
                 "Toggle Sticky Folders".into(),
                 Command::ToggleTreeStickyParents,
             ),
+            ("Sort File Tree by Name".into(), Command::TreeOrder(TreeOrder::Name)),
+            ("Sort File Tree by Extension".into(), Command::TreeOrder(TreeOrder::Extension)),
+            ("Sort File Tree by Date".into(), Command::TreeOrder(TreeOrder::Modified)),
+            ("Toggle Folders First in File Tree".into(), Command::ToggleTreeFoldersFirst),
+            ("Toggle Numbers in Order in File Tree".into(), Command::ToggleTreeNumbers),
             ("Caret Thin".into(), Command::CaretStyle(CaretStyle::Thin)),
             ("Caret Line".into(), Command::CaretStyle(CaretStyle::Line)),
             ("Caret Block".into(), Command::CaretStyle(CaretStyle::Block)),
@@ -1387,6 +1403,7 @@ impl Command {
             ("Edit File Tree Menu…".into(), Command::OpenMenu(MenuId::Tree)),
             ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
             ("Edit Status Line Menu…".into(), Command::OpenMenu(MenuId::Status)),
+            ("Edit File Tree Order Menu…".into(), Command::OpenMenu(MenuId::Order)),
         ];
         out.extend(shelf::Choice::ALL.map(|choice| (choice.title().into(), Command::ShelfChoice(choice))));
         out.extend(
@@ -1479,6 +1496,14 @@ impl Command {
     /// says: this replaces the words on two rows with what those two rows are
     /// about to do, and never invents a row or hides one.
     pub fn caption_for(&self, state: &AppState, target: &Target) -> Option<String> {
+        if *self == Command::ToggleTabPin {
+            let tabs = match target {
+                Target::Tabs(tabs) => tabs.clone(),
+                Target::Tab(index) => vec![state.win().tabs.get(*index)?.id],
+                _ => vec![state.win().active_tab_id()?],
+            };
+            return Some(if state.are_pinned(&tabs) { "Unpin" } else { "Pin" }.into());
+        }
         let view = match target {
             // The view that was clicked, which is not always the one that had
             // the keyboard a moment ago.
@@ -1559,6 +1584,9 @@ impl Command {
             }
             Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
             Command::ToggleTreeStickyParents => state.settings().tree_sticky_parents,
+            Command::TreeOrder(order) => state.settings().tree_order == *order,
+            Command::ToggleTreeFoldersFirst => state.settings().tree_folders_first,
+            Command::ToggleTreeNumbers => state.settings().tree_natural_numbers,
             Command::ToggleStatusItem(item) => item.shown(state.settings()),
             Command::CaretStyle(style) => state.settings().caret_style == *style,
             Command::ToggleWordWrap => Self::view_pref(state, view, crate::user::session::ViewPrefs::word_wrap)?,
@@ -1620,6 +1648,7 @@ impl Command {
             "close_other_tabs" => Command::CloseOtherTabs { force: false },
             "close_other_tabs_forced" => Command::CloseOtherTabs { force: true },
             "close_all_tabs" => Command::CloseAllTabs,
+            "toggle_tab_pin" | "pin_tab" => Command::ToggleTabPin,
             "undo_close_tab" | "reopen_closed_tab" => Command::ReopenClosedTab,
             "clone_tab" | "clone" => Command::CloneTab,
             "tear_off_tab" | "move_tab_to_new_window" => Command::TearOffTab,
@@ -1719,6 +1748,14 @@ impl Command {
             "toggle_sticky_folders" | "sticky_folders" | "tree_sticky_parents" => {
                 Command::ToggleTreeStickyParents
             }
+            "tree_order" => Command::TreeOrder(match string("by")?.as_str() {
+                "name" => TreeOrder::Name,
+                "extension" => TreeOrder::Extension,
+                "modified" => TreeOrder::Modified,
+                other => return Err(format!("the file tree has no order called `{other}`")),
+            }),
+            "toggle_tree_folders_first" => Command::ToggleTreeFoldersFirst,
+            "toggle_tree_natural_numbers" => Command::ToggleTreeNumbers,
             "toggle_status_item" => {
                 let wanted = string("item")?;
                 let item = StatusItem::ALL.iter().find(|item| item.name() == wanted);
@@ -2110,6 +2147,7 @@ impl Command {
                 "tree" | "filetree" | "sidebar" => MenuId::Tree,
                 "widget" | "popup" | "tooltip" => MenuId::Widget,
                 "status" | "status_line" => MenuId::Status,
+                "order" => MenuId::Order,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
             "open_default" => {
@@ -2175,10 +2213,43 @@ impl Command {
         self.to_action_for(state, &Target::None)
     }
 
+    /// What this does to several tabs. Nothing, for what is about one alone.
+    fn for_tabs(&self, state: &AppState, tabs: &[TabId]) -> Option<Action> {
+        let places = || tabs.iter().filter_map(|id| state.win().tabs.iter().position(|tab| tab.id == *id));
+        Some(match self {
+            Command::NewFile | Command::ReopenClosedTab | Command::CloseAllTabs | Command::SaveAll => return self.to_action_for(state, &Target::Tab(places().next()?)),
+            Command::CloseTab => Action::CloseTabs(tabs.to_vec()),
+            Command::CloseOtherTabs { force } => Action::CloseOtherTabs { keep: tabs.to_vec(), force: *force },
+            Command::ToggleTabPin => Action::PinTabs { tabs: tabs.to_vec(), is_pinned: !state.are_pinned(tabs) },
+            Command::TearOffTab if places().count() < state.win().tabs.len() => Action::TabsToNewWindow(tabs.to_vec()),
+            // Without a file each would ask where it goes.
+            Command::Save | Command::SaveNoFormat => {
+                let is_due = |index: &usize| state.doc_of(state.win().tabs[*index].id).is_some_and(|doc| doc.path.is_some() && doc.is_dirty());
+                Action::Each(places().filter(is_due).map(|index| Action::SaveTab { index, format: *self == Command::Save }).collect())
+            }
+            Command::Reload => Action::Each(places().map(Action::ReloadTab).collect()),
+            Command::Git(_) => {
+                let paths: Vec<PathBuf> = tabs.iter().filter_map(|tab| state.doc_of(*tab)?.path.clone()).collect();
+                return (!paths.is_empty()).then(|| self.to_action_for(state, &Target::Paths(paths)))?;
+            }
+            _ => return None,
+        })
+    }
+
     /// Resolve against the current state and what was right-clicked. `None`
     /// means "nothing to do right now" — no active tab, no path to act on, or
     /// a deliberately unbound chord.
     pub fn to_action_for(&self, state: &AppState, target: &Target) -> Option<Action> {
+        if let Target::Tabs(tabs) = target {
+            return self.for_tabs(state, tabs);
+        }
+        // With the tab in front among those chosen, a key is about them all.
+        if *target == Target::None
+            && matches!(self, Command::CloseTab | Command::ToggleTabPin | Command::TearOffTab)
+            && let Some(Target::Tabs(tabs)) = state.win().active_tab.map(|index| state.win().tab_target(index))
+        {
+            return self.for_tabs(state, &tabs);
+        }
         // A targeted command falls back to the active tab, so the same entry
         // works from a context menu and from the keyboard.
         let index = match target {
@@ -2326,8 +2397,9 @@ impl Command {
             Command::SaveAs => Action::SaveAs(index?),
             Command::SaveAll => Action::SaveAllTabs,
             Command::CloseTab => Action::CloseTab(index?),
+            Command::ToggleTabPin => Action::PinTabs { tabs: vec![tab?], is_pinned: !state.win().tabs[index?].is_pinned },
             Command::CloseOtherTabs { force } => Action::CloseOtherTabs {
-                keep: index?,
+                keep: vec![tab?],
                 force: *force,
             },
             Command::CloseAllTabs => Action::CloseAllTabs,
@@ -2527,6 +2599,9 @@ impl Command {
             Command::ToggleLineNumbers => Action::ToggleLineNumbers,
             Command::ToggleSmoothScrolling => Action::ToggleSmoothScrolling,
             Command::ToggleTreeStickyParents => Action::ToggleTreeStickyParents,
+            Command::TreeOrder(order) => Action::SetTreeOrder(*order),
+            Command::ToggleTreeFoldersFirst => Action::ToggleTreeFoldersFirst,
+            Command::ToggleTreeNumbers => Action::ToggleTreeNumbers,
             Command::CaretStyle(style) => Action::SetCaretStyle(*style),
             Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),

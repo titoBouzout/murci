@@ -23,6 +23,13 @@ use crate::state::menu::{MenuAbout, Offer};
 use crate::state::AppState;
 use crate::user::menus::{Entry, MenuId};
 
+/// What opens a menu besides a right click, and where.
+pub enum Asked {
+    /// The keyboard goes into it.
+    ByKey(egui::Pos2),
+    ByPointer(egui::Pos2),
+}
+
 /// Attach a menu to a response. Right-click opens it; the actions it produces
 /// come back through the same channel every other widget uses.
 ///
@@ -36,8 +43,8 @@ pub fn attach(
     response: &egui::Response,
     id: MenuId,
     target: Target,
-    // Where a key opens it on this frame, when one did.
-    asked: Option<egui::Pos2>,
+    // What opens it on this frame, when something did.
+    asked: Option<Asked>,
     actions: &mut Vec<Action>,
 ) {
     let popup_id = moved_id(response);
@@ -45,9 +52,15 @@ pub fn attach(
     let mut popup = egui::Popup::context_menu(response).id(popup_id);
     // The pointer has no say in where such a menu stands, until it opens one.
     let stands = popup_id.with("stands");
-    if let Some(at) = asked {
+    if let Some(asked) = asked {
+        let at = match asked {
+            Asked::ByKey(at) => {
+                set_step(ctx);
+                at
+            }
+            Asked::ByPointer(at) => at,
+        };
         ctx.data_mut(|d| d.insert_temp(stands, at));
-        set_step(ctx);
         popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
     } else if response.secondary_clicked() {
         ctx.data_mut(|d| d.remove::<egui::Pos2>(stands));

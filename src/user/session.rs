@@ -272,6 +272,8 @@ pub struct WindowSession {
 pub struct TabSession {
     #[serde(with = "names")]
     pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_pinned: bool,
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,

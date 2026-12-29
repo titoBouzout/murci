@@ -28,23 +28,27 @@ fn name_offset(metrics: &crate::user::theme::Metrics) -> f32 {
 struct Mark {
     glyph: &'static str,
     linked: bool,
+    /// Open here, with changes its file does not have.
+    unsaved: bool,
 }
 
 impl Mark {
-    fn of(entry: &crate::state::filetree::FsEntry, expanded: bool) -> Mark {
+    fn of(entry: &crate::state::filetree::FsEntry, expanded: bool, unsaved: bool) -> Mark {
         use crate::ui::icon;
         let glyph = match (entry.is_dir, expanded) {
             (true, true) => icon::FOLDER_OPEN,
             (true, false) => icon::FOLDER,
             (false, _) => icon::FILE,
         };
-        Mark { glyph, linked: entry.is_link }
+        Mark { glyph, linked: entry.is_link, unsaved }
     }
 
-    fn paint(self, painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, chain: Color32, paper: Color32) {
-        match self.linked {
-            true => ink::linked(painter, center, self.glyph, size, color, chain, paper),
-            false => ink::mark(painter, center, self.glyph, size, color),
+    /// `corner` is the color of what is over the icon: the chain, or the dot.
+    fn paint(self, painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, corner: Color32, paper: Color32) {
+        match (self.unsaved, self.linked) {
+            (true, _) => ink::dotted(painter, center, self.glyph, size, color, corner, paper),
+            (false, true) => ink::linked(painter, center, self.glyph, size, color, corner, paper),
+            (false, false) => ink::mark(painter, center, self.glyph, size, color),
         }
     }
 }
@@ -525,6 +529,7 @@ impl Panel for FileTreePanel {
                     response.hovered(),
                     glow_of(row),
                     unlisted.is_some() || state.is_cut(&row.entry.path),
+                    state.is_unsaved(&row.entry.path),
                     metrics,
                     theme,
                 );
@@ -745,6 +750,7 @@ impl Panel for FileTreePanel {
                         false,
                         glow_of(row),
                         state.is_cut(&row.entry.path),
+                        state.is_unsaved(&row.entry.path),
                         metrics,
                         theme,
                     );
@@ -788,6 +794,7 @@ impl Panel for FileTreePanel {
                         response.hovered(),
                         glow_of(row),
                         state.is_cut(&row.entry.path),
+                        state.is_unsaved(&row.entry.path),
                         metrics,
                         theme,
                     );
@@ -838,6 +845,8 @@ impl Panel for FileTreePanel {
                 [theme.sidebar.gamma_multiply(t), egui::Color32::TRANSPARENT],
             ));
         }
+
+        actions.extend(order_button(state, ui, out.inner_rect, row_h));
 
         // Where the gesture would land if it were let go now. Asked once, and
         // it decides all three things that follow: whether what is being
@@ -1072,6 +1081,18 @@ impl Panel for FileTreePanel {
     }
 }
 
+/// The button that says what the rows are in order of, over the end of the first
+/// one: on a paper of its own, for a name may run under it.
+fn order_button(state: &AppState, ui: &mut egui::Ui, list: egui::Rect, row_h: f32) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let right = list.right() - ui.spacing().scroll.bar_width;
+    let rect = egui::Rect::from_min_max(egui::pos2(right - row_h, list.top()), egui::pos2(right, list.top() + row_h));
+    ui.painter().rect_filled(rect, state.theme().metrics.rounding(state.theme().metrics.row_rounding), state.theme().sidebar);
+    let response = crate::ui::button::icon_at(state, ui, rect, ui.scope_id().with("tree-order"), crate::ui::icon::SORT, "Order of the files");
+    crate::ui::context_menu::show(state, egui::Popup::menu(&response), MenuId::Order, &Target::None, &mut actions);
+    actions
+}
+
 /// How strong a located row's blink is at its brightest: seen, but soft.
 const GLOW: f32 = 0.14;
 
@@ -1103,6 +1124,7 @@ fn paint_row(
     hovered: bool,
     glow: f32,
     faint: bool,
+    unsaved: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
@@ -1154,7 +1176,7 @@ fn paint_row(
     if row.loading {
         painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, icon));
     } else {
-        Mark::of(&row.entry, row.expanded).paint(painter, icon_at, metrics.icon_size, icon, chain, paper);
+        Mark::of(&row.entry, row.expanded, unsaved).paint(painter, icon_at, metrics.icon_size, icon, if unsaved { theme.accent } else { chain }, paper);
     }
     ink::caption(
         painter,
@@ -1196,7 +1218,7 @@ fn row_input(
         response,
         MenuId::Tree,
         Target::Paths(carried_paths(state, row, selected)),
-        is_asked.then(|| rect.left_bottom() + Vec2::new(indent, 0.0)),
+        is_asked.then(|| crate::ui::context_menu::Asked::ByKey(rect.left_bottom() + Vec2::new(indent, 0.0))),
         actions,
     );
 
@@ -1350,7 +1372,7 @@ fn held_rows(rows: &crate::state::filetree::Rows, paths: &[std::path::PathBuf]) 
         // promoted out of a root that is still open — is one thing in the hand.
         if wanted.remove(row.entry.path.as_path()) {
             held.push(Held {
-                mark: Mark::of(&row.entry, row.expanded),
+                mark: Mark::of(&row.entry, row.expanded, false),
                 name: row.entry.name.clone(),
             });
         }
@@ -1751,5 +1773,67 @@ mod tests {
                 false => assert_eq!(picked, [root.join("a.rs"), root.join("b.rs")], "Ctrl+click no longer adds"),
             }
         }
+    }
+
+    /// The button over the rows opens a menu that puts them in another order, and
+    /// a file with changes wears the dot of its tab.
+    #[test]
+    fn the_button_over_the_rows_says_their_order() {
+        use crate::state::action::Action;
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.menus.order = crate::user::menus::parse(MenuId::Order.default_json(), "test", &mut Vec::new()).unwrap();
+        let root = std::path::PathBuf::from("/ordered");
+        state.apply(Action::ShowTreeRoot { path: root.clone(), window: None, reveal: None }, &w);
+        let entry = crate::state::filetree::FsEntry { path: root.join("a.rs"), name: "a.rs".into(), is_dir: false, is_link: false };
+        let listing = crate::state::filetree::DirListing { entries: vec![std::sync::Arc::new(entry)], ..Default::default() };
+        state.apply(Action::DirListed { path: root.clone(), listing }, &w);
+        state.apply(Action::FileLoaded { path: root.join("a.rs"), text: "text".into(), disk: None }, &w);
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |state: &mut crate::state::AppState, events: Vec<Event>| {
+            clock.set(clock.get() + 0.1);
+            state.sync_tree_rows();
+            let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            out.shapes.into_iter().map(|shape| shape.shape).collect::<Vec<_>>()
+        };
+        let at = |shapes: &[egui::Shape], name: &str| {
+            shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            })
+        };
+        let dots = |state: &crate::state::AppState, shapes: &[egui::Shape]| {
+            let row = at(shapes, "a.rs").unwrap();
+            shapes.iter().filter(|shape| matches!(shape, egui::Shape::Circle(dot) if dot.fill == state.theme().accent && (dot.center - row).length() < 60.0)).count()
+        };
+        frame(&mut state, vec![]);
+        let shapes = frame(&mut state, vec![]);
+        assert_eq!(dots(&state, &shapes), 0);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab: view, op: crate::state::tab::EditOp::Insert("x".into()) }, &w);
+        let shapes = frame(&mut state, vec![]);
+        assert!(dots(&state, &shapes) > 0);
+
+        let click = |state: &mut crate::state::AppState, pos: Pos2| {
+            for pressed in [true, false] {
+                frame(state, vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(state, vec![]);
+            frame(state, vec![])
+        };
+        let button = at(&shapes, crate::ui::icon::SORT).expect("the button");
+        let shapes = click(&mut state, button);
+        let row = at(&shapes, "By Extension").expect("the menu");
+        click(&mut state, row);
+        assert_eq!(state.settings().tree_order, crate::user::settings::TreeOrder::Extension);
+        assert_eq!(state.tree().targets(), Vec::<std::path::PathBuf>::new(), "the row under the button was not clicked");
     }
 }

@@ -54,11 +54,13 @@ pub enum MenuId {
     Widget,
     /// The status line's: what it shows.
     Status,
+    /// The one behind the button over the file tree: what its rows are in order of.
+    Order,
 }
 
 impl MenuId {
     pub const ALL: &'static [MenuId] =
-        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget, MenuId::Status];
+        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget, MenuId::Status, MenuId::Order];
 
     pub const fn file_name(self) -> &'static str {
         match self {
@@ -67,6 +69,7 @@ impl MenuId {
             MenuId::Tree => "menus/tree.json",
             MenuId::Widget => "menus/widget.json",
             MenuId::Status => "menus/status.json",
+            MenuId::Order => "menus/order.json",
         }
     }
 
@@ -77,6 +80,7 @@ impl MenuId {
             MenuId::Tree => include_str!("../../assets/menus/tree.json"),
             MenuId::Widget => include_str!("../../assets/menus/widget.json"),
             MenuId::Status => include_str!("../../assets/menus/status.json"),
+            MenuId::Order => include_str!("../../assets/menus/order.json"),
         }
     }
 }
@@ -104,6 +108,7 @@ pub struct Menus {
     pub tree: Vec<Entry>,
     pub widget: Vec<Entry>,
     pub status: Vec<Entry>,
+    pub order: Vec<Entry>,
     /// Reported rather than silently dropped, like keymap errors.
     pub errors: Vec<String>,
 }
@@ -155,6 +160,7 @@ impl Menus {
             MenuId::Tree => &self.tree,
             MenuId::Widget => &self.widget,
             MenuId::Status => &self.status,
+            MenuId::Order => &self.order,
         }
     }
 
@@ -165,6 +171,7 @@ impl Menus {
             MenuId::Tree => &mut self.tree,
             MenuId::Widget => &mut self.widget,
             MenuId::Status => &mut self.status,
+            MenuId::Order => &mut self.order,
         }
     }
 }

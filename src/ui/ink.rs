@@ -27,6 +27,19 @@ pub fn linked(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Co
     mark(painter, at, super::icon::LINK, size * CHAIN, chain);
 }
 
+/// The icon of something unsaved: the dot a tab has, where a link has its chain.
+pub fn dotted(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, dot: Color32, paper: Color32) {
+    mark(painter, center, glyph, size, color);
+    let icon = painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color).mesh_bounds.size();
+    let radius = size * DOT;
+    let at = center + Vec2::new(size * CHAIN_IN - icon.x * 0.5, icon.y * 0.5 - radius);
+    painter.circle_filled(at, radius + size * CHAIN_EDGE, paper);
+    painter.circle_filled(at, radius, dot);
+}
+
+/// Of the icon's size: how far the dot reaches from its middle.
+const DOT: f32 = 0.2;
+
 /// Of the icon's size: the chain, how far its middle is inside the left edge, how
 /// far it is off the bottom, and the gap around it.
 const CHAIN: f32 = 0.62;

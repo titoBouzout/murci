@@ -1231,7 +1231,7 @@ impl AppState {
     /// one that was just reopened goes behind the others, not in their way.
     pub(super) fn keep_unread(&mut self, path: &Path) {
         for win in &mut self.windows {
-            let Some(Reopening { view, at }) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
+            let Some(Reopening { view, at, .. }) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
             let closed = session::ClosedSession { path: Some(path.to_path_buf()), git: None, view, at: at.unwrap_or(win.tabs.len()) };
             match win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if at == path)) {
                 true => win.remember_closed(closed),

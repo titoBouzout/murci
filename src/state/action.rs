@@ -127,6 +127,9 @@ pub enum Action {
     /// Pin the folders a sidebar row hangs under to the top of the tree, or
     /// let them scroll away like any other row.
     ToggleTreeStickyParents,
+    SetTreeOrder(crate::user::settings::TreeOrder),
+    ToggleTreeFoldersFirst,
+    ToggleTreeNumbers,
     /// What shape the caret is drawn as.
     SetCaretStyle(crate::user::settings::CaretStyle),
     /// The width the minimap strip was dragged to, in points.
@@ -334,10 +337,22 @@ pub enum Action {
     MaximizeWindow(crate::state::window::WindowId),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
-    CloseOtherTabs { keep: usize, force: bool },
+    /// A pinned tab stays either way.
+    CloseOtherTabs { keep: Vec<TabId>, force: bool },
+    /// Every tab that is not pinned.
     CloseAllTabs,
-    /// The answer to the question that may raise.
-    CloseAllTabsNow { save: bool },
+    CloseTabs(Vec<TabId>),
+    /// The answer to the question those may raise.
+    CloseTabsNow { tabs: Vec<TabId>, save: bool },
+    PinTabs { tabs: Vec<TabId>, is_pinned: bool },
+    /// These, and no others, are chosen together.
+    ChooseTabs(Vec<TabId>),
+    /// Put the tabs chosen with this one beside it.
+    GatherTabs(usize),
+    /// Move these into one new window, the first in front.
+    TabsToNewWindow(Vec<TabId>),
+    /// What one row of a menu does to each of several tabs.
+    Each(Vec<Action>),
     /// Save one tab by index, not whichever happens to be active — a context
     /// menu acts on the thing that was right-clicked. `format` as in
     /// [`Action::Save`].
