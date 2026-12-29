@@ -186,7 +186,7 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
             return through(&std::fs::File::create(&target)?, &write);
         };
         return filled(&new, file, &write)
-            .and_then(|()| std::fs::rename(&new, &target).inspect_err(|_| discard(&new)))
+            .and_then(|()| patiently(|| std::fs::rename(&new, &target)).inspect_err(|_| discard(&new)))
             .map(|()| keep_name(&target));
     };
     // Renaming over a file asks nothing about whether it may be written.
@@ -211,13 +211,15 @@ pub fn replace(path: &Path, write: impl Fn(&mut dyn Write) -> io::Result<()>) ->
         keep_name(&target);
         return Ok(());
     }
-    match std::fs::OpenOptions::new().write(true).truncate(true).open(&target) {
+    let left = |why: io::Error| io::Error::new(why.kind(), format!("{why}; what was to be saved is in {}", new.display()));
+    // It could be written a moment ago, so what refuses it now is passing.
+    match patiently(|| std::fs::OpenOptions::new().write(true).truncate(true).open(&target)) {
         Ok(file) => through(&file, &write)
             .and_then(|()| on_the_disk(&file))
             .inspect(|()| discard(&new))
-            .map_err(|why| io::Error::new(why.kind(), format!("{why}; what was to be saved is in {}", new.display()))),
+            .map_err(left),
         // Windows may have taken the old one away before it gave up.
-        Err(_) if !target.exists() => std::fs::rename(&new, &target),
+        Err(_) if !target.exists() => patiently(|| std::fs::rename(&new, &target)).map_err(left),
         Err(why) => {
             discard(&new);
             Err(why)
@@ -253,7 +255,7 @@ fn on_the_disk(file: &std::fs::File) -> io::Result<()> {
 
 /// What is left behind costs its room and nothing else.
 pub fn discard(path: &Path) {
-    let _ = crate::workers::delete::file(path);
+    let _ = patiently(|| crate::workers::delete::file(path));
 }
 
 /// A rename is the folder's to remember, and it is asked to do it now. The text
@@ -502,6 +504,49 @@ mod tests {
         access.set_readonly(false);
         std::fs::set_permissions(&hard, access).unwrap();
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "nothing left beside them");
+    }
+
+    /// Whatever another program does with a file as it is saved, the text is in
+    /// one of the places it has been given.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_moved_and_read_as_it_is_saved_is_not_lost() {
+        let folder = folder("disk-moved");
+        let is_over = std::sync::atomic::AtomicBool::new(false);
+        let over = || is_over.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            // As a virus scanner does, a little while with each file there is.
+            scope.spawn(|| {
+                while !over() {
+                    for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+                        // Letting nobody else at it, as the worst of them do.
+                        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(entry.path());
+                        std::thread::sleep(std::time::Duration::from_micros(300));
+                        drop(held);
+                    }
+                }
+            });
+            for round in 0..400 {
+                let (at, to) = (folder.join(format!("{round}.txt")), folder.join(format!("{round}-moved.txt")));
+                std::fs::write(&at, "old").unwrap();
+                let saving = scope.spawn({
+                    let at = at.clone();
+                    move || write(&at, b"new")
+                });
+                std::thread::sleep(std::time::Duration::from_micros(round % 100 * 200));
+                let moved = crate::testing::rename(&at, &to);
+                let said = saving.join().unwrap();
+                let there: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name()).collect();
+                if moved.is_err() || there.iter().any(|name| name.to_string_lossy().starts_with(".murci")) {
+                    is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                    panic!("round {round}: moved {moved:?}, saved {said:?}, and there is {there:?}");
+                }
+                for path in [&at, &to] {
+                    let _ = patiently(|| crate::workers::delete::file(path));
+                }
+            }
+            is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
     }
 
     /// What a file is beyond its text on a Mac: Finder's tags, who may do what

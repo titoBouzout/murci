@@ -2940,7 +2940,14 @@ fn welcome(
             }
             Err(why) => eprintln!("{what}: not in a scope of its own: {why}"),
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        match crate::workers::ceiling::over(pid, memory) {
+            Ok(ran_out) => {
+                let _ = settled.send(Box::new(ran_out));
+            }
+            Err(why) => eprintln!("{what}: nothing limits its memory: {why}"),
+        }
+        #[cfg(windows)]
         drop((what, memory, settled));
     });
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));

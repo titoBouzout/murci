@@ -785,7 +785,8 @@ pub enum EditOp {
     Backspace,
     Delete,
     /// To the edge of the word beside the caret, the way the word motions go.
-    DeleteWord { forward: bool },
+    /// `part` for one part of it: a hump of `camelCase`, what is between underscores.
+    DeleteWord { forward: bool, part: bool },
     /// To the very start of the caret's line, indentation and all, or to its
     /// end short of the terminator.
     DeleteToLine { end: bool },

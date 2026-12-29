@@ -254,8 +254,8 @@ default-features = false
 features = ["randr"]
 
 # glibc keeps what is freed: `workers::release` asks it to give that back. And
-# what a Mac keeps beside a file's bytes: `disk::dress`. Already in the tree,
-# under nearly everything.
+# what a Mac keeps beside a file's bytes, `disk::dress`, and what its processes
+# use: `workers::ceiling`. Already in the tree, under nearly everything.
 [target.'cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))'.dependencies]
 libc = "0.2.191"
 

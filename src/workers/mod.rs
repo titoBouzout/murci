@@ -1,6 +1,8 @@
 pub mod anything;
 #[cfg(target_os = "linux")]
 pub mod appearance;
+#[cfg(target_os = "macos")]
+mod ceiling;
 pub mod check;
 pub mod delete;
 pub mod desktops;

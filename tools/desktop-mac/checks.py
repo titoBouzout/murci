@@ -123,7 +123,7 @@ class Murci:
 murci = None
 
 
-def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, geometry=None, app=False, env=None, session=None, files=()):
+def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, editor=None, geometry=None, app=False, env=None, session=None, files=()):
     stop()
     shutil.rmtree(USER, ignore_errors=True)
     for folder in ("session", "theme", "shortcuts", "settings"):
@@ -139,6 +139,7 @@ def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, geometry=N
         {"keys": "f4", "command": "git_move"},
     ])
     write(USER / "settings/settings.json", settings or {})
+    write(USER / "settings/editor.json", editor or {})
     if session is None:
         session = {
             "tree_roots": [str(root)],
@@ -578,6 +579,75 @@ def dropped():
     holds(DROP, ["new.txt"])
 
 
+@check("a file dropped on the icon in the Dock is opened")
+def dropped_on_the_dock():
+    write(DROP / "new.txt", "there")
+    start(app=True)
+    finder(DROP)
+    icon = script(
+        'tell application "System Events" to tell process "Dock"',
+        'set one to first UI element of list 1 whose name is "Murci"',
+        "set {x, y} to position of one",
+        "set {wide, high} to size of one",
+        "end tell",
+        '(x + wide / 2 as text) & "," & (y + high / 2 as text)',
+    )
+    hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", f"to:{icon}", "wait:600", f"to:{icon}", "wait:300", "up")
+    murci.titled("new.txt")
+    holds(DROP, ["new.txt"])
+
+
+@check("a tab or a row taken out with Option is a file for Finder, and stays")
+def handed_over():
+    for name, where in [("three.txt", tab(1)), (ODD, row(ODD))]:
+        for old in DROP.iterdir():
+            old.unlink()
+        start()
+        write(PROJECT / name, name)
+        finder(DROP)
+        to_front()
+        out = [f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", "wait:300", f"to:{WIDTH + 160},{TOP + 350}", "wait:500"]
+        hand("mouse", where, "down", "wait:200", "hold:alt", *out, "up", "wait:300", "free:alt")
+        holds(DROP, [name])
+        same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
+        holds(PROJECT, ROWS[1:])
+        same(len(murci.windows()), 1, "how many windows there are")
+
+
+@check("text dragged from another program lands where it is let go of")
+def text_dropped():
+    write(DROP / "words.txt", "taken from there")
+    start(editor={"drag_text": True})
+    click(text())
+    press("text:here ")
+    try:
+        subprocess.run(["open", "-a", "TextEdit", str(DROP / "words.txt")], check=True, timeout=60)
+        other = until(lambda: next((one for one in hand("windows") if one["owner"] == "TextEdit" and one["name"].startswith("words")), None), "TextEdit's window", 40)
+        script('tell application "TextEdit"', "activate", f"set bounds of front window to {{{WIDTH + 20}, {TOP}, 1015, 400}}", "end tell")
+        area = until(lambda: next((one["box"] for one in hand("named", other["pid"]) if one["role"] == "AXTextArea" and one["box"][0] >= WIDTH), None), "its text")
+        press("cmd+a")
+        # A press on what is selected drags it once it has been held for a while.
+        hand("mouse", f"to:{area[0] + 30},{area[1] + 8}", "down", "wait:700", text(), "wait:300", text(), "wait:300", "up")
+        time.sleep(0.5)
+        to_front()
+        press("cmd+s")
+        until(lambda: (PROJECT / "two.txt").read_text() == "here taken from there\n", lambda: f"the words, and there is {(PROJECT / 'two.txt').read_text()!r}")
+    finally:
+        subprocess.run(["killall", "-9", "TextEdit"], capture_output=True)
+
+
+@check("the first click on a window behind only brings it forward")
+def first_click():
+    other = tab(1)
+    finder(DROP)
+    hand("mouse", other, "click")
+    until(lambda: script(f'tell application "System Events" to get frontmost of (first process whose unix id is {murci.pid})') == "true", "Murci to be in front")
+    time.sleep(1)
+    same(murci.windows()[0]["name"].split(" ")[0], "two.txt", "the file shown")
+    click(other)
+    murci.titled("three.txt")
+
+
 @check("a tab dragged out is a window of its own, and closing it leaves the first")
 def torn():
     hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
@@ -672,6 +742,11 @@ def session_ends():
     hand("quit", murci.pid, "logo")
     ended()
     same("two.txt" in (USER / "session/session.json").read_text(), True, "whether the session was written")
+    # Nobody was asked, so what was typed is kept however much there is of it.
+    same("mine" in (PROJECT / "two.txt").read_text(), False, "whether the file was saved")
+    launch("two.txt")
+    press("cmd+s")
+    until(lambda: "mine" in (PROJECT / "two.txt").read_text(), lambda: f"the text there was, and Murci says {murci.words()}", 30)
 
 
 @check("a window left off every screen comes into sight")
@@ -800,6 +875,227 @@ def shapes():
     until(lambda: is_near(box(), was), lambda: f"it to be back at {was}, and it is {box()}")
     time.sleep(1.5)
     saved("full\n")
+
+
+def system_buttons():
+    """Those the system draws, from the left: closing, minimizing and full screen."""
+    kinds = ("AXCloseButton", "AXMinimizeButton", "AXFullScreenButton")
+    found = {one["kind"]: one["box"] for one in murci.named() if one["kind"] in kinds and one["box"][2] > 0}
+    return [found[kind] for kind in kinds if kind in found]
+
+
+def shows(where, name):
+    """Click on the bar, this far from the window's corner, and see which file that is."""
+    click(spot(*where))
+    try:
+        murci.titled(name, 6)
+    except AssertionError as why:
+        raise AssertionError(f"a click at {where}: {why}") from why
+
+
+@check("the system's buttons are in the bar and clear of the tabs, at every zoom")
+def buttons():
+    for zoom in (1.0, 1.5, 0.8):
+        start(settings={"zoom": zoom})
+        three = until(lambda: len(system_buttons()) == 3 and system_buttons(), lambda: f"three buttons, and there are {system_buttons()}")
+        left, top, *_ = murci.windows()[0]["box"]
+        print("     ", zoom, "buttons", three, "window", [left, top])
+        for x, y, wide, high in three:
+            assert top <= y and y + high <= top + 32 * zoom + 1, f"at {zoom} the button at {[x, y, wide, high]} is out of the bar, which begins at {top}"
+            assert left <= x and x + wide <= left + BUTTONS, f"at {zoom} the button at {[x, y, wide, high]} is over a tab"
+        # Each tab from its first points on: they begin right after the buttons.
+        shows((BUTTONS + 120 * zoom + 8, 15 * zoom), "three.txt")
+        shows((BUTTONS + 8, 15 * zoom), "two.txt")
+    start()
+    press("ctrl+cmd+f")
+    screen = hand("screen")[0]
+    until(lambda: murci.windows()[0]["box"][2] == screen[2], "it to fill the screen")
+    time.sleep(1.5)
+    # There is nothing there now to leave room for.
+    shows((128, 15), "three.txt")
+    shows((8, 15), "two.txt")
+    press("ctrl+cmd+f")
+    until(lambda: murci.windows()[0]["box"][2] == WIDTH, "it to be back")
+    time.sleep(1.5)
+    same(len(system_buttons()), 3, "how many buttons there are")
+    shows((BUTTONS + 128, 15), "three.txt")
+    shows((BUTTONS + 8, 15), "two.txt")
+    # A tab goes where it is dragged, and the window stays.
+    was = murci.windows()[0]["box"]
+    hand("mouse", tab(0), "down", "wait:200", tab(1), "wait:200", spot(BUTTONS + 200, 15), "wait:200", "up")
+    time.sleep(0.5)
+    same(murci.windows()[0]["box"], was, "where the window is")
+    shows((BUTTONS + 8, 15), "three.txt")
+    # The settings are a window too, and its button closes that one alone.
+    press("cmd+,")
+    until(lambda: len(murci.windows()) == 2 or murci.says("Search settings"), "the settings")
+    time.sleep(0.5)
+    if len(murci.windows()) == 2:
+        press("cmd+w")
+        until(lambda: len(murci.windows()) == 1, "one window")
+    else:
+        press("escape")
+    click(middle(system_buttons()[1]))
+    until(lambda: not murci.windows()[0]["shown"], "it to be minimized")
+    script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of window 1 to false')
+    until(lambda: murci.windows()[0]["shown"], "it to be back")
+    time.sleep(1)
+    click(middle(system_buttons()[0]))
+    ended()
+
+
+@check("Cmd with the wheel scrolls and does not zoom, and a pinch zooms")
+def wheel():
+    write(PROJECT / "two.txt", "\n".join(f"line {n:03}" for n in range(300)) + "\n")
+    start()
+    file = PROJECT / "two.txt"
+
+    def struck(mark):
+        click(text())
+        press("home", f"text:{mark}", "cmd+s")
+        until(lambda: mark in file.read_text(), f"{mark} to be saved")
+        return next(n for n, line in enumerate(file.read_text().splitlines()) if mark in line)
+
+    first = struck("A")
+    # The second tab, for as long as the zoom is what it was.
+    second = (BUTTONS + 128, 15)
+    hand("mouse", text(), "wheel:-10")
+    plain = struck("B")
+    assert plain > first, f"the wheel took line {first} to {plain}"
+    hand("mouse", text(), "hold:cmd", "wheel:-10", "free:cmd")
+    held = struck("C")
+    assert held > plain, f"the wheel with Cmd took line {plain} to {held}"
+    shows(second, "three.txt")
+    shows((BUTTONS + 112, 15), "two.txt")
+    hand("mouse", text(), "pinch:0.6")
+    time.sleep(0.5)
+    click(spot(*second))
+    time.sleep(1)
+    same(murci.windows()[0]["name"].split(" ")[0], "two.txt", "the tab there after a pinch, which makes the first one wider")
+
+
+@check("what the system's settings replace is replaced as it is typed")
+def replaced():
+    name = "NSUserDictionaryReplacementItems"
+    try:
+        subprocess.run(["defaults", "write", "-g", name, "-array", '{on=1;replace=omw;with="On my way!";}', '{on=0;replace=brb;with="Be right back";}'], check=True)
+        start()
+        time.sleep(1)
+        click(text())
+        press("text:omw brb womw ")
+        saved("On my way! brb womw \n")
+        # An undo step of its own gives the word back.
+        press("cmd+a", "backspace", "text:omw ", "cmd+z")
+        saved("omw \n")
+    finally:
+        subprocess.run(["defaults", "delete", "-g", name], capture_output=True)
+
+
+@check("the list of emoji opens, and what is picked in it is typed")
+def emoji():
+    click(text())
+    press("text:a")
+    before = {one["id"] for one in hand("windows") if one["shown"]}
+    press("ctrl+cmd+space")
+
+    def there():
+        return [(one["owner"], one["name"], one["box"]) for one in hand("windows") if one["shown"] and one["id"] not in before and one["box"][2] > 100]
+
+    print("     ", until(there, "a window of it", 20))
+    press("wait:1500", "text:grinning", "wait:2000", "down", "wait:300", "enter", "wait:1000", "escape")
+    to_front()
+    press("cmd+s")
+    until(lambda: re.fullmatch("a[\U0001f600-\U0001f64f].*\n", (PROJECT / "two.txt").read_text(encoding="utf8")), lambda: f"an emoji after the a, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
+
+
+T = "one two\nthree four\n"
+# From the start of a text, what is pressed, and the text once a | is typed.
+CHORDS = [
+    (T, ["cmd+right"], "one two|\nthree four\n"),
+    (T, ["cmd+right", "cmd+left"], "|one two\nthree four\n"),
+    (T, ["cmd+down"], "one two\nthree four\n|\n"),
+    (T, ["cmd+shift+right"], "|\nthree four\n"),
+    (T, ["cmd+right", "cmd+shift+left"], "|\nthree four\n"),
+    (T, ["cmd+shift+down"], "|\n"),
+    (T, ["cmd+down", "cmd+shift+up"], "|\n"),
+    (T, ["alt+right"], "one |two\nthree four\n"),
+    (T, ["cmd+right", "alt+left"], "one |two\nthree four\n"),
+    (T, ["alt+shift+right"], "|two\nthree four\n"),
+    (T, ["cmd+right", "alt+shift+left"], "one |\nthree four\n"),
+    (T, ["cmd+right", "cmd+backspace"], "|\nthree four\n"),
+    (T, ["cmd+delete"], "|\nthree four\n"),
+    (T, ["cmd+right", "alt+backspace"], "one |\nthree four\n"),
+    (T, ["alt+delete"], "| two\nthree four\n"),
+    ("oneTwo\n", ["cmd+right", "alt+shift+backspace"], "one|\n"),
+    ("oneTwo\n", ["alt+shift+delete"], "|Two\n"),
+    (T, ["ctrl+e"], "one two|\nthree four\n"),
+    (T, ["ctrl+e", "ctrl+a"], "|one two\nthree four\n"),
+    (T, ["ctrl+f"], "o|ne two\nthree four\n"),
+    (T, ["ctrl+e", "ctrl+b"], "one tw|o\nthree four\n"),
+    (T, ["ctrl+n"], "one two\n|three four\n"),
+    (T, ["ctrl+n", "ctrl+p"], "|one two\nthree four\n"),
+    (T, ["ctrl+f", "ctrl+h"], "|ne two\nthree four\n"),
+    (T, ["ctrl+d"], "|ne two\nthree four\n"),
+    (T, ["ctrl+k"], "|\nthree four\n"),
+    (T, ["ctrl+f", "ctrl+t"], "no|e two\nthree four\n"),
+    (T, ["ctrl+cmd+down"], "three four\n|one two\n"),
+    (T, ["ctrl+n", "ctrl+cmd+up"], "|three four\none two\n"),
+    (T, ["ctrl+shift+down"], "|one two\n|three four\n"),
+    (T, ["ctrl+n", "ctrl+shift+up"], "|one two\n|three four\n"),
+    (T, ["ctrl+shift+cmd+right"], "| two\nthree four\n"),
+    (T, ["ctrl+shift+cmd+right", "ctrl+shift+cmd+right", "ctrl+shift+cmd+left"], "| two\nthree four\n"),
+    (T, ["alt+right", "ctrl+shift+t"], "two one|\nthree four\n"),
+    ("a b\na c\n", ["ctrl+cmd+g"], "| b\n| c\n"),
+    ("a\nb\n", ["ctrl+shift+down", "ctrl+alt+n"], "1|a\n2|b\n"),
+    ("one\n", ["ctrl+shift+w", "cmd+down"], "<p>one</p>\n|\n"),
+    (T, ["cmd+f", "ctrl+alt+r", "text:t.o", "enter", "escape"], "one |\nthree four\n"),
+    # None of these is a chord: they are how the letters are written.
+    ("\n", ["alt+o", "alt+shift+o", "alt+d", "alt+.", "alt+t", "alt+shift+t", "alt+shift+w", "alt+c", "alt+l", "alt+r", "alt+shift+c", "alt+b", "alt+w"], "øØ∂≥†ˇ„ç¬®Ç∫∑|\n"),
+]
+
+
+@check("each chord a Mac has of its own does what it is there for")
+def chords():
+    file = PROJECT / "two.txt"
+    click(text())
+    wrong = []
+
+    def reads(meant):
+        try:
+            until(lambda: file.read_text(encoding="utf8") == meant, "it", 4)
+        except AssertionError:
+            return False
+        return True
+
+    for given, steps, meant in CHORDS:
+        clear_clipboard(given)
+        press("cmd+a", "cmd+v", "cmd+up", *[part for step in steps for part in (step, "wait:60")], "text:|", "cmd+s")
+        if not reads(meant):
+            wrong.append(f"{' '.join(steps)}: {file.read_text(encoding='utf8')!r}, and not {meant!r}")
+            # What was opened over the text is not to spoil the next one.
+            press("escape", "escape")
+            to_front()
+            click(text())
+    assert not wrong, f"{len(wrong)} of {len(CHORDS)}: " + "; ".join(wrong)
+
+
+@check("the chords that go from one file to another do")
+def chords_of_files():
+    write(PROJECT / "one.c", "")
+    write(PROJECT / "one.h", "")
+    write(PROJECT / "two.txt", "three.txt\n")
+    start(tabs=("two.txt", "three.txt", "one.c"))
+    click(text())
+    for chord, shown in [
+        ("cmd+alt+right", "three.txt"), ("cmd+alt+right", "one.c"), ("cmd+alt+up", "one.h"), ("cmd+alt+up", "one.c"),
+        ("cmd+alt+left", "three.txt"), ("cmd+alt+left", "two.txt"), ("cmd+up", "two.txt"), ("ctrl+alt+d", "three.txt"),
+        ("ctrl+alt+-", "two.txt"), ("ctrl+alt+shift+-", "three.txt"),
+    ]:
+        press(chord)
+        try:
+            murci.titled(shown, 6)
+        except AssertionError as why:
+            raise AssertionError(f"after {chord}, {why}") from why
 
 
 @check("the pointer is the one of text over the text, and does not flicker")
@@ -1149,6 +1445,50 @@ def copied():
     press("cmd+a", "cmd+c")
     time.sleep(0.5)
     return clipboard().rstrip("\n")
+
+
+@check("a disk is let go of while its files are open, and one torn out loses nothing")
+def disk_out():
+    image, at = PLACE / "stick.dmg", Path("/Volumes/murci-stick")
+    image.unlink(missing_ok=True)
+    subprocess.run(["hdiutil", "create", "-quiet", "-size", "20m", "-fs", "HFS+", "-volname", at.name, str(image)], check=True, timeout=120)
+
+    def attach():
+        subprocess.run(["hdiutil", "attach", "-quiet", str(image)], check=True, timeout=120)
+
+    def detach(*how):
+        return subprocess.run(["hdiutil", "detach", str(at), *how], capture_output=True, text=True, timeout=120)
+
+    try:
+        attach()
+        write(at / "two.txt", "there\n")
+        start(root=at, tabs=("two.txt",))
+        click(text())
+        press("cmd+up", "text:x")
+        saved_there = at / "two.txt"
+        press("cmd+s")
+        until(lambda: saved_there.read_text() == "xthere\n", "it to be saved")
+        press("text:y")
+        time.sleep(1)
+        # As Finder does when asked to eject it: refused if we hold anything open.
+        done = detach()
+        same(done.returncode, 0, f"whether it was let go of: {done.stderr.strip()}")
+        time.sleep(3)
+        same(murci.is_running(), True, "whether Murci runs")
+        attach()
+        time.sleep(3)
+        to_front()
+        press("cmd+s")
+        until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}", 20)
+        press("text:z")
+        same(detach("-force").returncode, 0, "whether it was torn out")
+        time.sleep(3)
+        press("text:w")
+        same(murci.is_running(), True, "whether Murci runs")
+        until(lambda: copied() == "xyzwthere", "the text that is only here now")
+    finally:
+        stop()
+        detach("-force")
 
 
 # Last: what it takes away, other checks may need.

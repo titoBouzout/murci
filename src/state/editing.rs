@@ -767,8 +767,8 @@ impl AppState {
         let (before, after) = match op {
             EditOp::Insert(text) if kept(text) => (false, false),
             EditOp::DeleteSelection => (false, false),
-            EditOp::Backspace | EditOp::DeleteWord { forward: false } => (true, false),
-            EditOp::Delete | EditOp::DeleteWord { forward: true } => (false, true),
+            EditOp::Backspace | EditOp::DeleteWord { forward: false, .. } => (true, false),
+            EditOp::Delete | EditOp::DeleteWord { forward: true, .. } => (false, true),
             _ => return Vec::new(),
         };
         let settings = self.settings();

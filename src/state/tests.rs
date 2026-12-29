@@ -1540,6 +1540,60 @@
         assert_eq!(at_carets("ab\nc\nd\n", &[(0, 0), (1, 1)], EditOp::JoinLines).0, "ab c\nd\n");
     }
 
+    /// Lines with nothing on them go with the breaks around them, blanks and all.
+    #[test]
+    fn joining_over_empty_lines_keeps_the_words_apart() {
+        for text in ["a\n\nb\n", "a\n  \nb\n", "a \n\t\n\n  b\n"] {
+            assert_eq!(at_carets(text, &[(0, text.len() - 1)], EditOp::JoinLines).0, "a b\n", "{text:?}");
+        }
+        assert_eq!(at_carets("a\r\n\r\nb\r\n", &[(0, 6)], EditOp::JoinLines).0, "a b\r\n");
+        assert_eq!(at_carets("  \na\nb", &[(0, 6)], EditOp::JoinLines).0, "a b");
+    }
+
+    /// A comment that goes on loses the mark that would be left in its middle.
+    #[test]
+    fn joining_a_comment_takes_off_the_marks_of_the_lines_below() {
+        let c = || crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["//".into(), "///".into()], block: Some(("/*".into(), "*/".into())), ..Default::default() },
+            ..Default::default()
+        };
+        let all = |text: &str| at_carets_of(text, &[(0, text.chars().count())], EditOp::JoinLines, Some(c())).0;
+        assert_eq!(all("  // a\n  // b\n  //c"), "  // a b c");
+        assert_eq!(all("/// é a\n/// b"), "/// é a b");
+        assert_eq!(all("// a\n//\n// b"), "// a b");
+        assert_eq!(all("// a\n//"), "// a");
+        // Of code, the mark is what makes it a comment.
+        assert_eq!(all("x();\n// a\n// b"), "x(); // a b");
+        assert_eq!(all("// a\nx();"), "// a x();");
+        assert_eq!(all("\n// a"), "// a");
+        assert_eq!(all("/**\n * a\n * b\n */"), "/** a b */");
+        assert_eq!(all("a\n * b"), "a * b", "a product");
+        // Each caret its own two lines.
+        assert_eq!(at_carets_of("// a\n// b\n// c\n// d", &[(0, 0), (11, 11)], EditOp::JoinLines, Some(c())).0, "// a b\n// c d");
+    }
+
+    #[test]
+    fn a_part_of_a_word_is_deleted() {
+        let part = |forward| EditOp::DeleteWord { forward, part: true };
+        let left = |text: &str| apply(text, text.chars().count()..text.chars().count(), part(false)).unwrap();
+        let right = |text: &str| apply(text, 0..0, part(true)).unwrap();
+        for (text, rest) in [
+            ("camelCase", "camel"), ("camel", ""), ("snake_case", "snake_"), ("snake__", ""), ("__init__", "__"), ("parseHTMLDoc", "parseHTML"), ("parseHTML", "parse"), ("HTML", ""),
+            ("vec2Length", "vec2"), ("utf8", ""), ("a.b", "a."), ("a ==", "a "), ("fooBar  ", "foo"), ("añoÑandú", "año"), ("caféCre\u{301}me", "café"), ("CAFE\u{301}S", ""), ("a\nb", "a\n"),
+        ] {
+            assert_eq!(left(text), rest, "{text} from its end");
+        }
+        for (text, rest) in [
+            ("camelCase", "Case"), ("Case", ""), ("snake_case", "_case"), ("_case", ""), ("HTMLDoc", "Doc"), ("vec2Length", "Length"), ("  fooBar", "Bar"), ("== a", " a"), ("E\u{301}cole", ""),
+        ] {
+            assert_eq!(right(text), rest, "{text} from its start");
+        }
+        assert!(apply("a", 0..0, part(false)).is_none());
+        assert!(apply("a", 1..1, part(true)).is_none());
+        assert_eq!(apply("fooBar", 1..5, part(false)).unwrap(), "fr", "a selection is what goes");
+        assert_eq!(at_carets("fooBar fooBar", &[(6, 6), (13, 13)], part(false)), ("foo foo".into(), vec![(3, 3), (7, 7)]));
+    }
+
     /// Each conflict a caret is in takes the side asked for once, however many
     /// carets are in it; a caret in no conflict stays where it was.
     #[test]
@@ -1558,12 +1612,12 @@
 
     #[test]
     fn deleting_forward_and_to_the_ends_of_the_line() {
-        let forward = || EditOp::DeleteWord { forward: true };
+        let forward = || EditOp::DeleteWord { forward: true, part: false };
         assert_eq!(at_carets("foo bar", &[(0, 0)], forward()), (" bar".into(), vec![(0, 0)]));
         assert_eq!(apply("foo bar", 3..3, forward()).unwrap(), "foo");
         assert_eq!(apply("a.b", 1..1, forward()).unwrap(), "ab");
         assert!(apply("foo", 3..3, forward()).is_none());
-        assert_eq!(apply("foo bar", 1..1, EditOp::DeleteWord { forward: false }).unwrap(), "oo bar");
+        assert_eq!(apply("foo bar", 1..1, EditOp::DeleteWord { forward: false, part: false }).unwrap(), "oo bar");
 
         let start = || EditOp::DeleteToLine { end: false };
         let end = || EditOp::DeleteToLine { end: true };
@@ -13064,7 +13118,7 @@ fn main(el: DOMElement)
                     9 => EditOp::DuplicateLines,
                     10 => EditOp::MoveLines { down: roll(2) == 0 },
                     11 => EditOp::JoinLines,
-                    12 => EditOp::DeleteWord { forward: roll(2) == 0 },
+                    12 => EditOp::DeleteWord { forward: roll(2) == 0, part: roll(2) == 0 },
                     _ => EditOp::DeleteSelection,
                 };
                 let which = roll(6);

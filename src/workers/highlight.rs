@@ -3394,6 +3394,28 @@ mod tests {
             .collect()
     }
 
+    /// What joining two lines takes off the second, where the first is code with
+    /// a comment after it: only the colours say that it is one.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_comment_after_code_goes_on_in_the_line_below() {
+        for (source, language, taken) in [
+            ("x(); // a\n// b\n", Language::JavaScript, 3),
+            ("x(); // a\n  // b\n", Language::JavaScript, 3),
+            ("x();\n// b\n", Language::JavaScript, 0),
+            ("x(\"// a\");\n// b\n", Language::JavaScript, 0),
+            ("x(); /* // a */\n// b\n", Language::JavaScript, 0),
+            ("`// a\n// b`\n", Language::JavaScript, 0),
+            ("x = 1  # a\n# b\n", Language::Python, 2),
+            ("x = '#'\n# b\n", Language::Python, 0),
+        ] {
+            let mut doc = crate::state::document::Document::new(None, Rope::from_str(source));
+            doc.language = language;
+            doc.highlights.accept(1, map_of(source, language, (0, 2)));
+            assert_eq!(crate::state::comment::mark_to_join(&doc, 0, 1), taken, "{source:?}");
+        }
+    }
+
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_scopes_tell_a_bracket_of_the_code_from_one_in_a_string() {

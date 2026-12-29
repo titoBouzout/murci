@@ -1042,7 +1042,7 @@ fn anything_done_to_a_text_can_be_undone_and_done_again() {
                 5 => EditOp::PasteIndented(word),
                 6 | 7 => EditOp::Backspace,
                 8 => EditOp::Delete,
-                9 => EditOp::DeleteWord { forward: roll(2) == 0 },
+                9 => EditOp::DeleteWord { forward: roll(2) == 0, part: roll(2) == 0 },
                 10 => EditOp::DeleteToLine { end: roll(2) == 0 },
                 11 => EditOp::Newline,
                 12 => EditOp::Indent,
@@ -1346,7 +1346,7 @@ fn carets_close_together_take_no_more_than_they_reach() {
         assert_eq!(state.docs[doc].text.to_string(), plain);
         is
     };
-    let word = |forward| EditOp::DeleteWord { forward };
+    let word = |forward| EditOp::DeleteWord { forward, part: false };
     let line = |end| EditOp::DeleteToLine { end };
     for (text, op, is) in [
         ("top\n{one| two| three\nlast", line(true), "top\n{one|\nlast"),
@@ -1402,7 +1402,7 @@ fn carets_delete_what_each_of_them_would_alone() {
         let op = match roll(6) {
             0 => EditOp::Delete,
             1 => EditOp::Backspace,
-            2 | 3 => EditOp::DeleteWord { forward: roll(2) == 0 },
+            2 | 3 => EditOp::DeleteWord { forward: roll(2) == 0, part: roll(2) == 0 },
             _ => EditOp::DeleteToLine { end: roll(2) == 0 },
         };
         let after = |carets: &[usize]| {

@@ -1931,7 +1931,7 @@ mod tests {
     /// the browser is offered no file. With Ctrl it is the other way round.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
-    fn only_ctrl_hands_a_drag_to_another_program() {
+    fn only_a_key_hands_a_drag_to_another_program() {
         use crate::state::action::Action;
         use crate::ui::Carrying;
         let (workers, _inbox) = Workers::new();
@@ -1945,9 +1945,10 @@ mod tests {
         state.docs[doc].path = Some(file.clone());
 
         let ctx = egui::Context::default();
-        let ghost = |what: Carrying, ctrl: bool| {
+        let ghost = |what: Carrying, held: bool| {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-            let modifiers = egui::Modifiers { ctrl, ..Default::default() };
+            let key = if cfg!(target_os = "macos") { egui::Modifiers::ALT } else { egui::Modifiers::CTRL };
+            let modifiers = if held { key } else { egui::Modifiers::NONE };
             let raw = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(egui::pos2(900.0, 20.0))], ..Default::default() };
             let mut out = None;
             let _ = crate::testing::frame(&ctx, raw, |ui| {

@@ -57,6 +57,40 @@ pub struct Running {
     child: Child,
     #[cfg(windows)]
     job: Option<windows::Job>,
+    #[cfg(unix)]
+    _minder: Option<Minder>,
+}
+
+/// What ends a program, and all it started, once the editor is gone however it
+/// went: it waits on a pipe that closes with us. Dropped, it ends nothing.
+#[cfg(unix)]
+struct Minder(Child);
+
+#[cfg(unix)]
+impl Minder {
+    /// `pid` is the first of a process group of its own.
+    fn of(pid: u32) -> std::io::Result<Minder> {
+        use std::os::unix::process::CommandExt;
+        // Not `quiet`, which may wait for the login shell. In a group of its own
+        // too: what ends the editor from a terminal is said to its whole group.
+        let child = bare("/bin/sh")
+            .args(["-c", r#"read -r _; kill -KILL -- "-$1""#, "sh", &pid.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        Ok(Minder(child))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Minder {
+    fn drop(&mut self) {
+        // Before its pipe closes, or it would do what it is there for.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 impl Running {
@@ -66,15 +100,22 @@ impl Running {
         Running::begin(command, false)
     }
 
-    /// As [`start`](Self::start), but nothing it started outlives this value
-    /// on Windows, the editor dying included. On Linux its scope sees to that.
+    /// As [`start`](Self::start), but nothing it started outlives the editor,
+    /// however that ends; nor this value, on Windows.
     pub fn start_owned(command: &mut Command) -> std::io::Result<Running> {
         Running::begin(command, true)
     }
 
-    #[cfg_attr(not(windows), allow(unused_variables))]
     fn begin(command: &mut Command, is_owned: bool) -> std::io::Result<Running> {
+        #[cfg(unix)]
+        if is_owned {
+            std::os::unix::process::CommandExt::process_group(command, 0);
+        }
         let child = command.spawn()?;
+        #[cfg(unix)]
+        let minder = is_owned
+            .then(|| Minder::of(child.id()))
+            .and_then(|minder| minder.inspect_err(|why| eprintln!("{} may outlive the editor: {why}", command.get_program().display())).ok());
         #[cfg(windows)]
         let job = windows::Job::holding(&child, is_owned)
             .inspect_err(|why| eprintln!("only {} itself can be stopped: {why}", command.get_program().display()))
@@ -83,6 +124,8 @@ impl Running {
             child,
             #[cfg(windows)]
             job,
+            #[cfg(unix)]
+            _minder: minder,
         })
     }
 
@@ -438,6 +481,61 @@ mod tests {
             assert!(std::time::Instant::now() < until, "something was left running");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// Killed, the editor says goodbye to nobody.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_owned_ends_with_the_editor() {
+        let mut editor = bare(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "workers::program::tests::the_editor_that_is_killed"])
+            .env(KILLED, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(editor.stdout.take().unwrap()).lines();
+        let mut said = || out.find_map(|line| line.unwrap().split_once("runs as ").and_then(|(_, pid)| pid.trim().parse::<i32>().ok())).unwrap();
+        let pids = [said(), said()].map(|pid| rustix::process::Pid::from_raw(pid).unwrap());
+        let runs = |pid: &rustix::process::Pid| rustix::process::test_kill_process(*pid).is_ok();
+        assert!(pids.iter().all(runs), "they run while it does");
+        editor.kill().unwrap();
+        editor.wait().unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while pids.iter().any(runs) {
+            assert!(Instant::now() < until, "something was left running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    const KILLED: &str = "THE_EDITOR_THAT_IS_KILLED";
+
+    /// Run as a process of its own: one that reads no input, and one it started.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "is no test: `what_is_owned_ends_with_the_editor` runs it"]
+    fn the_editor_that_is_killed() {
+        if std::env::var_os(KILLED).is_some() {
+            let script = r#"sleep 60 & echo "runs as $!"; echo "runs as $$"; wait"#;
+            let mut running = Running::start_owned(bare("sh").args(["-c", script]).stdin(Stdio::piped())).unwrap();
+            running.wait().unwrap();
+        }
+    }
+
+    /// One that is over is not watched any more, and nothing else ends for it.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_minds_a_program_that_is_let_go() {
+        let running = Running::start_owned(bare("sleep").arg("60").stdin(Stdio::null())).unwrap();
+        let minder = running._minder.as_ref().unwrap().0.id() as i32;
+        let Running { mut child, _minder } = running;
+        drop(_minder);
+        assert!(rustix::process::test_kill_process(rustix::process::Pid::from_raw(minder).unwrap()).is_err(), "still there");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(child.try_wait().unwrap().is_none(), "it was ended");
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     /// A script that runs a program that runs for a minute, each with the same

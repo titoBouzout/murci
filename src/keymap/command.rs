@@ -469,7 +469,7 @@ pub enum Command {
     /// Pull the next line up onto each caret's, or join a selection's lines.
     JoinLines,
     /// Delete to the edge of the word beside each caret, either way.
-    DeleteWord { forward: bool },
+    DeleteWord { forward: bool, part: bool },
     /// Delete to the start of each caret's line, or to its end.
     DeleteToLine { end: bool },
     /// Type a number at every caret, counting from `start` by `step` in caret
@@ -1056,7 +1056,9 @@ impl Command {
             ("Conflict: Take Mine".into(), Command::ResolveConflict(Keep::Mine)),
             ("Conflict: Take Theirs".into(), Command::ResolveConflict(Keep::Theirs)),
             ("Conflict: Take Both".into(), Command::ResolveConflict(Keep::Both)),
-            ("Delete Word Forward".into(), Command::DeleteWord { forward: true }),
+            ("Delete Word Forward".into(), Command::DeleteWord { forward: true, part: false }),
+            ("Delete Part of Word".into(), Command::DeleteWord { forward: false, part: true }),
+            ("Delete Part of Word Forward".into(), Command::DeleteWord { forward: true, part: true }),
             ("Delete to Start of Line".into(), Command::DeleteToLine { end: false }),
             ("Delete to End of Line".into(), Command::DeleteToLine { end: true }),
             ("Insert Numbers at Carets".into(), Command::InsertNumbers { start: 1, step: 1 }),
@@ -1910,7 +1912,7 @@ impl Command {
             "take_mine" | "take_ours" => Command::ResolveConflict(Keep::Mine),
             "take_theirs" => Command::ResolveConflict(Keep::Theirs),
             "take_both" => Command::ResolveConflict(Keep::Both),
-            "delete_word" => Command::DeleteWord { forward: flag("forward")? },
+            "delete_word" => Command::DeleteWord { forward: flag("forward")?, part: flag("sub_words")? },
             "delete_to_line_start" | "delete_to_hard_bol" => Command::DeleteToLine { end: false },
             "delete_to_line_end" | "delete_to_hard_eol" => Command::DeleteToLine { end: true },
             "insert_numbers" => Command::InsertNumbers {
@@ -2871,7 +2873,7 @@ impl Command {
             // Git leaves conflicts in files, and this buffer is not one.
             Command::ResolveConflict(_) if state.doc_of(view?)?.path.is_none() => return None,
             Command::ResolveConflict(keep) => edit(EditOp::Conflict(*keep))?,
-            Command::DeleteWord { forward } => edit(EditOp::DeleteWord { forward: *forward })?,
+            Command::DeleteWord { forward, part } => edit(EditOp::DeleteWord { forward: *forward, part: *part })?,
             Command::DeleteToLine { end } => edit(EditOp::DeleteToLine { end: *end })?,
             // One number per caret, in caret order, which is what `Fill` takes.
             Command::InsertNumbers { start, step } => {

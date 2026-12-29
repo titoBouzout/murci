@@ -1886,7 +1886,9 @@ mod tests {
         assert!(was.iter().zip(&after.files).skip(1).all(|(a, b)| Arc::ptr_eq(a, b)), "and the others are as they were");
     }
 
-    /// The middle button says what pressing it would do, as in every window.
+    /// The middle button says what pressing it would do, as in every window; a
+    /// Mac draws its own.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_maximized_window_offers_to_restore() {
         let state = AppState::default();

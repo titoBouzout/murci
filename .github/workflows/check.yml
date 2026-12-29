@@ -104,6 +104,23 @@ jobs:
       - if: '!cancelled()'
         run: make downloads
 
+  # Compiled for them everywhere, and run nowhere else.
+  mac-intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: true
+      - run: make test
+      - if: '!cancelled()'
+        run: make mac
+
   # The editor itself, its windows, and what Finder and the Dock do with it.
   mac-desktop:
     runs-on: macos-latest

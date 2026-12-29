@@ -3,6 +3,7 @@
 //! Read out of the line, as [`super::list`] is and for the same reason; what
 //! comments are written with is the language's to say ([`Comments`]).
 
+use super::brackets::Place;
 use super::document::Document;
 use super::list::Marker;
 use crate::syntax::Comments;
@@ -36,6 +37,47 @@ pub fn line_marker(line: &str, comments: &Comments) -> Option<Marker> {
     let blanks = &after[..after.len() - after.trim_start_matches([' ', '\t']).len()];
     let text = &content[..marker.len() + signs.len() + blanks.len()];
     Some(Marker { indent: indent.to_string(), text: text.to_string(), next: text.to_string(), empty: after.trim().is_empty() })
+}
+
+/// How many characters of what is on `line` are the mark of a comment that goes
+/// on from `above`, where joining the two leaves it in the middle of the text.
+pub fn mark_to_join(doc: &Document, above: usize, line: usize) -> usize {
+    let text_of = |line: usize| {
+        let (start, end) = doc.line_range(line);
+        (start, doc.text.slice(start..end).to_string())
+    };
+    let ((above_at, before), (at, text)) = (text_of(above), text_of(line));
+    let comments = doc.comments_on(line);
+    let content = text.trim_start_matches([' ', '\t']);
+    let indent = text.len() - content.len();
+    if let Some(marker) = line_marker(&text, &comments) {
+        let goes_on = match line_marker(&before, &comments) {
+            Some(marker) => !doc.is_in_string(above_at + marker.indent.len()),
+            None => ends_in_line_comment(doc, above_at, &before, &comments),
+        };
+        return if goes_on && !doc.is_in_string(at + indent) { marker.text.chars().count() } else { 0 };
+    }
+    let closes = comments.pair().is_some_and(|(_, close)| content.starts_with(close));
+    if closes || !content.starts_with('*') || star(doc, above, &before, &comments).is_none() {
+        return 0;
+    }
+    let after = content.trim_start_matches('*');
+    match after.is_empty() || after.starts_with([' ', '\t']) {
+        true => content.chars().count() - after.trim_start_matches([' ', '\t']).chars().count(),
+        false => 0,
+    }
+}
+
+/// Whether the code on a line has a comment after it, as the colours have it: a
+/// `//` in a string is not one, nor is one in `/* */`.
+fn ends_in_line_comment(doc: &Document, start: usize, text: &str, comments: &Comments) -> bool {
+    let is_comment = |at: usize| doc.place_of(at) == Some(Place::Text) && !doc.is_in_string(at);
+    comments.line.iter().map(|marker| marker.trim_end()).filter(|marker| !marker.is_empty()).any(|marker| {
+        text.match_indices(marker).any(|(byte, _)| {
+            let at = start + text[..byte].chars().count();
+            is_comment(at) && at > start && !is_comment(at - 1)
+        })
+    })
 }
 
 /// How far up the opening of a comment is looked for, in lines.

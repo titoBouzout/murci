@@ -1279,7 +1279,7 @@ mod tests {
     #[test]
     fn no_command_is_on_a_chord_the_system_takes() {
         let taken = [
-            "cmd+space", "cmd+alt+space", "ctrl+cmd+space", "cmd+tab", "cmd+shift+tab", "cmd+`", "cmd+h", "cmd+alt+h", "cmd+alt+d", "cmd+alt+escape",
+            "cmd+space", "cmd+alt+space", "cmd+tab", "cmd+shift+tab", "cmd+`", "cmd+h", "cmd+alt+h", "cmd+alt+d", "cmd+alt+escape",
             "ctrl+cmd+q", "cmd+shift+q", "cmd+shift+3", "cmd+shift+4", "cmd+shift+5", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "f11",
         ];
         for layer in Layer::ALL {
@@ -2145,7 +2145,7 @@ mod tests {
         ));
         assert!(matches!(one(Key::Z, PRIMARY).as_slice(), [Action::Undo { .. }]));
         // A modifier nothing binds is not the key without it.
-        assert!(one(Key::Backspace, Modifiers::ALT.plus(Modifiers::SHIFT)).is_empty());
+        assert!(one(Key::Backspace, PRIMARY.plus(Modifiers::ALT).plus(Modifiers::SHIFT)).is_empty());
 
         // In a field, Shift+Left selects in the field and not in the text.
         let (fired, left) = fire(

@@ -142,7 +142,36 @@ func point(_ kind: CGEventType, _ which: CGMouseButton = .left) {
     usleep(12_000)
 }
 
-/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
+/// Turn the wheel this many lines, up being more than none.
+func wheel(_ lines: Int32) {
+    for _ in 0..<abs(lines) {
+        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: lines.signum(), wheel2: 0, wheel3: 0) else { fail("no wheel event") }
+        event.flags = held
+        event.location = at
+        event.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+}
+
+/// Two fingers going apart on a trackpad, or together: the system has the event,
+/// and says what is in it in no header.
+func pinch(_ by: Double) {
+    let steps = 10
+    for n in 0...steps {
+        guard let event = CGEvent(source: source), let kind = CGEventType(rawValue: 29) else { fail("no gesture event") }
+        let set = { (field: UInt32, value: Int64) in event.setIntegerValueField(CGEventField(rawValue: field)!, value: value) }
+        event.type = kind
+        event.location = at
+        // That it is a magnification, and whether it begins, goes on or ends.
+        set(110, 8)
+        set(132, n == 0 ? 1 : n == steps ? 4 : 2)
+        event.setDoubleValueField(CGEventField(rawValue: 113)!, value: n == 0 || n == steps ? 0 : by / Double(steps - 1))
+        event.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+}
+
+/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `wheel:-3`, `pinch:0.5`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
 func mouse(_ step: String) {
     if let place = step.dropping("to:") {
         let parts = place.split(separator: ",").map { CGFloat(Double(String($0)) ?? 0) }
@@ -153,6 +182,12 @@ func mouse(_ step: String) {
             point(button == nil ? .mouseMoved : .leftMouseDragged)
         }
         usleep(60_000)
+    } else if let lines = step.dropping("wheel:").flatMap({ Int32($0) }) {
+        wheel(lines)
+        usleep(200_000)
+    } else if let by = step.dropping("pinch:").flatMap({ Double($0) }) {
+        pinch(by)
+        usleep(200_000)
     } else if let name = step.dropping("hold:") {
         hold(name, true)
     } else if let name = step.dropping("free:") {

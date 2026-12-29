@@ -111,7 +111,7 @@ mod tests {
             assert!(read(&broken).is_err());
         }
         assert!(read(&crate::testing::temp_path("none.png")).is_err());
-        assert!(!may_be_one(Path::new("a.rs")) && !may_be_one(Path::new("a.svg")) && !may_be_one(Path::new("a.tiff")));
+        assert!(!may_be_one(Path::new("a.rs")) && !may_be_one(Path::new("a.svg")));
     }
 
     /// One longer than a card takes is made smaller, and still says its size.

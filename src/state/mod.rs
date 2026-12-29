@@ -18,7 +18,7 @@ pub mod action;
 pub mod anything;
 pub mod brackets;
 pub mod codec;
-mod comment;
+pub mod comment;
 pub mod completion;
 pub mod conflict;
 pub mod derived;
@@ -7250,6 +7250,75 @@ fn word_end(text: &Rope, mut pos: usize, separators: &str) -> usize {
     pos
 }
 
+/// Whether a character of a word is between its parts: the `_` of `snake_case`,
+/// and the `-` where that is of a word too.
+fn joins_parts(c: char) -> bool {
+    c.is_ascii_punctuation()
+}
+
+/// Whether a part of a word begins at `pos`: the `C` of `camelCase`, the `D` of
+/// `HTMLDoc`. An accent written apart is of the letter before it.
+fn begins_part(text: &Rope, pos: usize) -> bool {
+    let letter = |c: &char| c.is_alphanumeric() || c.is_whitespace() || c.is_ascii();
+    if !text.char(pos).is_uppercase() {
+        return false;
+    }
+    let mut before = text.chars_at(pos);
+    before.reverse();
+    match before.find(letter) {
+        Some(c) if c.is_uppercase() => text.chars_at(pos + 1).find(letter).is_some_and(char::is_lowercase),
+        _ => true,
+    }
+}
+
+/// [`word_left`], stopping where a part of the word begins. What joins it to the
+/// next part goes with it.
+fn part_left(text: &Rope, mut pos: usize, separators: &str) -> usize {
+    let is = |pos: usize, joins: bool| {
+        let c = text.char(pos);
+        is_word_char(c, separators) && joins_parts(c) == joins
+    };
+    while pos > 0 && text.char(pos - 1).is_whitespace() {
+        pos -= 1;
+    }
+    if pos == 0 || !is_word_char(text.char(pos - 1), separators) {
+        return word_left(text, pos, separators);
+    }
+    while pos > 0 && is(pos - 1, true) {
+        pos -= 1;
+    }
+    while pos > 0 && is(pos - 1, false) {
+        pos -= 1;
+        if begins_part(text, pos) {
+            break;
+        }
+    }
+    pos
+}
+
+/// [`word_end`], stopping where the part of the word ends.
+fn part_end(text: &Rope, mut pos: usize, separators: &str) -> usize {
+    let len = text.len_chars();
+    let is = |pos: usize, joins: bool| {
+        let c = text.char(pos);
+        is_word_char(c, separators) && joins_parts(c) == joins
+    };
+    while pos < len && text.char(pos).is_whitespace() {
+        pos += 1;
+    }
+    if pos >= len || !is_word_char(text.char(pos), separators) {
+        return word_end(text, pos, separators);
+    }
+    while pos < len && is(pos, true) {
+        pos += 1;
+    }
+    let start = pos;
+    while pos < len && is(pos, false) && (pos == start || !begins_part(text, pos)) {
+        pos += 1;
+    }
+    pos
+}
+
 fn word_right(text: &Rope, mut pos: usize, separators: &str) -> usize {
     let len = text.len_chars();
     if pos >= len {
@@ -9893,8 +9962,10 @@ fn build_edits(
             } else {
                 let line = text.char_to_line(cursor_before);
                 match op {
-                    EditOp::DeleteWord { forward: false } => (word_left(text, cursor_before, separators), cursor_before),
-                    EditOp::DeleteWord { forward: true } => (cursor_before, word_end(text, cursor_before, separators)),
+                    EditOp::DeleteWord { forward: false, part: true } => (part_left(text, cursor_before, separators), cursor_before),
+                    EditOp::DeleteWord { forward: true, part: true } => (cursor_before, part_end(text, cursor_before, separators)),
+                    EditOp::DeleteWord { forward: false, .. } => (word_left(text, cursor_before, separators), cursor_before),
+                    EditOp::DeleteWord { forward: true, .. } => (cursor_before, word_end(text, cursor_before, separators)),
                     EditOp::DeleteToLine { end: false } => (text.line_to_char(line), cursor_before),
                     _ => (cursor_before, doc.line_range(line).1.max(cursor_before)),
                 }
@@ -10652,27 +10723,38 @@ fn build_edits(
                 return None;
             }
             let blank = |pos: usize| matches!(text.char(pos), ' ' | '\t');
-            let mut edits = Vec::new();
-            for line in (first..last).rev() {
-                let (line_start, line_end) = doc.line_range(line);
-                let (next_start, next_end) = doc.line_range(line + 1);
-                let mut from = line_end;
-                while from > line_start && blank(from - 1) {
-                    from -= 1;
+            let end_of = |line: usize| {
+                let (start, mut end) = doc.line_range(line);
+                while end > start && blank(end - 1) {
+                    end -= 1;
                 }
-                let mut to = next_start;
-                while to < next_end && blank(to) {
+                end
+            };
+            let mut edits = Vec::new();
+            // The last line that had something on it, and where that ended.
+            let mut above = first;
+            let mut from = end_of(first);
+            for line in first + 1..=last {
+                let (start, end) = doc.line_range(line);
+                let mut to = start;
+                while to < end && blank(to) {
                     to += 1;
                 }
+                to += comment::mark_to_join(doc, above, line);
+                // One with nothing on it goes with the breaks around it.
+                if to >= end && line < last {
+                    continue;
+                }
                 // A space between two things, and nothing against an empty side.
-                let joiner = match from == line_start || to == next_end {
+                let joiner = match from == doc.line_range(above).0 || to >= end {
                     true => String::new(),
                     false => " ".to_string(),
                 };
                 edits.push(Edit { start: from, removed: slice(from, to), inserted: joiner });
+                (above, from) = (line, end_of(line));
             }
-            // Where the first of them was joined: built bottom-up, so the last
-            // edit is the topmost and nothing above it moved.
+            // Bottom-up, so the last edit is the topmost and nothing above it moved.
+            edits.reverse();
             let after = edits.last()?.start;
             (edits, after)
         }

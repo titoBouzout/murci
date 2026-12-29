@@ -98,6 +98,9 @@
   { "keys": "primary+alt+shift+t", "command": "transpose_lines" },
   { "keys": "primary+j", "command": "join_lines" },
   { "keys": "primary+delete", "command": "delete_word", "args": { "forward": true } },
+  // One part of it: `camelCase` and `snake_case` are two each.
+  { "keys": "alt+shift+backspace", "command": "delete_word", "args": { "sub_words": true } },
+  { "keys": "alt+shift+delete", "command": "delete_word", "args": { "forward": true, "sub_words": true } },
   { "keys": "alt+backspace", "command": "delete_to_line_start" },
   { "keys": "alt+delete", "command": "delete_to_line_end" },
   { "keys": "alt+n", "command": "insert_numbers", "args": { "start": 1, "step": 1 } },

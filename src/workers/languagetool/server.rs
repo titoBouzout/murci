@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
@@ -137,14 +137,14 @@ struct Server {
 impl Server {
     fn start(java: &Path, tool: &Path) -> Result<Server, String> {
         let port = free_port().map_err(|err| err.to_string())?;
-        let mut command = ending_with_us(java);
+        let mut command = program::quiet(java);
         command
             // Without the file in the temporary folder by which Java's own
             // tools find it.
             .args([HEAP, "-XX:+UseSerialGC", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData"])
             .args(["-cp", "languagetool-server.jar", "org.languagetool.server.HTTPServer", "--port", &port.to_string()])
             .current_dir(tool)
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         let mut child = Running::start_owned(&mut command).map_err(|err| format!("{}: {err}", java.display()))?;
@@ -187,22 +187,6 @@ impl Drop for Server {
 /// One nobody listens on now. LanguageTool cannot be asked to pick its own.
 fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port())
-}
-
-/// A program that ends when we do, however we do, given a pipe for its input:
-/// the pipe closes with us, and what waits on it ends the program. On Windows
-/// [`Running::start_owned`] is all it takes.
-fn ending_with_us(program: &Path) -> Command {
-    if cfg!(windows) {
-        return program::quiet(program);
-    }
-    const SCRIPT: &str = r#"exec 3<&0 </dev/null
-{ read -r _ <&3; kill -KILL $$; } >/dev/null 2>&1 &
-exec 3<&-
-exec "$@""#;
-    let mut command = program::quiet("sh");
-    command.args(["-c", SCRIPT, "sh"]).arg(program);
-    command
 }
 
 /// Whether Java starts from this folder. On Windows it knows its own place only
@@ -248,19 +232,6 @@ mod tests {
         assert!(local.ask(&actions, |_, _| Ok(())).unwrap_err().contains("not installed"));
         assert!(local.uninstall().unwrap_err().contains("not installed"));
         assert!(heard.is_empty());
-    }
-
-    /// Whatever ends the editor closes the pipe, a crash included.
-    #[cfg(unix)]
-    #[test]
-    fn it_ends_when_the_pipe_to_us_closes() {
-        let mut child = ending_with_us(Path::new("sleep")).arg("60").stdin(Stdio::piped()).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(child.try_wait().unwrap().is_none(), "it runs while we do");
-        drop(child.stdin.take());
-        let since = Instant::now();
-        assert!(!child.wait().unwrap().success());
-        assert!(since.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
