@@ -117,6 +117,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: true
+      # Apart, for the budget is that of the tests and this builds slowly.
+      - run: cargo test --no-run
       - run: make test
       - if: '!cancelled()'
         run: make mac

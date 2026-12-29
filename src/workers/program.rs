@@ -74,7 +74,7 @@ impl Minder {
         // Not `quiet`, which may wait for the login shell. In a group of its own
         // too: what ends the editor from a terminal is said to its whole group.
         let child = bare("/bin/sh")
-            .args(["-c", r#"read -r _; kill -KILL -- "-$1""#, "sh", &pid.to_string()])
+            .args(["-c", r#"read -r _; kill -s KILL -- "-$1""#, "sh", &pid.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -34,9 +34,18 @@ impl Disk {
         hdiutil(&args.into_iter().chain(how.iter().map(|word| word.as_ref())).collect::<Vec<_>>());
     }
 
-    /// As pulling it out does, whoever is using it.
+    /// As pulling it out does, whoever is using it; though the system itself, busy
+    /// with a new disk, may refuse for a moment.
     fn detach(&self) {
-        hdiutil(&["detach".as_ref(), self.at.as_ref(), "-force".as_ref()]);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let out = crate::workers::program::quiet("hdiutil").args(["detach", "-force"]).arg(&self.at).output().unwrap();
+            if out.status.success() {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "not detached: {}", String::from_utf8_lossy(&out.stderr));
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     /// What is on it, but for what the system keeps there for itself.
