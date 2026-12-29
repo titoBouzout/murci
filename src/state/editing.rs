@@ -642,6 +642,52 @@ impl AppState {
         if !self.lay_out_typed(tab, &op, w) {
             self.indent_closed(tab, &op, w);
         }
+        self.replace_typed(tab, &op, w);
+    }
+
+    /// Put what the system replaces a word by in its place, once the word has
+    /// ended, in prose: text that is no code, a comment or a string. An undo step
+    /// of its own, which gives the word back.
+    fn replace_typed(&mut self, tab: TabId, op: &EditOp, w: &Workers) {
+        if self.text_replacements.is_empty() || !self.settings.text_replacements {
+            return;
+        }
+        let ended = match op {
+            EditOp::Insert(typed) => single_char(typed).filter(|c| c.is_whitespace() || c.is_ascii_punctuation()),
+            EditOp::Newline => Some('\n'),
+            _ => None,
+        };
+        let Some(ended) = ended else { return };
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(doc) = self.docs.get(view.doc).filter(|doc| !doc.read_only && doc.linked.is_none()) else { return };
+        let is_prose = doc.commit.is_some() || matches!(doc.language, Language::PlainText | Language::Markdown);
+        let mut edits: Vec<Edit> = Vec::new();
+        for caret in view.carets().iter().rev().filter(|caret| !caret.has_selection()) {
+            // Return may have indented the line it began.
+            let mut end = caret.cursor;
+            while end > 0 && ended == '\n' && matches!(doc.text.char(end - 1), ' ' | '\t') {
+                end -= 1;
+            }
+            let Some(end) = end.checked_sub(1).filter(|at| doc.text.char(*at) == ended) else { continue };
+            let end = if ended == '\n' && end > 0 && doc.text.char(end - 1) == '\r' { end - 1 } else { end };
+            // The longest that ends there and is no part of a longer word.
+            let found = self
+                .text_replacements
+                .iter()
+                .filter_map(|(word, by)| {
+                    let start = end.checked_sub(word.chars().count()).filter(|start| *start < end && doc.text.slice(*start..end) == word.as_str())?;
+                    let is_whole = start == 0 || doc.text.char(start - 1).is_whitespace() || !word.starts_with(char::is_alphanumeric) || doc.text.char(start - 1).is_ascii_punctuation();
+                    is_whole.then_some((start, word, by))
+                })
+                .min_by_key(|(start, ..)| *start);
+            if let Some((start, word, by)) = found
+                && (is_prose || doc.place_of(start) == Some(brackets::Place::Text))
+            {
+                edits.push(Edit { start, removed: word.clone(), inserted: by.clone() });
+            }
+        }
+        let doc_id = view.doc;
+        self.splice(tab, doc_id, edits, history::Grouping::Alone, w);
     }
 
     /// Move the lines a bracket has just been typed under to a step inside the

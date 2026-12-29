@@ -300,6 +300,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // sidebar under the bar there is no longer a strip of drag-the-width
     // running up the side of the tabs.
     let sidebar_first = state.settings().sidebar_side == Side::Left;
+    let mut bar_padding = tabbar_padding(ui, metrics);
+    if !(sidebar_first && state.sidebar_visible()) {
+        bar_padding.left = bar_padding.left.max(sidebar::corner_room(state, ui.ctx()));
+    }
     if sidebar_first {
         actions.extend(sidebar::ui(state, ui));
     }
@@ -329,7 +333,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // active tab is the document's own background, and it only
                 // reads as sitting *on* the bar if the bar is darker than it.
                 .fill(theme.tabbar)
-                .inner_margin(tabbar_padding(ui, metrics).margin()),
+                .inner_margin(bar_padding.margin()),
         )
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
@@ -700,7 +704,7 @@ pub fn handed_over_drag(ctx: &egui::Context) {
 
 /// The same for a drag out of a window that is not the one being drawn, which
 /// lets go of it when it next is.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(any(target_os = "linux", windows))]
 pub fn handed_over_drag_of(ctx: &egui::Context, window: egui::ViewportId) {
     ctx.data_mut(|d| d.insert_temp(handed_over_id(window), true));
     ctx.request_repaint_of(window);
@@ -739,13 +743,13 @@ fn fills_screen(ui: &egui::Ui) -> bool {
 /// handles, over everything, drawing nothing — the only thing they change is
 /// the cursor, and only while the pointer is actually on one.
 ///
-/// Nothing here runs when the desktop is drawing the frame: then the frame is
+/// Nothing here runs when the desktop is drawing the frame, as a Mac always is: then the frame is
 /// outside our rect and these would only be stealing the first five points of
 /// the sidebar.
 fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     use egui::{Rect, ResizeDirection as Dir, Vec2};
 
-    if state.settings().window_decorations {
+    if !sidebar::window_buttons_shown(state) {
         return Vec::new();
     }
     // Nor when the window fills the screen. There is nothing to pull an edge
@@ -863,6 +867,11 @@ mod tests {
                 && typing.matches("self.is_said_again(&").count() == 2,
             "vendor/winit loses what an input method is composing on a Mac"
         );
+        assert!(
+            typing.matches("is_reading_key.set(").count() == 2 && typing.contains("else if !self.ivars().is_reading_key.get()"),
+            "vendor/winit drops what a Mac's list of emoji inserts"
+        );
+        assert!(typing.contains("#[method(mouseDownCanMoveWindow)]"), "vendor/winit moves a Mac's window with the tab dragged");
         let shape = include_str!("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
         assert!(
             shape.contains("saved_frame.set(") && shape.contains("saved_frame.take()"),
@@ -989,8 +998,9 @@ mod tests {
     }
 
     /// The desktop keeps the release of a drag it was handed, and the window's
-    /// edges still answer the pointer when it comes back.
+    /// edges still answer the pointer when it comes back. A Mac's are its own.
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn the_edges_answer_after_a_drag_the_desktop_took_over() {
         use crate::state::action::Action;
         use egui::{CursorIcon, Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};

@@ -193,6 +193,22 @@ $checks = [ordered]@{
     Drag $window (Tab 1) @((Spot 740 300), (Spot 760 380))
     Until { [Desk]::Windows($murci.Id).Count -eq 2 } 'a second window' | Out-Null
   }
+  'drag a tab out with Shift, and the system moves its window' = {
+    Drag $window (Tab 1) @((Spot 740 300), (Spot 760 380)) -Holding shift -Then {
+      $torn = Until { [Desk]::Windows($murci.Id) | Where-Object { $_ -ne $window } | Select-Object -First 1 } 'a second window, with the button still down'
+      Start-Sleep -Milliseconds 700
+      $was = [Desk]::Seen($torn); $to = Spot 800 420
+      [Desk]::PointAt($to[0], $to[1])
+      Until { [Desk]::Seen($torn).Left -gt $was.Left -and [Desk]::Seen($torn).Top -gt $was.Top } "it to follow the pointer from $was" | Out-Null
+    }
+    # Let go of, it stays, and the window it came from takes the mouse.
+    $torn = [Desk]::Windows($murci.Id) | Where-Object { $_ -ne $window } | Select-Object -First 1
+    $was = "$([Desk]::Seen($torn))"
+    $to = Spot 300 200
+    [Desk]::PointAt($to[0], $to[1]); Start-Sleep -Milliseconds 400
+    Same "$([Desk]::Seen($torn))" $was 'where it is'
+    In-Front 'two.txt'
+  }
   'copy in Explorer, paste here' = {
     Set-Content "$drop\$odd" there
     Set-Content "$drop\new.txt" there

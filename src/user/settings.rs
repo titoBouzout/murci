@@ -398,6 +398,7 @@ pub struct Settings {
     pub continue_comments: bool,
     /// The bracket that closes a block moves what is in it to where it belongs.
     pub indent_closed_block: bool,
+    pub text_replacements: bool,
     /// Which of the automatic edits above are off in one language:
     /// `{"Markdown": ["auto_indent"]}`.
     ///
@@ -671,6 +672,7 @@ impl Default for Settings {
             continue_lists: true,
             continue_comments: true,
             indent_closed_block: true,
+            text_replacements: true,
             // Two spaces at the end of a line are a line break in the first, and
             // a blank is part of the line in the others.
             auto_edits_off: ["Markdown", "MultiMarkdown", "Diff", "Diff (Basic)"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
@@ -1500,7 +1502,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("binary_files", "What happens when you open a file that is not text, nor a picture, which a tab shows: \"desktop\" opens it with the system's default application, \"open\" shows its bytes here, a picture's too, \"refuse\" only says so."),
     ("browser", "Program used by Open in Browser, such as \"firefox\" or \"chromium\". Empty uses the system's default."),
     ("tools", "Programs to run on a file or folder, offered by name under Run Tool…: [{\"name\": \"Lint\", \"argv\": [\"eslint\", \"{path}\"]}]. In each argument {path}, {dir}, {name} and {url} are the file's; with none of them the path goes last. {new.zip} is a name for a file to make: beside it, with that extension, and never one that is taken. It runs in the file's folder. A tool with a \"platform\", \"linux\", \"macos\" or \"windows\", is offered on that one only, so one name can be a tool of its own on each. Bound by name with run_tool and {\"name\": \"Lint\"}."),
-    ("window_decorations", "Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor."),
+    ("window_decorations", "Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons, which on a Mac are the system's own. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor."),
     ("display_server", "Display server to use, on Linux only: \"wayland\", \"x11\", or null for the session's own. Only needed when a compositor misbehaves; \"x11\" on a Wayland session runs through XWayland, with its scaling. Changing it restarts the editor."),
 ];
 
@@ -1556,6 +1558,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("reindent_paste", "Lay out text pasted with indentation by the language's rules. Off, such a paste puts back exactly what was copied."),
     ("continue_lists", "Continue a list when you press Return: bullets, numbers, > quotes and [ ] tasks. Only in prose such as Markdown and plain text. Return on an empty item ends the list."),
     ("continue_comments", "Go on with a comment when you press Return in one: \"// \" and what the language has like it, and the \" * \" of a /** comment. Return on an empty one ends it."),
+    ("text_replacements", "On a Mac, replace what the system's settings say, under Keyboard and Text Replacements, once the word has ended: in plain text, Markdown, comments and strings, and never in code. One undo gives the word back."),
     ("indent_closed_block", "When you type the bracket that closes a block under lines already there, indent them one step inside it. What each has beyond that stays, and one undo takes it back."),
     ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break, and in patches, where a blank is part of the line. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Underline color values in the text with the color they name."),

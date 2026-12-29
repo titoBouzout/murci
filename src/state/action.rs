@@ -403,6 +403,11 @@ pub enum Action {
     /// `at_top` is the display server saying it was the top edge of a screen;
     /// where it says where the pointer is instead, the drop already knows.
     DropGaveUp { at_top: bool },
+    /// Make a window of a tab still in the air, its corner there, and have the
+    /// system go on moving it: what arranges windows as they are moved, as
+    /// FancyZones does with Shift, knows no other way.
+    #[cfg(any(windows, test))]
+    TearOff { from: crate::state::window::WindowId, index: usize, corner: egui::Pos2 },
     /// It was for the program it was let go of over: nothing opens here.
     #[cfg_attr(not(any(target_os = "linux", all(windows, test))), expect(dead_code, reason = "only a compositor carries a drag"))]
     DropHandedOver,
@@ -1230,6 +1235,11 @@ pub enum Action {
     /// Stop checking the prose in this view's file — or start again. Written
     /// to `language-tool.json`, so it outlives the tab.
     ToggleFileChecked { view: TabId },
+    /// The system's list of emoji, where it has one to show.
+    ShowEmoji,
+    /// What the system has replaced as it is typed, and by what.
+    #[cfg(any(test, target_os = "macos"))]
+    TextReplacements(Vec<(String, String)>),
     /// Follow what other programs write to this file, or stop.
     ToggleFollowFile(DocId),
     /// How much larger than usual the desktop has text drawn.

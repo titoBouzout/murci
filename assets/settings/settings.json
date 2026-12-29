@@ -132,7 +132,7 @@
     }
   ],
 
-  // Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor.
+  // Use the desktop's title bar. Off, the tab bar takes its place and carries the window buttons, which on a Mac are the system's own. Some desktops, such as GNOME on Wayland, draw no title bar either way. Changing it restarts the editor.
   "window_decorations": false,
 
   // Display server to use, on Linux only: "wayland", "x11", or null for the session's own. Only needed when a compositor misbehaves; "x11" on a Wayland session runs through XWayland, with its scaling. Changing it restarts the editor.

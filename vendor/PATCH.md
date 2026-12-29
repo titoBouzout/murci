@@ -247,6 +247,15 @@ In `platform_impl/macos/view.rs`, all of it marked:
 - An input method left in the middle may still hand over, late, what became text
   that way: `is_said_again` keeps it from being written twice.
 
+- What is inserted with no key being read, from the list of emoji, dictation or a
+  pen, is handed over (`is_reading_key`). Upstream writes only what a key does.
+
+## Under a Mac's title bar
+
+The window's buttons are the system's, over a tab bar of ours. In
+`platform_impl/macos/view.rs`, `mouseDownCanMoveWindow` says no: the system
+otherwise moves the window by whatever is dragged there, a tab included.
+
 ## Back from full screen on a Mac
 
 A window without a title bar is given one for as long as it fills the screen.

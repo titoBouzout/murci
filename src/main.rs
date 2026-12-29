@@ -113,15 +113,15 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([700.0, 420.0])
             .with_title(crate::state::window::NAME)
             .with_app_id(app::APP_ID)
+            // The launcher's icon and the window's are one file, so the task
+            // switcher shows what the desktop entry showed.
+            .with_icon(ui::icon::default_app_icon());
             // No title bar by default: the tab strip is one. It carries the
             // window's close button and the blank end of it drags the window,
             // which is the whole of what a title bar does — and a second bar
             // above it would only repeat the name of the file the active tab
             // is already showing.
-            .with_decorations(read.settings.window_decorations)
-            // The launcher's icon and the window's are one file, so the task
-            // switcher shows what the desktop entry showed.
-            .with_icon(ui::icon::default_app_icon());
+    viewport = app::framed(viewport, &read.settings);
     // Where it was, when the platform is one that says. Left off entirely
     // rather than passed a placeholder: an unset position is the window
     // manager placing the window, which is what a first ever start wants.

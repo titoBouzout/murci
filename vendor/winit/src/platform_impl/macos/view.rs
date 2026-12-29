@@ -125,6 +125,10 @@ pub struct ViewState {
     /// MURCI PATCH: what the input method inserted for the key being read.
     inserted: RefCell<String>,
 
+    /// MURCI PATCH: whether a key is being read. What is inserted while none is
+    /// comes from the list of emoji, dictation or a pen.
+    is_reading_key: Cell<bool>,
+
     /// MURCI PATCH: what became text by `settle_marked_text`, until the next key.
     settled: RefCell<String>,
 
@@ -426,6 +430,9 @@ declare_class!(
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
                 self.ivars().ime_state.set(ImeState::Committed);
+            } else if !self.ivars().is_reading_key.get() && self.ivars().ime_allowed.get() && !is_control {
+                // MURCI PATCH: there is no key to come that would write it.
+                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
             }
         }
 
@@ -452,6 +459,13 @@ declare_class!(
     }
 
     unsafe impl WinitView {
+        // MURCI PATCH: under a title bar nothing is drawn in, what is there is ours:
+        // a tab is dragged, and not the window with it.
+        #[method(mouseDownCanMoveWindow)]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
         #[method(keyDown:)]
         fn key_down(&self, event: &NSEvent) {
             trace_scope!("keyDown:");
@@ -487,6 +501,7 @@ declare_class!(
             if self.ivars().ime_allowed.get() {
                 let events_for_nsview = NSArray::from_slice(&[&*event]);
                 self.ivars().inserted.borrow_mut().clear();
+                self.ivars().is_reading_key.set(true);
                 unsafe { self.interpretKeyEvents(&events_for_nsview) };
 
                 // MURCI PATCH: Apple's Korean has the first letter inserted and starts
@@ -496,6 +511,7 @@ declare_class!(
                 {
                     unsafe { self.interpretKeyEvents(&events_for_nsview) };
                 }
+                self.ivars().is_reading_key.set(false);
 
                 // If the text was committed we must treat the next keyboard event as IME related.
                 if self.ivars().ime_state.get() == ImeState::Committed {
@@ -832,6 +848,7 @@ impl WinitView {
             ime_state: Default::default(),
             input_source: Default::default(),
             inserted: Default::default(),
+            is_reading_key: Default::default(),
             settled: Default::default(),
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),

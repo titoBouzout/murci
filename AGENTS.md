@@ -331,7 +331,7 @@ holder.
    outside `make administrator`, **nor open a window** outside `make dialogs`; such tests are `#[ignore]`d.
 4. **A patched dependency stays patched.** `vendor/egui-winit` (Ctrl+V with
    files on the clipboard, Super, a Mac's Control-click, saying a copy failed, which window of the system a viewport is, where a key was struck), `vendor/winit` (Wayland `wl_data_device` both
-   ways, `xdg-session-management-v1`, the activation token, the files Finder opens the program with) and
+   ways, `xdg-session-management-v1`, the activation token, the files Finder opens the program with, what a Mac's list of emoji inserts, a tab dragged under a Mac's title bar) and
    `vendor/ferroni` (our open PR to it, byte for byte)
    are upstream plus changes marked
    `MURCI PATCH`; `vendor/syntect` is upstream master plus merged PRs plus ours

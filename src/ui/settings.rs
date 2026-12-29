@@ -716,7 +716,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // to be it — so this window has a strip of its own with the same three
     // buttons in the same corner, and blank bar to drag it by. With the
     // desktop's decorations on it is the desktop's job and this is not drawn.
-    if super::sidebar::window_buttons_shown(state) {
+    if !state.settings().window_decorations {
         egui::Panel::top(Id::unique(("settings-title", win)))
             .exact_size(metrics.tabbar_height)
             .show_separator_line(false)
@@ -725,11 +725,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 let full = ui.max_rect();
                 // The tab bar's padding, so the buttons are where its own are.
                 let bar = full - super::tabbar_padding(ui, metrics).margin();
-                actions.extend(super::tabbar::window_buttons(state, ui, bar));
+                let has_buttons = super::sidebar::window_buttons_shown(state);
+                if has_buttons {
+                    actions.extend(super::tabbar::window_buttons(state, ui, bar));
+                }
                 // What it is, and blank bar out to the buttons to drag it by —
                 // the same gesture the tab bar's blank is, because it is the
                 // same thing: a window with nowhere to grab cannot be moved.
-                let blank = egui::Rect::from_min_max(full.left_top(), egui::Pos2::new(super::tabbar::window_buttons_rect(bar).left(), full.bottom()));
+                let blank = egui::Rect::from_min_max(full.left_top(), egui::Pos2::new(if has_buttons { super::tabbar::window_buttons_rect(bar).left() } else { full.right() }, full.bottom()));
                 let response =
                     ui.interact(blank, ui.scope_id().with("settings_drag"), egui::Sense::click_and_drag());
                 if response.drag_started_by(egui::PointerButton::Primary) {
@@ -740,7 +743,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
                 super::ink::caption(
                     ui.painter(),
-                    egui::Pos2::new(blank.left() + metrics.tab_padding.left, bar.center().y),
+                    egui::Pos2::new(blank.left() + metrics.tab_padding.left.max(super::sidebar::corner_room(state, ui.ctx())), bar.center().y),
                     egui::Align::Min,
                     "Settings",
                     &egui::FontId::proportional(state.ui_font_size()),

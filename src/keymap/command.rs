@@ -633,6 +633,8 @@ pub enum Command {
     ToggleFileChecked,
     /// Read what other programs write to this file, or leave the text as it is.
     ToggleFollowFile,
+    /// The system's list of emoji and signs. Only a Mac has one to be asked for.
+    ShowEmoji,
     /// Stop checking every file coloured by this one's syntax, or start
     /// again: the entry in `syntaxes` in `language-tool.json`, which is what
     /// says a language is worth reading the prose of at all.
@@ -1177,6 +1179,7 @@ impl Command {
             ("Ignore Rule".into(), Command::IgnoreRule),
             ("Check This File".into(), Command::ToggleFileChecked),
             ("Follow This File When It Changes on Disk".into(), Command::ToggleFollowFile),
+            ("Emoji & Symbols".into(), Command::ShowEmoji),
             ("Check This Syntax".into(), Command::ToggleSyntaxChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Go To Line…".into(), Command::GotoLinePrompt),
@@ -2019,6 +2022,7 @@ impl Command {
             "ignore_rule" => Command::IgnoreRule,
             "toggle_file_checked" | "skip_file" => Command::ToggleFileChecked,
             "toggle_follow_file" => Command::ToggleFollowFile,
+            "show_emoji" => Command::ShowEmoji,
             "toggle_syntax_checked" | "skip_syntax" => Command::ToggleSyntaxChecked,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "indent_using_tabs" => Command::SetIndent { tabs: true },
@@ -3130,6 +3134,8 @@ impl Command {
                 Action::IgnoreRule { view, at }
             }
             Command::ToggleFileChecked => Action::ToggleFileChecked { view: view? },
+            Command::ShowEmoji if cfg!(target_os = "macos") => Action::ShowEmoji,
+            Command::ShowEmoji => return None,
             Command::ToggleFollowFile => Action::ToggleFollowFile(state.views.get(&view?).map(|view| view.doc).filter(|doc| state.docs.get(*doc).is_some_and(|doc| doc.path.is_some()))?),
             Command::ToggleSyntaxChecked => Action::ToggleSyntaxChecked { view: view? },
             Command::SkipScope => {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 /// Finder has no cut, only a paste that moves, so this is a word of ours: here
@@ -113,7 +113,7 @@ fn plain_text() -> &'static NSString {
     unsafe { NSPasteboardTypeString }
 }
 
-/// The Edit menu: what each entry is called, does, and is struck with beside ⌘.
+/// What the Edit menu has for a dialog: what each entry is called, does, and is struck with beside ⌘.
 /// A capital is with Shift.
 fn edits() -> [(&'static str, Sel, &'static str); 6] {
     [
@@ -127,42 +127,73 @@ fn edits() -> [(&'static str, Sel, &'static str); 6] {
 }
 
 /// Show a dialog, on a thread that may wait. A Mac's text fields take ⌘C and
-/// the like from the Edit menu, which is there only meanwhile: the editor has
+/// the like from the Edit menu, where they are only meanwhile: the editor has
 /// these keys itself, and a menu would have them first.
 pub fn show(dialog: impl FnOnce()) {
     struct Taken;
     impl Drop for Taken {
         fn drop(&mut self) {
-            dispatch2::run_on_main(take_edit_menu);
+            dispatch2::run_on_main(take_edits);
         }
     }
-    dispatch2::run_on_main(put_edit_menu);
+    dispatch2::run_on_main(put_edits);
     let _taken = Taken;
     dialog();
 }
 
-fn put_edit_menu(main: MainThreadMarker) {
-    let Some(bar) = NSApplication::sharedApplication(main).mainMenu() else { return };
-    let title = NSString::from_str("Edit");
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(main), &title);
-    for (name, action, key) in edits() {
-        // SAFETY: selectors every responder may be sent, each with its sender.
-        let entry = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(main), &NSString::from_str(name), Some(action), &NSString::from_str(key))
-        };
-        menu.addItem(&entry);
+/// The list of emoji and signs, beside the caret. What is picked is typed.
+pub fn show_emoji() {
+    if let Some(main) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(main).orderFrontCharacterPalette(None);
     }
+}
+
+/// An entry of a menu, struck with `key` and what is held beside it.
+fn entry(main: MainThreadMarker, name: &str, action: Sel, key: &str) -> Retained<NSMenuItem> {
+    // SAFETY: selectors every responder may be sent, each with its sender.
+    unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(main), &NSString::from_str(name), Some(action), &NSString::from_str(key))
+    }
+}
+
+const EDIT: &str = "Edit";
+
+/// The Edit menu, with the one entry the system strikes by itself: Globe+E.
+/// ⌃⌘Space is in the keymap.
+pub fn have_edit_menu() {
+    let Some(main) = MainThreadMarker::new() else { return };
+    let Some(bar) = NSApplication::sharedApplication(main).mainMenu() else { return };
+    let title = NSString::from_str(EDIT);
+    if bar.itemWithTitle(&title).is_some() {
+        return;
+    }
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(main), &title);
+    let emoji = entry(main, "Emoji & Symbols", sel!(orderFrontCharacterPalette:), "e");
+    emoji.setKeyEquivalentModifierMask(NSEventModifierFlags::Function);
+    menu.addItem(&emoji);
     let held = NSMenuItem::new(main);
     held.setTitle(&title);
     held.setSubmenu(Some(&menu));
     bar.addItem(&held);
 }
 
-fn take_edit_menu(main: MainThreadMarker) {
-    if let Some(bar) = NSApplication::sharedApplication(main).mainMenu()
-        && let Some(held) = bar.itemWithTitle(&NSString::from_str("Edit"))
-    {
-        bar.removeItem(&held);
+fn edit_menu(main: MainThreadMarker) -> Option<Retained<NSMenu>> {
+    NSApplication::sharedApplication(main).mainMenu()?.itemWithTitle(&NSString::from_str(EDIT))?.submenu()
+}
+
+fn put_edits(main: MainThreadMarker) {
+    let Some(menu) = edit_menu(main) else { return };
+    for (at, (name, action, key)) in edits().into_iter().enumerate() {
+        menu.insertItem_atIndex(&entry(main, name, action, key), at as isize);
+    }
+}
+
+fn take_edits(main: MainThreadMarker) {
+    let Some(menu) = edit_menu(main) else { return };
+    for (name, ..) in edits() {
+        if let Some(item) = menu.itemWithTitle(&NSString::from_str(name)) {
+            menu.removeItem(&item);
+        }
     }
 }
 

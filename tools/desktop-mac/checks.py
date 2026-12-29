@@ -218,12 +218,18 @@ def row(name, rows=None):
     return spot(murci.windows()[0]["box"][2] - 160, 49 + 33 * (rows or ROWS).index(name))
 
 
+# What the window's own buttons take of the bar.
+BUTTONS = 78
+# Where the bar has nothing on it.
+BLANK = 330 + BUTTONS
+
+
 def tab(n):
-    return spot(60 + 120 * n, 15)
+    return spot(BUTTONS + 60 + 120 * n, 15)
 
 
 def bar():
-    return spot(330, 15)
+    return spot(BLANK, 15)
 
 
 def middle(box):
@@ -603,8 +609,8 @@ def dialog():
     same((PROJECT / "panel name.txt").read_text(), "typed\n", "what was saved")
     # Its menu went with it: the editor has these keys again.
     murci.titled("panel")
-    menus = script(f'tell application "System Events" to get name of menu bar items of menu bar 1 of (first process whose unix id is {murci.pid})')
-    assert "Edit" not in menus, f"the menus are {menus}"
+    menus = script(f'tell application "System Events" to get name of menu items of menu 1 of menu bar item "Edit" of menu bar 1 of (first process whose unix id is {murci.pid})')
+    assert "Emoji" in menus and "Copy" not in menus, f"the Edit menu has {menus}"
     press("cmd+a", "cmd+c")
     until(lambda: clipboard().rstrip("\n") == "typed", lambda: f"the text on the clipboard, which has {clipboard()!r}")
 
@@ -686,7 +692,9 @@ def restarted():
     press("text:typed")
     pid = murci.pid
     write(USER / "settings/settings.json", {"window_decorations": True})
-    until(lambda: any(one["kind"] == "AXCloseButton" for one in murci.named()), "a window with a title bar", 40)
+    until(lambda: not murci.windows(), "it to start again", 40)
+    until(murci.windows, "a window with a title bar", 40)
+    assert any(one["kind"] == "AXCloseButton" for one in murci.named()), "it has no buttons"
     murci.titled("two.txt", 30)
     same(murci.pid, pid, "the process")
     same(len(murci.windows()), 1, "the number of windows")
@@ -774,13 +782,13 @@ def shapes():
     def follows():
         nonlocal gone
         gone += 6
-        hand("mouse", "held", f"to:{left + 330 + gone},{top + 15 + gone / 2}")
+        hand("mouse", "held", f"to:{left + BLANK + gone},{top + 15 + gone / 2}")
         return box()[0] > left
 
     until(follows, lambda: f"it to follow the hand, which went {gone}, beside {beside()}")
     x, y, *_ = box()
     assert x - left <= gone, f"it went {x - left}, and the hand {gone}"
-    hand("mouse", "held", f"to:{left + 330 + gone + 80},{top + 15 + gone / 2 + 40}", "wait:200", "up")
+    hand("mouse", "held", f"to:{left + BLANK + gone + 80},{top + 15 + gone / 2 + 40}", "wait:200", "up")
     until(lambda: is_near(box(), [x + 80, y + 40, wide + 100, high]), lambda: f"it to be moved, and it is {box()}, beside {beside()}")
     was = box()
     press("ctrl+cmd+f")

@@ -1125,6 +1125,30 @@ impl AppState {
         self.carrying.and_then(|carried| carried.at).is_some_and(|at| at.y <= 1.0)
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn tear_off(&mut self, from: WindowId, index: usize, corner: egui::Pos2, w: &Workers) {
+        let Some(win) = self.win_by(from) else { return };
+        let tabs = win.chosen_with(index);
+        // All of them would leave an empty window behind.
+        if tabs.is_empty() || tabs.len() >= win.tabs.len() {
+            return;
+        }
+        let like = win.geometry;
+        self.carrying = None;
+        self.tabs_to_new_window(&tabs, w);
+        // Its tab under the pointer, as the one in the air was.
+        let beside = match self.sidebar_visible() && self.settings().sidebar_side == super::action::Side::Left {
+            true => self.sidebar_width(),
+            false => 0.0,
+        };
+        let zoom = self.zoom();
+        let shape = crate::user::session::Geometry { x: (corner.x - beside) * zoom, y: corner.y * zoom, maximized: false, desktop: None, ..like };
+        let win = self.win_mut();
+        win.placed = Some(shape);
+        win.geometry = shape;
+        self.should_carry = Some(self.window);
+    }
+
     pub(super) fn drop_gave_up(&mut self, at_top: bool, w: &Workers) {
                 let Some(drop) = self.pending_drop.take() else { return };
                 let like = self.win_by(drop.from).map(|win| win.geometry).unwrap_or_default();

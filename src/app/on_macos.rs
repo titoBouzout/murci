@@ -100,6 +100,29 @@ pub fn open_many_files() {
     }
 }
 
+/// Read what the system's settings have replaced as it is typed: in the
+/// Keyboard ones, under Text Replacements.
+pub fn read_replacements(actions: Sender<Action>) {
+    // The preferences are kept by another program, which may take its time.
+    std::thread::spawn(move || {
+        let _ = actions.send(Action::TextReplacements(replacements()));
+    });
+}
+
+fn replacements() -> Vec<(String, String)> {
+    let Some(entries) = NSUserDefaults::standardUserDefaults().arrayForKey(ns_string!("NSUserDictionaryReplacementItems")) else { return Vec::new() };
+    let said = |entry: &NSDictionary, name: &NSString| Some(entry.objectForKey(name)?.downcast_ref::<NSString>()?.to_string());
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let entry = entry.downcast_ref::<NSDictionary>()?;
+            let is_off = entry.objectForKey(ns_string!("on")).and_then(|on| Some(!on.downcast_ref::<NSNumber>()?.as_bool())).unwrap_or(false);
+            let pair = (said(entry, ns_string!("replace"))?, said(entry, ns_string!("with"))?);
+            (!is_off).then_some(pair)
+        })
+        .collect()
+}
+
 /// Take what Finder and the Dock hand over, those it started the program with
 /// included, as another launch that names them.
 pub fn take_files(actions: Sender<Action>) {
@@ -188,5 +211,25 @@ mod tests {
         for name in unwanted() {
             assert!(defaults.objectForKey(name).is_some() && !defaults.boolForKey(name), "{name}");
         }
+    }
+
+    /// Whatever the machine has, it can be read, and what is given is.
+    #[test]
+    fn the_systems_replacements_are_read() {
+        let entry = |on: bool, replace: &str, with: &str| {
+            let on = NSNumber::new_bool(on);
+            let (replace, with) = (NSString::from_str(replace), NSString::from_str(with));
+            NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
+                &[ns_string!("on"), ns_string!("replace"), ns_string!("with")],
+                &[(*on).as_ref(), (*replace).as_ref(), (*with).as_ref()],
+            )
+        };
+        let entries = objc2_foundation::NSArray::from_retained_slice(&[entry(true, "omw", "On my way!"), entry(false, "brb", "no")]);
+        let ours = NSDictionary::from_slices(&[ns_string!("NSUserDictionaryReplacementItems")], &[(*entries).as_ref()]);
+        // SAFETY: an array of dictionaries is a value a preference may have.
+        unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&ours) };
+        let read = replacements();
+        // What the user has of their own is before what is registered.
+        assert!(!read.is_empty() && !read.contains(&("brb".into(), "no".into())), "{read:?}");
     }
 }

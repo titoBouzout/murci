@@ -21508,3 +21508,79 @@ fn a_change_is_kept_or_put_back_from_the_gutter() {
     assert!(!out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == color)));
     let _ = crate::workers::delete::dir_all(&root);
 }
+
+/// What the system replaces is, once the word ends: at every caret, whole words,
+/// the longest of them, in prose and never in code; and one undo gives it back.
+#[test]
+fn the_systems_replacements_are_put_in_prose() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    let pair = |word: &str, by: &str| (word.to_string(), by.to_string());
+    state.apply(Action::TextReplacements(vec![pair("omw", "On my way!"), pair("(c)", "\u{a9}"), pair("mw", "no"), pair("x omw", "longest"), pair("", "nothing")]), &w);
+    state.apply(Action::NewFile, &w);
+    let tab = state.active_tab_id().unwrap();
+    let doc = state.views[&tab].doc;
+    let typed = |state: &mut AppState, text: &str, ops: &[EditOp]| {
+        let id = state.views[&tab].doc;
+        let all = state.docs[id].text.len_chars();
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(all) }]);
+        state.apply(Action::Edit { tab, op: EditOp::Paste(text.into()) }, &w);
+        let ends: Vec<Caret> = text.char_indices().filter(|(_, c)| *c == '|').enumerate().map(|(nth, (at, _))| Caret::at(at - nth)).collect();
+        let plain = text.replace('|', "");
+        let all = state.docs[id].text.len_chars();
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(all) }]);
+        state.apply(Action::Edit { tab, op: EditOp::Paste(plain) }, &w);
+        state.views.get_mut(&tab).unwrap().set_carets(ends);
+        for op in ops {
+            state.apply(Action::Edit { tab, op: op.clone() }, &w);
+        }
+        state.docs[id].text.to_string()
+    };
+    let space = [EditOp::Insert(" ".into())];
+    assert_eq!(typed(&mut state, "omw|\nsay omw|", &space), "On my way! \nsay On my way! ");
+    state.apply(Action::Undo { tab }, &w);
+    assert_eq!(state.docs[doc].text.to_string(), "omw \nsay omw ", "the word, and what ended it");
+    assert_eq!(typed(&mut state, "a(c)|", &space), "a\u{a9} ");
+    assert_eq!(typed(&mut state, "comw|", &space), "comw ", "part of a word");
+    assert_eq!(typed(&mut state, "x omw|", &space), "longest ");
+    assert_eq!(typed(&mut state, "  omw|", &[EditOp::Newline]), "  On my way!\n  ");
+    assert_eq!(typed(&mut state, "omw|", &[EditOp::Insert("s".into())]), "omws");
+    assert_eq!(state.views[&tab].cursor(), 4);
+
+    state.docs[doc].language = Language::Rust;
+    assert_eq!(typed(&mut state, "omw|", &space), "omw ", "code");
+    state.docs[doc].language = Language::PlainText;
+    state.settings.text_replacements = false;
+    assert_eq!(typed(&mut state, "omw|", &space), "omw ");
+}
+
+/// A tab in the air becomes a window where it is, which the system is to go on
+/// moving; and the last of a window stays in it.
+#[test]
+fn a_tab_in_the_air_is_made_a_window_the_system_moves() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    for _ in 0..3 {
+        state.apply(Action::NewFile, &w);
+    }
+    let from = state.win().id;
+    let (wide, high) = (900.0, 600.0);
+    state.apply(Action::WindowGeometry(from, crate::user::session::Geometry { x: 5.0, y: 5.0, w: wide, h: high, maximized: true, desktop: None }), &w);
+    let moved = state.win().tabs[1].id;
+    let corner = egui::pos2(1500.0, 300.0);
+    state.apply(Action::Carrying(Some(Carried { from, at: Some(corner) })), &w);
+    state.apply(Action::TearOff { from, index: 1, corner }, &w);
+    assert_eq!(state.windows().len(), 2);
+    let new = state.win();
+    assert_eq!(new.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [moved]);
+    assert_eq!(state.should_carry, Some(new.id));
+    assert!(state.carrying().is_none() && !new.dropped);
+    let placed = new.placed.unwrap();
+    let beside = if state.sidebar_visible() && state.settings().sidebar_side == action::Side::Left { state.sidebar_width() } else { 0.0 };
+    assert_eq!((placed.x, placed.y, placed.w, placed.h, placed.maximized), ((1500.0 - beside) * state.zoom(), 300.0 * state.zoom(), wide, high, false));
+
+    let new = new.id;
+    state.should_carry = None;
+    state.apply(Action::TearOff { from: new, index: 0, corner }, &w);
+    assert_eq!((state.windows().len(), state.should_carry), (2, None));
+}

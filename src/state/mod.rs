@@ -975,6 +975,10 @@ pub struct AppState {
     /// A window the user has started dragging by its tab bar. The window
     /// manager moves it; all we can do is say when it began.
     pub should_drag: Option<WindowId>,
+    /// A window made of a tab in the air, which the system is to move from here
+    /// once there is one.
+    #[cfg(any(windows, test))]
+    pub should_carry: Option<WindowId>,
     /// The same, for a resize started at one of the window's own edges — which
     /// is how an undecorated window is resized, there being no frame around it
     /// to grab.
@@ -1170,6 +1174,8 @@ pub struct AppState {
     system_is_light: Option<bool>,
     /// How much larger than usual the desktop has text drawn.
     system_text_scale: f32,
+    /// What the system has replaced as it is typed. None but on a Mac.
+    text_replacements: Vec<(String, String)>,
     /// The application's icon and the plate colour it was drawn on; `None`
     /// until the first one is drawn (`sync_icon`).
     icon: Option<(egui::Color32, std::sync::Arc<egui::IconData>)>,
@@ -1428,6 +1434,8 @@ impl Default for AppState {
             settings_read: false,
             should_raise: None,
             should_drag: None,
+            #[cfg(any(windows, test))]
+            should_carry: None,
             should_resize: None,
             should_fullscreen: None,
             should_minimize: None,
@@ -1488,6 +1496,7 @@ impl Default for AppState {
             desktop_shown: None,
             system_is_light: None,
             system_text_scale: 1.0,
+            text_replacements: Vec::new(),
             icon: None,
             icon_drawing: false,
             conflicts: HashSet::new(),
@@ -3227,6 +3236,8 @@ impl AppState {
             }
             Action::Carrying(carried) => self.carrying = carried,
             Action::TakeDropped(to) => self.take_dropped(to, w),
+            #[cfg(any(windows, test))]
+            Action::TearOff { from, index, corner } => self.tear_off(from, index, corner, w),
             Action::DropGaveUp { at_top } => self.drop_gave_up(at_top, w),
             Action::DropHandedOver => self.pending_drop = None,
             Action::NewWindow => {
@@ -3991,6 +4002,12 @@ impl AppState {
             }
             Action::IgnoreWord { view, at } => self.ignore_word(view, at, w),
             Action::ToggleFileChecked { view } => self.toggle_file_checked(view, w),
+            Action::ShowEmoji => {
+                #[cfg(target_os = "macos")]
+                crate::workers::os::macos::show_emoji();
+            }
+            #[cfg(any(test, target_os = "macos"))]
+            Action::TextReplacements(replacements) => self.text_replacements = replacements,
             Action::ToggleFollowFile(doc) => self.toggle_follow_file(doc, w),
             #[cfg(any(test, not(target_os = "macos")))]
             Action::SystemTextScale(scale) => self.system_text_scale = scale.clamp(0.5, 3.0),

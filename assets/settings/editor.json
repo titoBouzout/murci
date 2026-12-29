@@ -143,6 +143,9 @@
   // Go on with a comment when you press Return in one: "// " and what the language has like it, and the " * " of a /** comment. Return on an empty one ends it.
   "continue_comments": true,
 
+  // On a Mac, replace what the system's settings say, under Keyboard and Text Replacements, once the word has ended: in plain text, Markdown, comments and strings, and never in code. One undo gives the word back.
+  "text_replacements": true,
+
   // When you type the bracket that closes a block under lines already there, indent them one step inside it. What each has beyond that stays, and one undo takes it back.
   "indent_closed_block": true,
 

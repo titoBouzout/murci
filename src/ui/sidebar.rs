@@ -13,8 +13,21 @@ use super::Ctx;
 /// corner, in the shape the rest of the desktop uses — and ours would be a
 /// second minimize, maximize and close a few points below the real ones, doing
 /// the same three things.
+///
+/// Nor on a Mac, whose own are over the tab bar: see [`corner_room`].
 pub fn window_buttons_shown(state: &AppState) -> bool {
-    !state.settings().window_decorations
+    !state.settings().window_decorations && !cfg!(target_os = "macos")
+}
+
+/// How much of the top left corner a Mac's own buttons take, where they are over
+/// what we draw. They go with the title bar of a window that fills the screen.
+pub fn corner_room(state: &AppState, ctx: &egui::Context) -> f32 {
+    let is_whole = ctx.input(|i| i.viewport().fullscreen).unwrap_or(false);
+    match cfg!(target_os = "macos") && !state.settings().window_decorations && !is_whole {
+        // As large as the system draws them, whatever our zoom is.
+        true => 78.0 / ctx.zoom_factor(),
+        false => 0.0,
+    }
 }
 
 /// The sidebar host. Flipping sides is a state read, not a rebuild: what is in
@@ -81,6 +94,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // *in* it, and a sidebar showing a short file name would otherwise
             // shrink to it and overwrite the width the user dragged.
             ui.set_min_width(ui.available_width());
+
+            // The strip a Mac's buttons are on, which moves the window as they would.
+            if state.settings().sidebar_side == Side::Left && corner_room(state, ui.ctx()) > 0.0 {
+                let size = egui::vec2(ui.available_width(), state.theme().metrics.tabbar_height);
+                let strip = ui.allocate_response(size, egui::Sense::click_and_drag());
+                if strip.drag_started_by(egui::PointerButton::Primary) {
+                    actions.push(Action::DragWindow(state.win().id));
+                }
+                if strip.double_clicked() {
+                    actions.push(Action::MaximizeWindow(state.win().id));
+                }
+            }
 
             let cx = Ctx {
                 state,

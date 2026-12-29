@@ -83,6 +83,7 @@
   // ⌘Space is Spotlight's and F11 shows the desktop.
   { "keys": "cmd+space", "command": "none" },
   { "keys": "ctrl+space", "command": "complete" },
+  { "keys": "ctrl+cmd+space", "command": "show_emoji" },
   { "keys": "f11", "command": "none" },
   // And ⌘M minimizes the window.
   { "keys": "cmd+m", "command": "minimize_window" },

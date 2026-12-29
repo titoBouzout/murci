@@ -129,6 +129,15 @@ fn on_wayland(_cc: &eframe::CreationContext<'_>) -> bool {
     false
 }
 
+/// A window with the frame the settings ask for. Without the desktop's title
+/// bar the tab bar is one, and on a Mac the system's buttons are over it.
+pub fn framed(builder: egui::ViewportBuilder, settings: &crate::user::settings::Settings) -> egui::ViewportBuilder {
+    match cfg!(target_os = "macos") && !settings.window_decorations {
+        true => builder.with_decorations(true).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false),
+        false => builder.with_decorations(settings.window_decorations),
+    }
+}
+
 impl App {
     /// `session` is what `main` read on its way to building the window — it
     /// needed the size out of it before there was a window at all, and reading
@@ -242,6 +251,8 @@ impl App {
         {
             on_macos::take_files(app.workers.actions.clone());
             on_macos::take_quit(app.workers.actions.clone());
+            on_macos::read_replacements(app.workers.actions.clone());
+            crate::workers::os::macos::have_edit_menu();
         }
         let wanted = launch.is_bare();
         if !wanted && let Some(session) = session.take() {
@@ -940,8 +951,8 @@ impl eframe::App for App {
                 // program rather than a differently-shaped one — and a window
                 // is built with its decorations, so this is not a preference a
                 // window can change for itself anyway.
-                .with_decorations(state.settings().window_decorations)
                 .with_icon(state.app_icon());
+            builder = framed(builder, state.settings());
             if let Some(pos) = placed
                 .filter(|_| !dropped)
                 .and_then(|g| g.pos())
@@ -1000,7 +1011,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         if *looked_after != windows && state.should_place.is_none() {
             on_windows::look_after(&ctx);
-            *looked_after = windows;
+            *looked_after = windows.clone();
         }
 
         // And whatever the pointer carried off the edge of a window, in a
@@ -1017,6 +1028,8 @@ impl eframe::App for App {
         let is_for_another = |ghost: &ui::Ghost| !handed_files(state, ghost).is_empty();
         #[cfg(not(windows))]
         let is_for_another = |_: &ui::Ghost| false;
+        #[cfg(windows)]
+        let is_for_another = |ghost: &ui::Ghost| is_for_another(ghost) || torn_off(&ctx, state, ghost).is_some();
         if let Some(ghost) = ui::ghost(&ctx, is_for_another) {
             #[cfg(target_os = "linux")]
             hand_to_compositor(&ctx, state, workers, compositor_drag, ghost);
@@ -1063,6 +1076,8 @@ impl eframe::App for App {
                 if let Some(since) = away.take() {
                     // Where commits are made, more often than here.
                     state.doubt_changes();
+                    #[cfg(target_os = "macos")]
+                    on_macos::read_replacements(workers.actions.clone());
                     ctx.request_repaint();
                     workers.fs.attend(true);
                     // A window is moved to another desktop from outside it.
@@ -1160,6 +1175,16 @@ impl eframe::App for App {
         // grab, so the bar is it, and only here can the window manager be told.
         if let Some(id) = state.should_drag.take() {
             ctx.send_viewport_cmd_to(viewport_of(state, id), egui::ViewportCommand::StartDrag);
+        }
+
+        // The one a tab became, while the button is still down: with it up, the
+        // system would have the window follow the pointer until the next click.
+        #[cfg(windows)]
+        if let Some(id) = state.should_carry.take_if(|id| windows.contains(id))
+            && on_windows::is_button_held()
+        {
+            ctx.send_viewport_cmd_to(viewport_of(state, id), egui::ViewportCommand::StartDrag);
+            ctx.request_repaint();
         }
 
         // And the edges resize it, for the same reason: an undecorated window
@@ -1512,9 +1537,29 @@ fn hand_to_compositor(
 /// let go of over a window of ours, they arrive as files dropped by anybody.
 #[cfg(windows)]
 fn hand_to_windows(ctx: &egui::Context, state: &mut AppState, workers: &Workers, ghost: ui::Ghost) {
-    on_windows::drag_out(handed_files(state, &ghost));
+    match torn_off(ctx, state, &ghost) {
+        Some(tear) => {
+            state.apply(tear, workers);
+            ctx.request_repaint();
+        }
+        None => on_windows::drag_out(handed_files(state, &ghost)),
+    }
     state.apply(Action::Carrying(None), workers);
     ui::handed_over_drag_of(ctx, viewport_of(state, ghost.window));
+}
+
+/// What makes a window of a tab in the air: Shift, where no window of ours is.
+#[cfg(windows)]
+fn torn_off(ctx: &egui::Context, state: &AppState, ghost: &ui::Ghost) -> Option<Action> {
+    let ui::Carrying::Tab(index) = ghost.what else { return None };
+    let at = ghost.at?;
+    let from = state.win_by(ghost.window)?;
+    let is_held = ctx.input_for(viewport_of(state, ghost.window), |i| i.modifiers.shift);
+    if !is_held || state.carrying().is_none() || from.chosen_with(index).len() >= from.tabs.len() {
+        return None;
+    }
+    let is_over = |id| ctx.input_for(viewport_of(state, id), |i| i.viewport().inner_rect).is_some_and(|rect| rect.contains(at));
+    (!state.windows().iter().any(|win| is_over(win.id))).then_some(Action::TearOff { from: ghost.window, index, corner: at - ghost.grab })
 }
 
 /// Notice that a drag the compositor was carrying is over.

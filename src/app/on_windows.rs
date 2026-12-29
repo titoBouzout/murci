@@ -93,6 +93,18 @@ fn rect(Area { left, top, right, bottom }: Area) -> RECT {
     RECT { left, top, right, bottom }
 }
 
+/// Whether the button a drag is made with is down now, whatever this thread has
+/// been told so far.
+pub fn is_button_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: plain questions. The state is that of the button itself, not of what it is taken for.
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(i32::from(button)) < 0
+    }
+}
+
 static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
 static IS_ENDING: AtomicBool = AtomicBool::new(false);
 
