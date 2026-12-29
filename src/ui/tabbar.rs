@@ -289,8 +289,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // out of the theme rather than one typed here, so it follows the bar it is
     // measured against when the chrome is scaled.
     let detach = metrics.tabbar_height;
-    // Held still, a tab is not being taken anywhere: the ones from it to the
-    // pointer are chosen together, and letting go brings the menu for them.
+    // Held still, a tab is not being taken anywhere: it and those the pointer goes
+    // over are chosen together, and letting go brings the menu for them.
     let choosing_id = ui.scope_id().with(CHOOSING);
 
     for index in 0..count {
@@ -321,21 +321,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             && let Some(pos) = response.interact_pointer_pos() {
                 ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
             }
+        let mut is_new = false;
         let is_down = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
         if is_down && !response.dragged() && count > 1 {
             let (now, since) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time)));
-            if now - since >= HOLD {
+            if now - since >= HOLD && ui.data(|d| d.get_temp::<TabId>(choosing_id)) != Some(tab.id) {
                 ui.data_mut(|d| d.insert_temp(choosing_id, tab.id));
-            } else {
+                actions.push(Action::ChooseTabs(vec![tab.id]));
+                is_new = true;
+            } else if now - since < HOLD {
                 ui.ctx().request_repaint_after_secs((HOLD - (now - since)) as f32);
             }
         }
         let is_choosing = ui.data(|d| d.get_temp::<TabId>(choosing_id)) == Some(tab.id);
-        if is_choosing && let Some(pointer) = response.interact_pointer_pos() {
-            let at = pointer.x - strip.left() + scroll;
-            let under = slots.iter().rposition(|slot| *slot <= at).unwrap_or(0);
-            let chosen: Vec<TabId> = state.win().tabs[index.min(under)..=index.max(under)].iter().map(|tab| tab.id).collect();
-            if chosen != state.win().chosen {
+        if is_choosing && !is_new && is_down {
+            let path = pointer_path(ui);
+            let is_over = |at: usize| {
+                let face = Rect::from_min_size(Pos2::new(slots[at] - scroll + strip.left(), full.top()), Vec2::new(widths[at], h)).intersect(strip);
+                face.is_positive() && path.windows(2).any(|step| crosses(step[0], step[1], face))
+            };
+            let win = state.win();
+            let chosen: Vec<TabId> = win.tabs.iter().enumerate().filter(|(at, tab)| win.chosen.contains(&tab.id) || is_over(*at)).map(|(_, tab)| tab.id).collect();
+            if chosen != win.chosen {
                 actions.push(Action::ChooseTabs(chosen));
             }
         }
@@ -623,6 +630,35 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     }
 
     actions
+}
+
+/// Where the pointer went since the last frame, that place first. A quick one
+/// goes over several tabs in a frame.
+fn pointer_path(ui: &egui::Ui) -> Vec<Pos2> {
+    ui.input(|i| {
+        let Some(now) = i.pointer.latest_pos() else { return Vec::new() };
+        let moves = i.events.iter().filter_map(|event| match event {
+            egui::Event::PointerMoved(at) => Some(*at),
+            _ => None,
+        });
+        std::iter::once(now - i.pointer.delta()).chain(moves).chain([now]).collect()
+    })
+}
+
+/// Whether going straight from one place to the other goes over any of `rect`.
+fn crosses(from: Pos2, to: Pos2, rect: Rect) -> bool {
+    let (mut enters, mut leaves) = (0.0f32, 1.0f32);
+    for (at, by, low, high) in [(from.x, to.x - from.x, rect.left(), rect.right()), (from.y, to.y - from.y, rect.top(), rect.bottom())] {
+        if by == 0.0 {
+            if at < low || at > high {
+                return false;
+            }
+            continue;
+        }
+        let (one, other) = ((low - at) / by, (high - at) / by);
+        (enters, leaves) = (enters.max(one.min(other)), leaves.min(one.max(other)));
+    }
+    enters <= leaves
 }
 
 /// How long a tab is held still before the ones the pointer goes over are
@@ -1113,12 +1149,19 @@ mod tests {
         assert!(state.win().chosen.is_empty(), "not yet");
         (0..6).for_each(|_| drop(frame(&mut state, vec![])));
         assert_eq!(state.win().chosen, ids[1..2]);
-        for (to, chosen) in [(d, &ids[1..4]), (c, &ids[1..3])] {
-            frame(&mut state, vec![Event::PointerMoved(to)]);
-            assert_eq!(state.win().chosen, chosen);
+        // Off the strip there is nothing to choose, however far along it goes.
+        for off in [b + vec2(0.0, 80.0), d + vec2(0.0, 80.0), d + vec2(400.0, 80.0), d + vec2(400.0, 0.0), c + vec2(0.0, 80.0)] {
+            frame(&mut state, vec![Event::PointerMoved(off)]);
+            assert_eq!(state.win().chosen, ids[1..2], "{off:?}");
         }
-        frame(&mut state, vec![button(c, false)]);
+        // Down on one it is chosen, and stays so when the pointer has left it.
+        frame(&mut state, vec![Event::PointerMoved(c)]);
+        assert_eq!(state.win().chosen, ids[1..3]);
+        frame(&mut state, vec![Event::PointerMoved(b)]);
+        assert_eq!(state.win().chosen, ids[1..3]);
+        frame(&mut state, vec![button(b, false)]);
         let shown = frame(&mut state, vec![]);
+        assert!(!shown.iter().any(|(text, _)| text == "New File" || text == "Undo Close Tab"), "{shown:?}");
         assert_eq!(state.win().active_tab, Some(3), "held and not clicked");
         assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), ids, "nor dragged");
         let row = at(&shown, "Close");
@@ -1138,5 +1181,16 @@ mod tests {
         frame(&mut state, vec![button(d, false)]);
         assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[3], ids[0]], "dragged");
         assert!(state.win().chosen.is_empty());
+    }
+
+    /// Along the strip however fast, and never beside it.
+    #[test]
+    fn a_quick_pointer_goes_over_what_is_between() {
+        let tab = egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(200.0, 30.0));
+        let crosses = |from: (f32, f32), to: (f32, f32)| super::crosses(from.into(), to.into(), tab);
+        assert!(crosses((0.0, 10.0), (900.0, 10.0)) && crosses((900.0, 5.0), (0.0, 25.0)));
+        assert!(crosses((150.0, 90.0), (150.0, 10.0)) && crosses((150.0, 10.0), (150.0, 10.0)));
+        assert!(!crosses((0.0, 40.0), (900.0, 40.0)) && !crosses((0.0, 10.0), (90.0, 10.0)));
+        assert!(!crosses((0.0, 10.0), (110.0, 200.0)) && !crosses((250.0, 10.0), (250.0, 10.0)));
     }
 }

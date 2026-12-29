@@ -4002,6 +4002,11 @@ impl AppState {
             }
             Action::IgnoreWord { view, at } => self.ignore_word(view, at, w),
             Action::ToggleFileChecked { view } => self.toggle_file_checked(view, w),
+            Action::FramePicture { view, framing } => {
+                if let Some(view) = self.views.get_mut(&view) {
+                    view.framing = framing;
+                }
+            }
             Action::ShowEmoji => {
                 #[cfg(target_os = "macos")]
                 crate::workers::os::macos::show_emoji();

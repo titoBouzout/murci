@@ -1235,6 +1235,8 @@ pub enum Action {
     /// Stop checking the prose in this view's file — or start again. Written
     /// to `language-tool.json`, so it outlives the tab.
     ToggleFileChecked { view: TabId },
+    /// See this much of the picture in a view.
+    FramePicture { view: TabId, framing: crate::state::tab::Framing },
     /// The system's list of emoji, where it has one to show.
     ShowEmoji,
     /// What the system has replaced as it is typed, and by what.

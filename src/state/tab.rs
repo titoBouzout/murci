@@ -178,6 +178,40 @@ impl Decorated {
     }
 }
 
+/// How much of a picture is seen, whatever the room for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framing {
+    /// How many times as large as when all of it fits.
+    pub zoom: f32,
+    /// What of it is in the middle, as a part of its size.
+    pub middle: egui::Vec2,
+}
+
+impl Default for Framing {
+    fn default() -> Self {
+        Framing { zoom: 1.0, middle: egui::Vec2::splat(0.5) }
+    }
+}
+
+impl Framing {
+    /// Larger by so many notches, or smaller. What is `under` stays where it is:
+    /// so far from the middle, as a part of the picture when all of it fits.
+    pub fn zoomed(self, notches: f32, under: egui::Vec2) -> Framing {
+        let zoom = (self.zoom * 1.2f32.powf(notches)).clamp(0.1, 64.0);
+        Framing { zoom, middle: self.middle + under * (1.0 / self.zoom - 1.0 / zoom) }
+    }
+
+    /// With no room left empty beside it while there is more to see, `room` being
+    /// a part of the picture when all of it fits.
+    pub fn within(self, room: egui::Vec2) -> Framing {
+        let kept = |middle: f32, room: f32| {
+            let half = (room / self.zoom / 2.0).min(0.5);
+            middle.clamp(half, 1.0 - half)
+        };
+        Framing { middle: egui::vec2(kept(self.middle.x, room.x), kept(self.middle.y, room.y)), ..self }
+    }
+}
+
 /// Per-tab editor view state. Authoritative: mutated only through `apply`.
 #[derive(Clone, Debug)]
 pub struct EditorView {
@@ -207,6 +241,8 @@ pub struct EditorView {
     /// rows the line no longer has.
     pub scroll_row: usize,
     pub scroll_x: f32,
+    /// How much of a picture it shows, where it shows one.
+    pub framing: Framing,
     /// Whole rows of text the view showed last frame. Zero until it has been
     /// drawn once — a view that has never been on screen has no height.
     pub rows: usize,
@@ -364,6 +400,7 @@ impl EditorView {
             scroll_y: 0.0,
             scroll_row: 0,
             scroll_x: 0.0,
+            framing: Framing::default(),
             rows: 0,
             tail: -1.0,
             cols: 0,

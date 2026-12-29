@@ -21271,7 +21271,7 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         choose(&mut state, &[ids[1], ids[3]]);
         assert_eq!(state.win().tab_target(0), Target::Tab(0), "one that is not among them is alone");
         let target = state.win().tab_target(3);
-        for command in [Command::CloneTab, Command::SaveAs, Command::Reveal] {
+        for command in [Command::CloneTab, Command::SaveAs, Command::Reveal, Command::NewFile, Command::ReopenClosedTab] {
             assert!(command.to_action_for(&state, &target).is_none(), "{command:?}");
         }
         state.apply(Command::ToggleTabPin.to_action_for(&state, &target).unwrap(), &w);

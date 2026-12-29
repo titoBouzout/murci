@@ -635,6 +635,10 @@ pub enum Command {
     ToggleFollowFile,
     /// The system's list of emoji and signs. Only a Mac has one to be asked for.
     ShowEmoji,
+    /// Bring the picture in the tab closer by so many notches, or further.
+    ZoomPicture(f32),
+    /// See the whole of it again.
+    FitPicture,
     /// Stop checking every file coloured by this one's syntax, or start
     /// again: the entry in `syntaxes` in `language-tool.json`, which is what
     /// says a language is worth reading the prose of at all.
@@ -1180,6 +1184,9 @@ impl Command {
             ("Check This File".into(), Command::ToggleFileChecked),
             ("Follow This File When It Changes on Disk".into(), Command::ToggleFollowFile),
             ("Emoji & Symbols".into(), Command::ShowEmoji),
+            ("Zoom Picture In".into(), Command::ZoomPicture(1.0)),
+            ("Zoom Picture Out".into(), Command::ZoomPicture(-1.0)),
+            ("Fit Picture".into(), Command::FitPicture),
             ("Check This Syntax".into(), Command::ToggleSyntaxChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Go To Line…".into(), Command::GotoLinePrompt),
@@ -2023,6 +2030,8 @@ impl Command {
             "toggle_file_checked" | "skip_file" => Command::ToggleFileChecked,
             "toggle_follow_file" => Command::ToggleFollowFile,
             "show_emoji" => Command::ShowEmoji,
+            "zoom_picture" => Command::ZoomPicture(number("delta", 1.0)?),
+            "fit_picture" => Command::FitPicture,
             "toggle_syntax_checked" | "skip_syntax" => Command::ToggleSyntaxChecked,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "indent_using_tabs" => Command::SetIndent { tabs: true },
@@ -2229,6 +2238,7 @@ impl Command {
     pub fn scaled(&self, factor: f32) -> Command {
         match self {
             Command::AdjustZoom(delta) => Command::AdjustZoom(delta * factor),
+            Command::ZoomPicture(delta) => Command::ZoomPicture(delta * factor),
             Command::AdjustFontSize(delta) => Command::AdjustFontSize(delta * factor),
             Command::ScrollTabs(by) => Command::ScrollTabs(by * factor),
             other => other.clone(),
@@ -2245,7 +2255,7 @@ impl Command {
     fn for_tabs(&self, state: &AppState, tabs: &[TabId]) -> Option<Action> {
         let places = || tabs.iter().filter_map(|id| state.win().tabs.iter().position(|tab| tab.id == *id));
         Some(match self {
-            Command::NewFile | Command::ReopenClosedTab | Command::CloseAllTabs | Command::SaveAll => return self.to_action_for(state, &Target::Tab(places().next()?)),
+            Command::CloseAllTabs | Command::SaveAll => return self.to_action_for(state, &Target::Tab(places().next()?)),
             Command::CloseTab => Action::CloseTabs(tabs.to_vec()),
             Command::CloseOtherTabs { force } => Action::CloseOtherTabs { keep: tabs.to_vec(), force: *force },
             Command::ToggleTabPin => Action::PinTabs { tabs: tabs.to_vec(), is_pinned: !state.are_pinned(tabs) },
@@ -3136,6 +3146,14 @@ impl Command {
             Command::ToggleFileChecked => Action::ToggleFileChecked { view: view? },
             Command::ShowEmoji if cfg!(target_os = "macos") => Action::ShowEmoji,
             Command::ShowEmoji => return None,
+            Command::ZoomPicture(_) | Command::FitPicture => {
+                let view = view.filter(|view| state.doc_of(*view).is_some_and(|doc| doc.picture.is_some()))?;
+                let framing = match self {
+                    Command::ZoomPicture(steps) => state.views.get(&view)?.framing.zoomed(*steps, egui::Vec2::ZERO),
+                    _ => Default::default(),
+                };
+                Action::FramePicture { view, framing }
+            }
             Command::ToggleFollowFile => Action::ToggleFollowFile(state.views.get(&view?).map(|view| view.doc).filter(|doc| state.docs.get(*doc).is_some_and(|doc| doc.path.is_some()))?),
             Command::ToggleSyntaxChecked => Action::ToggleSyntaxChecked { view: view? },
             Command::SkipScope => {
