@@ -4307,6 +4307,27 @@ delete::file(&a.join("one")).unwrap();
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
+    /// A tab the session brings back late leaves the keyboard where it was put
+    /// meanwhile; one a person asks for has it.
+    #[test]
+    fn a_tab_that_comes_back_late_does_not_take_the_keyboard() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = crate::testing::temp_root().join("late.txt");
+        let found = || Action::PathFound { asked: path.clone(), path: path.clone(), folder: false, elsewhere: false };
+        for (asked_again, pane) in [(false, Pane::Sidebar), (true, Pane::Editor)] {
+            state.win_mut().pending_order = vec![Restored::Path(path.clone())];
+            state.apply(Action::OpenPath(path.clone()), &w);
+            state.apply(Action::FocusPane(Pane::Sidebar), &w);
+            if asked_again {
+                state.apply(Action::OpenPath(path.clone()), &w);
+            }
+            state.apply(found(), &w);
+            assert_eq!(state.win().pane, pane, "asked again: {asked_again}");
+            state.abandon_open(&path);
+        }
+    }
+
     /// A buffer put back from the session with unsaved work in it learns what
     /// its file holds, without reading it into the buffer.
     ///
