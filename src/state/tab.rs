@@ -833,6 +833,8 @@ pub enum FoldOp {
     /// Whichever of the two the block is not already: what the arrow in the
     /// gutter does, and the chord worth having if there is only one.
     Toggle,
+    /// The same for the block and every one inside it.
+    ToggleInside,
 }
 
 /// Which way to ask for another place the selection appears.
@@ -840,6 +842,8 @@ pub enum FoldOp {
 pub enum Occurrence {
     /// One more caret at the occurrence after the last one found, wrapping.
     Next,
+    /// The same, before it.
+    Previous,
     /// Every occurrence in the document, in one press.
     All,
     /// Not the one just found — the one after it. The last caret added moves

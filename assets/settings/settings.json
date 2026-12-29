@@ -8,6 +8,12 @@
   // Look of the window and the code: "dark", "light", or "system" to follow the desktop. The dark one uses colors.json and color_scheme, the light one colors-light.json and color_scheme_light.
   "appearance": "system",
 
+  // After closing the tab in front, go to the last tab used before it. Off, go to the one beside it.
+  "close_to_last_used": false,
+
+  // What the title of a window says, which the task switcher shows: "{file}" is the name on the tab, "{path}" the whole path of the file and "{folder}" the first folder in the sidebar. One with nothing to say goes, with the signs next to it. Window Title in the palette offers a few.
+  "window_title": "{file} — {folder} — Murci",
+
   // Side of the window the sidebar is on: "left" or "right".
   "sidebar_side": "right",
 

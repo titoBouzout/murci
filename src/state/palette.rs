@@ -34,6 +34,8 @@ pub enum Kind {
     ColorScheme,
     /// The font text is drawn with, of those installed.
     Font,
+    /// What the titles of the windows say.
+    WindowTitle,
     /// What to colour *this* file with, and — the other question with the same
     /// list of answers — what to colour every file with its extension with.
     /// Both were a menu hanging off the status bar's syntax button, which meant
@@ -119,6 +121,7 @@ impl Kind {
             Kind::Command => "run a command".to_string(),
             Kind::ColorScheme => "pick the colours of the code".to_string(),
             Kind::Font => "pick the font of the text".to_string(),
+            Kind::WindowTitle => "what the title of a window says".to_string(),
             Kind::Syntax => "colour this file with…".to_string(),
             Kind::SyntaxPin(key) => format!("open every {key} as…"),
             Kind::Folder => "open a folder you have worked in".to_string(),
@@ -243,6 +246,8 @@ pub enum Value {
     Scheme(String),
     /// What `font` is set to: a family, or nothing for the built-in one.
     Font(String),
+    /// What `window_title` is set to.
+    WindowTitle(String),
     /// A folder out of `folders.json` — every root this editor has ever been
     /// pointed at. Picking one shows it beside the roots already there rather
     /// than replacing them, which is what *Promote* means everywhere else.
@@ -303,6 +308,7 @@ impl Row {
             Value::Command(command) => Action::RunCommand(command.clone()),
             Value::Scheme(name) => Action::SetColorScheme(name.clone()),
             Value::Font(name) => Action::SetFont(name.clone()),
+            Value::WindowTitle(title) => Action::SetWindowTitle(title.clone()),
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
             Value::Git { op, paths, branch } => Action::GitRun {
                 op: op.with_text(branch),
@@ -667,6 +673,19 @@ impl Palette {
             })
             .collect();
         Palette::new(Kind::Font, rows, String::new(), selected, None)
+    }
+
+    /// The titles there are to choose from, and the user's own where it is none
+    /// of them.
+    pub fn window_titles(current: &str) -> Palette {
+        use crate::state::window::TITLES;
+        let row = |caption: &str, title: &str| Row::plain(caption.to_string(), Value::WindowTitle(title.to_string()));
+        let mut rows: Vec<Row> = TITLES.iter().map(|(caption, title)| row(caption, title)).collect();
+        let selected = TITLES.iter().position(|(_, title)| *title == current).unwrap_or(rows.len());
+        if selected == rows.len() {
+            rows.push(row(current, current));
+        }
+        Palette::new(Kind::WindowTitle, rows, String::new(), selected, None)
     }
 
     pub fn color_scheme(entries: Vec<crate::user::color_scheme::Entry>, current: &str) -> Palette {

@@ -31,10 +31,16 @@ fn main() -> eframe::Result<()> {
     {
         std::process::exit(workers::os::administrator::write_for(text.as_ref(), path.as_ref()));
     }
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Some(folder) = user::dir() {
-        app::native::print_to(&folder.join("log.txt"));
+    if launch::asks_version(std::env::args_os().skip(1)) {
+        let version = format!("{} {}\n", state::window::NAME, env!("CARGO_PKG_VERSION"));
+        #[cfg(windows)]
+        let said = app::native::say_in_terminal(&version);
+        #[cfg(not(windows))]
+        let said = std::io::Write::write_all(&mut std::io::stdout(), version.as_bytes());
+        std::process::exit(if said.is_ok() { 0 } else { 1 });
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    app::native::print_to_log();
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
     // Everything else is reloaded whenever its file changes; these two cannot
@@ -56,6 +62,10 @@ fn main() -> eframe::Result<()> {
         eprintln!("murci: --wait is for files, {} is only opened", folder.display());
     }
     if workers::ipc::handoff(&launch) || workers::ipc::start_and_wait(&launch) {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    if workers::ipc::start_and_leave(&launch) {
         return Ok(());
     }
     launch::leave_folder();

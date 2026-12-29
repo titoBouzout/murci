@@ -376,7 +376,7 @@ impl Layer {
             ],
             Layer::Palette => &[
                 (user::KEYMAP_PALETTE, user::DEFAULT_KEYMAP_PALETTE),
-                (user::KEYMAP_PALETTE_OS, NO_OVERLAY),
+                (user::KEYMAP_PALETTE_OS, user::DEFAULT_KEYMAP_PALETTE_OS),
             ],
             Layer::Field => &[
                 (user::KEYMAP_FIELD, user::DEFAULT_KEYMAP_FIELD),
@@ -1049,6 +1049,7 @@ fn moves_the_text(action: &Action) -> bool {
         Action::Edit { .. }
             | Action::MoveCursor { .. }
             | Action::SelectAll { .. }
+            | Action::InvertSelection { .. }
             | Action::Undo { .. }
             | Action::Redo { .. }
     )
@@ -1964,6 +1965,7 @@ mod tests {
         for (os, text) in [
             ("macos", include_str!("../../assets/shortcuts/keymap-macos.json")),
             ("macos tree", include_str!("../../assets/shortcuts/keymap-tree-macos.json")),
+            ("macos palette", include_str!("../../assets/shortcuts/keymap-palette-macos.json")),
             ("linux", include_str!("../../assets/shortcuts/keymap-linux.json")),
             ("windows", include_str!("../../assets/shortcuts/keymap-windows.json")),
         ] {

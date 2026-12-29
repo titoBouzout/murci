@@ -61,6 +61,14 @@ use ropey::Rope;
 
 use super::document::Edit;
 
+/// A block to fold: its first line and its last, and whether only a language
+/// server knows where that is.
+pub struct Block {
+    pub head: usize,
+    pub end: usize,
+    pub told: bool,
+}
+
 /// How far past a blank line the search for "does a block start here" will
 /// look. A block's first line follows its head immediately or after a blank or
 /// two; a longer gap than this is not a gap in a block, it is the end of one.
@@ -525,6 +533,36 @@ impl Folds {
     /// The same for a block only a language server knows the end of.
     pub fn fold_told(&mut self, text: &Rope, version: u64, head: usize, end: usize) {
         self.add(text, head, end, true);
+        self.rebuild(text, version);
+    }
+
+    /// The same for many at once, which are worked out once.
+    pub fn fold_all(&mut self, text: &Rope, version: u64, blocks: Vec<Block>) {
+        for block in blocks {
+            self.add(text, block.head, block.end, block.told);
+        }
+        self.rebuild(text, version);
+    }
+
+    /// Whether a fold on screen starts in `first..=last`.
+    pub fn any_in(&self, first: usize, last: usize) -> bool {
+        let at = self.rows.partition_point(|row| row.head < first);
+        self.rows.get(at).is_some_and(|row| row.head <= last)
+    }
+
+    /// Open the folds on screen that start in any of these runs of lines, one
+    /// layer of each as [`Folds::unfold`] does, or all of them.
+    pub fn unfold_in(&mut self, text: &Rope, version: u64, runs: &[(usize, usize)], every_layer: bool) {
+        let is_in = |line: usize| runs.iter().any(|&(first, last)| (first..=last).contains(&line));
+        let heads: std::collections::HashSet<usize> = self.rows.iter().map(|row| row.head).filter(|&head| is_in(head)).collect();
+        self.spans.retain(|span| !(heads.contains(&span.lines.0) || every_layer && is_in(span.lines.0)));
+        self.rebuild(text, version);
+    }
+
+    /// Open the fold at `line`, or hiding it, and every one inside it.
+    pub fn unfold_inside(&mut self, text: &Rope, version: u64, line: usize) {
+        let Some((head, end)) = self.rows.iter().map(|row| (row.head, row.end)).find(|&(head, end)| (head..=end).contains(&line)) else { return };
+        self.spans.retain(|span| !(head..=end).contains(&span.lines.0));
         self.rebuild(text, version);
     }
 

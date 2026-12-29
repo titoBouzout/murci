@@ -103,6 +103,7 @@ impl AppState {
         let is_empty = |doc: &Document| doc.len_chars() == 0;
         match action {
             Action::Undo { tab } => now(self.can_undo(*tab)),
+            Action::InvertSelection { tab } => now(self.views.get(tab).is_some_and(|view| view.has_selection())),
             Action::UnfoldAll { tab } => now(self.views.get(tab).is_some_and(|view| !view.folds.is_empty())),
             Action::Edit { op: EditOp::Conflict(_), .. } => ever(about.is_some_and(|about| about.in_conflict)),
             Action::Edit { tab, op: EditOp::ToggleComment } => ever(doc_in(tab).is_some_and(|doc| {

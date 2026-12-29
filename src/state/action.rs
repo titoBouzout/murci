@@ -655,6 +655,8 @@ pub enum Action {
     /// arrow — and every caret's line when nothing was pointed at, because a
     /// view holds carets and a command acts on all of them.
     Fold { tab: TabId, at: Option<usize>, how: FoldOp },
+    /// Select what is not selected.
+    InvertSelection { tab: TabId },
     /// Show everything this view is hiding. Costs nothing: it is a list being
     /// emptied, not a document being read.
     UnfoldAll { tab: TabId },
@@ -1037,6 +1039,8 @@ pub enum Action {
     SetFont(String),
     /// Wear this look from now on.
     SetAppearance(crate::user::settings::Appearance),
+    /// What the titles of the windows say, as `window_title` says it.
+    SetWindowTitle(String),
     /// The virtual desktop a window of ours is on (`workers::desktops`).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     WindowDesktop(crate::state::window::WindowId, crate::user::session::Desktop),

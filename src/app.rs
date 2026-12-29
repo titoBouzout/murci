@@ -18,9 +18,14 @@ pub use on_windows as native;
 
 use crossbeam_channel::Receiver;
 
+/// The file for what is printed when nobody reads it.
+pub fn log() -> std::io::Result<std::fs::File> {
+    let folder = crate::user::dir().ok_or(std::io::ErrorKind::NotFound)?;
+    open_log(&folder.join("log.txt"))
+}
+
 /// What is printed there goes after what was, until that is long: then it
 /// starts over.
-#[cfg(any(windows, target_os = "macos"))]
 fn open_log(log: &std::path::Path) -> std::io::Result<std::fs::File> {
     const ENOUGH: u64 = 1024 * 1024;
     let is_long = std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH);
@@ -353,15 +358,12 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     // What the tab calls itself, not what its document is called: an untitled
     // buffer has a name too, and a window showing one that said only the
     // folder's name would be the folder's window.
-    win.title(|index| {
-        win.tabs.get(index).map(|tab| {
-            tab.content.title(&crate::ui::Ctx {
-                state,
-                tab: Some(tab.id),
-                is_active_tab: false,
-            })
-        })
-    })
+    let tab = win.active_tab.and_then(|index| win.tabs.get(index));
+    let shown = tab.map_or_else(Default::default, |tab| crate::state::window::Shown {
+        name: Some(tab.content.title(&crate::ui::Ctx { state, tab: Some(tab.id), is_active_tab: false })),
+        path: state.doc_of(tab.id).and_then(|doc| doc.path.as_deref()).map(|path| path.display().to_string()),
+    });
+    win.title(&state.settings().window_title, shown)
 }
 
 /// The name of the desktop entry, which every window says it belongs to.

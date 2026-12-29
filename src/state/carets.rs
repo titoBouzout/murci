@@ -48,6 +48,29 @@ impl AppState {
                 }
     }
 
+    /// The text between the selections, each stretch of it selected. With
+    /// nothing selected, or everything, there is none to let go of or to take.
+    pub(super) fn invert_selection(&mut self, tab: TabId) {
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(len) = self.docs.get(view.doc).map(|doc| doc.len_chars()) else { return };
+        let selected: Vec<(usize, usize)> = view.carets().iter().filter(|caret| caret.has_selection()).map(Caret::range).collect();
+        let Some(&(first, _)) = selected.first() else { return };
+        let starts = std::iter::once(0).chain(selected.iter().map(|&(_, end)| end));
+        let ends = selected.iter().map(|&(start, _)| start).chain([len]);
+        let mut carets: Vec<Caret> = starts
+            .zip(ends)
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| Caret { anchor: start, cursor: end, goal_col: None, primary: false })
+            .collect();
+        // The one before what was first selected is followed, where there is one.
+        let followed = carets.iter().rposition(|caret| caret.cursor <= first).unwrap_or(0);
+        let Some(caret) = carets.get_mut(followed) else { return };
+        caret.primary = true;
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(carets);
+        }
+    }
+
     /// From the start of the first line touched to the start of the one
     /// after the last, so a pressed-again chord grows the selection by a
     /// line and Cut takes the terminator with it.

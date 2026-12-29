@@ -112,6 +112,8 @@ pub struct Window {
     /// including in code written after this.
     pub labels_from: u64,
     pub active_tab: Option<usize>,
+    /// The tabs that have been in front, the latest last, each once.
+    pub visited: Vec<TabId>,
     /// The popup chain, innermost last. The last one is what has the keyboard.
     /// Per window because a popup hangs off a view, and a view is in a window.
     pub popups: Vec<Popup>,
@@ -263,10 +265,25 @@ impl Window {
         self.completion.as_ref().is_some_and(|list| list.pages().any(|page| page == view))
     }
 
+    /// Notice which tab is in front.
+    pub fn note_visit(&mut self) {
+        if let Some(id) = self.active_tab_id().filter(|id| self.visited.last() != Some(id)) {
+            self.visited.retain(|other| *other != id && self.tabs.iter().any(|tab| tab.id == *other));
+            self.visited.push(id);
+        }
+    }
+
     /// Take a tab out of the strip. The one in front stays there, and when it
-    /// is the one leaving, its neighbour comes forward.
-    pub fn take_tab(&mut self, index: usize) -> Tab {
+    /// is the one leaving, its neighbour comes forward, or the last one used.
+    pub fn take_tab(&mut self, index: usize, to_last_used: bool) -> Tab {
+        let was_in_front = self.active_tab == Some(index);
         let tab = self.tabs.remove(index);
+        self.visited.retain(|id| *id != tab.id);
+        let last_used = self.visited.iter().rev().find_map(|id| self.tabs.iter().position(|tab| tab.id == *id));
+        if let Some(at) = last_used.filter(|_| was_in_front && to_last_used) {
+            self.active_tab = Some(at);
+            return tab;
+        }
         let last = self.tabs.len().checked_sub(1);
         self.active_tab = match self.active_tab {
             Some(at) if at > index => Some(at - 1),
@@ -296,6 +313,7 @@ impl Window {
             labels: std::collections::HashMap::new(),
             labels_from: 0,
             active_tab: None,
+            visited: Vec::new(),
             popups: Vec::new(),
             tree: FileTree::default(),
             sidebar: Default::default(),
@@ -343,22 +361,94 @@ impl Window {
             .or_else(|| self.active_tab_id())
     }
 
-    /// The title bar: what is on show, and the folder it is in. Every window
-    /// says what *it* is showing, or two of them are indistinguishable in the
-    /// task switcher.
-    pub fn title(&self, doc_title: impl Fn(usize) -> Option<String>) -> String {
-        let shown = self.active_tab.and_then(&doc_title);
-        let root = self
-            .tree
-            .roots()
-            .first()
-            .and_then(|r| r.file_name())
-            .map(|n| n.to_string_lossy().into_owned());
-        match (shown, root) {
-            (Some(file), Some(root)) => format!("{file} — {root} — {NAME}"),
-            (Some(file), None) => format!("{file} — {NAME}"),
-            (None, Some(root)) => format!("{root} — {NAME}"),
-            (None, None) => NAME.to_string(),
+    /// The title bar, as `template` says it (`Settings::window_title`). Every
+    /// window says what *it* is showing, or two of them are indistinguishable
+    /// in the task switcher.
+    pub fn title(&self, template: &str, shown: Shown) -> String {
+        let folder = self.tree.roots().first().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
+        title(template, &shown, folder.as_deref())
+    }
+}
+
+/// What the tab in front is called, and the file it shows.
+#[derive(Default)]
+pub struct Shown {
+    pub name: Option<String>,
+    pub path: Option<String>,
+}
+
+/// The titles offered by name, the first of them being the one there is until
+/// another is chosen.
+pub const TITLES: &[(&str, &str)] = &[
+    ("File, Folder, Murci", "{file} — {folder} — Murci"),
+    ("File, Murci", "{file} — Murci"),
+    ("File", "{file}"),
+    ("Whole Path, Murci", "{path} — Murci"),
+    ("Whole Path", "{path}"),
+    ("Folder, File, Murci", "{folder} — {file} — Murci"),
+    ("Folder, Murci", "{folder} — Murci"),
+];
+
+/// A template with what it names filled in. One with nothing to say takes the
+/// signs after it along, or those before it when it is the last.
+fn title(template: &str, shown: &Shown, folder: Option<&str>) -> String {
+    let is_sign = |c: char| !c.is_alphanumeric() && c != '{';
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(c) = rest.chars().next() {
+        let known = [
+            ("{file}", shown.name.as_deref()),
+            // A tab without a file is still called something.
+            ("{path}", shown.path.as_deref().or(shown.name.as_deref())),
+            ("{folder}", folder),
+        ];
+        let Some((name, value)) = known.into_iter().find(|(name, _)| rest.starts_with(name)) else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        rest = &rest[name.len()..];
+        match value.filter(|value| !value.is_empty()) {
+            Some(value) => out.push_str(value),
+            None => {
+                rest = rest.trim_start_matches(is_sign);
+                if rest.is_empty() {
+                    out.truncate(out.trim_end_matches(is_sign).len());
+                }
+            }
+        }
+    }
+    match out.trim() {
+        "" => NAME.to_string(),
+        said => said.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_says_what_there_is_to_say() {
+        let of = |template: &str, name: &str, path: &str, folder: &str| {
+            let some = |text: &str| (!text.is_empty()).then(|| text.to_string());
+            title(template, &Shown { name: some(name), path: some(path) }, some(folder).as_deref())
+        };
+        let usual = TITLES[0].1;
+        assert_eq!(of(usual, "a.rs", "/p/a.rs", "p"), "a.rs — p — Murci");
+        assert_eq!(of(usual, "a.rs", "/p/a.rs", ""), "a.rs — Murci");
+        assert_eq!(of(usual, "", "", "p"), "p — Murci");
+        assert_eq!(of(usual, "", "", ""), "Murci");
+        assert_eq!(of("Murci — {file}", "", "", "p"), "Murci");
+        assert_eq!(of("{file} ({folder})", "a", "/a", ""), "a");
+        assert_eq!(of("{path}", "untitled", "", ""), "untitled", "one never saved has a name");
+        assert_eq!(of("{file}{folder}", "{folder}", "", "p"), "{folder}p", "a file may be called like one");
+        assert_eq!(of("{nothing} x", "a", "", ""), "{nothing} x");
+        for nothing in ["", "  ", "{file}"] {
+            assert_eq!(of(nothing, "", "", ""), NAME, "{nothing:?}");
+        }
+        for (_, template) in TITLES {
+            assert!(of(template, "", "", "").starts_with(NAME), "{template}");
         }
     }
 }

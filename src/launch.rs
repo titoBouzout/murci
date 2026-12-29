@@ -150,12 +150,17 @@ impl Launch {
     }
 }
 
-/// The same command line, of one that does not wait.
-pub fn without_waiting(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+/// Asked by itself, which version this is and nothing else.
+pub fn asks_version(mut args: impl Iterator<Item = OsString>) -> bool {
+    args.next().is_some_and(|arg| arg == "--version" || arg == "-V") && args.next().is_none()
+}
+
+/// The same command line, for an editor that waits for nothing and has no pipe.
+pub fn for_one_apart(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut only_names = false;
     args.filter(|arg| {
         only_names |= arg == "--";
-        only_names || (arg != "-w" && arg != "--wait")
+        only_names || (arg != "-w" && arg != "--wait" && arg != "-")
     })
     .collect()
 }
@@ -279,8 +284,11 @@ mod tests {
         assert_eq!(parsed(&["-w".as_ref(), folder.as_os_str()]).awaited(), None);
         assert_eq!(parsed(&["-w".as_ref(), "-".as_ref(), at("plum.rs").as_os_str()]).awaited(), None);
         assert_eq!(parsed(&[at("plum.rs").as_os_str()]).awaited(), None);
-        let args = ["-n", "-w", "a", "--wait", "--", "-w"].map(OsString::from);
-        assert_eq!(without_waiting(args.into_iter()), ["-n", "a", "--", "-w"]);
+        let args = ["-n", "-w", "a", "-", "--wait", "--", "-w", "-"].map(OsString::from);
+        assert_eq!(for_one_apart(args.into_iter()), ["-n", "a", "--", "-w", "-"]);
+        for (args, asks) in [(vec!["--version"], true), (vec!["-V"], true), (vec!["--version", "a"], false), (vec!["--", "--version"], false), (vec![], false)] {
+            assert_eq!(asks_version(args.iter().map(OsString::from)), asks, "{args:?}");
+        }
 
         let dashed = parsed(&["--".as_ref(), "-n".as_ref()]);
         assert!(!dashed.new_window && dashed.named[0].path.ends_with("-n") && dashed.named[0].what == What::Missing);

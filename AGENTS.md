@@ -431,7 +431,7 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
 - `log.txt`: what the editor printed, on Windows, where a program with windows
   has no stderr, and on a Mac when Finder or the Dock started it
-  (`app::native::print_to`).
+  (`app::log`), or when a terminal it let go of did.
 
 All files are JSON with comments, read by `user::jsonc`. Every file of answers
 is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted

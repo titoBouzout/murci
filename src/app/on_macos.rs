@@ -3,7 +3,6 @@
 //! a program started from Finder has few open files and nobody reading it.
 
 use std::os::fd::AsRawFd;
-use std::path::Path;
 
 use crossbeam_channel::Sender;
 use objc2::MainThreadMarker;
@@ -49,7 +48,7 @@ pub fn say_what_colors_are() {
 
 /// Where what is printed goes when nobody is reading, as when Finder or the Dock
 /// started the program.
-pub fn print_to(log: &Path) {
+pub fn print_to_log() {
     use std::os::unix::fs::MetadataExt;
     let is_nobody = || {
         let printed = std::fs::metadata("/dev/fd/2").ok()?.rdev();
@@ -58,7 +57,7 @@ pub fn print_to(log: &Path) {
     if is_nobody() != Some(true) {
         return;
     }
-    if let Ok(file) = super::open_log(log) {
+    if let Ok(file) = super::log() {
         // SAFETY: two open files, and the copy is what is printed to from here on.
         unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) };
     }

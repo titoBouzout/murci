@@ -20842,6 +20842,150 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         assert_eq!(state.active_tab_id(), Some(second));
     }
 
+    fn ranges(state: &AppState, tab: TabId) -> Vec<(usize, usize)> {
+        state.views[&tab].carets().iter().map(Caret::range).collect()
+    }
+
+    fn select(state: &mut AppState, tab: TabId, ranges: &[(usize, usize)]) {
+        let carets = ranges.iter().enumerate().map(|(at, &(anchor, cursor))| Caret { anchor, primary: at == 0, ..Caret::at(cursor) });
+        state.views.get_mut(&tab).unwrap().set_carets(carets.collect());
+    }
+
+    /// Everything that was not selected is, and twice is where it began.
+    #[test]
+    fn a_selection_is_turned_inside_out() {
+        for (selected, wanted) in [
+            (vec![(2, 4)], vec![(0, 2), (4, 10)]),
+            (vec![(0, 3), (5, 6)], vec![(3, 5), (6, 10)]),
+            (vec![(5, 2)], vec![(0, 2), (5, 10)]),
+            (vec![(6, 10)], vec![(0, 6)]),
+            // Nothing to let go of, and nothing to take.
+            (vec![(4, 4)], vec![(4, 4)]),
+            (vec![(0, 10)], vec![(0, 10)]),
+        ] {
+            let (mut state, w, tab) = holding("0123456789");
+            select(&mut state, tab, &selected);
+            state.apply(Action::InvertSelection { tab }, &w);
+            assert_eq!(ranges(&state, tab), wanted, "{selected:?}");
+            assert_eq!(state.views[&tab].carets().iter().filter(|caret| caret.primary).count(), 1);
+            state.apply(Action::InvertSelection { tab }, &w);
+            let back: Vec<_> = selected.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+            assert_eq!(ranges(&state, tab), back, "{selected:?} twice");
+        }
+    }
+
+    /// Backwards from the caret, round from the end, past what is selected, and
+    /// on forwards from there as well.
+    #[test]
+    fn the_previous_occurrence_joins_the_selection() {
+        let (mut state, w, tab) = holding("foo a foo b foo c foo");
+        select(&mut state, tab, &[(7, 7)]);
+        let mut press = |mode| {
+            state.apply(Action::SelectOccurrence { tab, mode }, &w);
+            (ranges(&state, tab), state.views[&tab].primary().range())
+        };
+        assert_eq!(press(Occurrence::Previous), (vec![(6, 9)], (6, 9)), "the word first");
+        assert_eq!(press(Occurrence::Previous), (vec![(0, 3), (6, 9)], (0, 3)));
+        assert_eq!(press(Occurrence::Previous), (vec![(0, 3), (6, 9), (18, 21)], (18, 21)), "round from the end");
+        assert_eq!(press(Occurrence::Next), (vec![(0, 3), (6, 9), (12, 15), (18, 21)], (12, 15)));
+        assert_eq!(press(Occurrence::Previous).0.len(), 4, "there is no other");
+    }
+
+    /// Beside no word the signs are taken, and beside neither nothing is.
+    #[test]
+    fn select_next_takes_signs() {
+        for (text, at, wanted) in [
+            ("a === b === c", 4, vec![(2, 5), (8, 11)]),
+            ("a === b === c", 2, vec![(2, 5), (8, 11)]),
+            ("a=>b => c", 1, vec![(0, 1)]),
+            ("x -> y \u{2192} -> z", 3, vec![(2, 4), (9, 11)]),
+            ("a   b", 2, vec![(2, 2)]),
+        ] {
+            let text = text.replace("\\u{2192}", "\u{2192}");
+            let (mut state, w, tab) = holding(&text);
+            select(&mut state, tab, &[(at, at)]);
+            for _ in 0..3 {
+                state.apply(Action::SelectOccurrence { tab, mode: Occurrence::Next }, &w);
+            }
+            assert_eq!(ranges(&state, tab), wanted, "{text:?} at {at}");
+        }
+    }
+
+    /// Every block selected, and only those; the body of one is still that one.
+    #[test]
+    fn the_blocks_selected_are_folded_and_unfolded() {
+        let text = "a\n  b\n    c\nd\n  e\nf\n  g\n  h\n";
+        let at = |line: usize| Rope::from_str(text).line_to_char(line);
+        for (selected, heads) in [
+            ((at(0), at(5)), vec![0, 3]),
+            ((at(5), at(0)), vec![0, 3]),
+            // A line only its start of is selected is not.
+            ((at(0) + 1, at(3)), vec![0]),
+            ((at(1), at(3)), vec![1]),
+            ((at(6), at(7) + 1), vec![5]),
+            ((0, text.len()), vec![0, 3, 5]),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            select(&mut state, tab, &[selected]);
+            state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Fold }, &w);
+            assert_eq!(state.views[&tab].folds.heads(), heads, "{selected:?}");
+            select(&mut state, tab, &[(0, text.len())]);
+            state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Unfold }, &w);
+            assert!(state.views[&tab].folds.is_empty(), "{selected:?}");
+        }
+        // Some folded and some not: they all open, and then they all close.
+        let (mut state, w, tab) = holding(text);
+        state.apply(Action::Fold { tab, at: Some(at(3)), how: tab::FoldOp::Fold }, &w);
+        for heads in [vec![], vec![0, 3, 5]] {
+            select(&mut state, tab, &[(0, text.len())]);
+            state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Toggle }, &w);
+            assert_eq!(state.views[&tab].folds.heads(), heads);
+        }
+    }
+
+    /// With what is inside, one press closes every layer and one opens them all.
+    #[test]
+    fn a_block_folds_with_every_one_inside_it() {
+        let text = "a\n  b\n    c\n  d\n    e\nf\n  g\n";
+        let (mut state, w, tab) = holding(text);
+        let toggle = || Action::Fold { tab, at: Some(0), how: tab::FoldOp::ToggleInside };
+        state.apply(toggle(), &w);
+        assert_eq!(state.views[&tab].folds.heads(), vec![0, 1, 3]);
+        state.apply(Action::Fold { tab, at: Some(0), how: tab::FoldOp::Unfold }, &w);
+        assert_eq!(state.views[&tab].folds.heads(), vec![1, 3], "what is inside is still closed");
+        for heads in [vec![0, 1, 3], vec![]] {
+            state.apply(toggle(), &w);
+            assert_eq!(state.views[&tab].folds.heads(), heads);
+        }
+    }
+
+    /// The tab used before, through ones closed in between, and the neighbour
+    /// where the setting is off or nothing was used.
+    #[test]
+    fn closing_a_tab_goes_to_the_last_used_one() {
+        for to_last_used in [false, true] {
+            let (w, _rx) = Workers::new();
+            let mut state = AppState::default();
+            state.settings_mut().close_to_last_used = to_last_used;
+            for text in ["a", "b", "c", "d", "e"] {
+                let doc = state.docs.insert(Document::new(Some(format!("/p/{text}").into()), Rope::from_str(text)));
+                state.open_doc_tab(doc);
+            }
+            let front = |state: &AppState| state.doc_of(state.active_tab_id().unwrap()).unwrap().text.to_string();
+            for index in [4, 0, 2, 1] {
+                state.apply(Action::SelectTab(index), &w);
+            }
+            // One that is not in front, and was used the last but one.
+            state.apply(Action::CloseTab(2), &w);
+            assert_eq!(front(&state), "b");
+            for wanted in if to_last_used { ["a", "e", "d"] } else { ["d", "e", "a"] } {
+                let index = state.win().active_tab.unwrap();
+                state.apply(Action::CloseTab(index), &w);
+                assert_eq!(front(&state), wanted, "to the last used: {to_last_used}");
+            }
+        }
+    }
+
     /// One step out is one tab stop, whatever mix of blanks makes it.
     #[test]
     fn outdent_takes_a_whole_level() {

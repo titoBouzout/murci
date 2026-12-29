@@ -4,14 +4,14 @@
 
 use std::cell::RefCell;
 use std::os::windows::io::{IntoRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::workers::desktops::Area;
 use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
-use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE};
+use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -132,17 +132,33 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
 
 /// Where what is printed goes when nobody is reading: a program with windows
 /// has no console.
-pub fn print_to(log: &Path) {
+pub fn print_to_log() {
     // SAFETY: a plain question.
     let held = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     // Somebody is: a terminal that sent it to a file, or a test.
     if !held.is_null() && held != INVALID_HANDLE_VALUE {
         return;
     }
-    if let Ok(file) = super::open_log(log) {
+    if let Ok(file) = super::log() {
         // SAFETY: the handle is never closed: it is what is printed to from here on.
         unsafe { SetStdHandle(STD_ERROR_HANDLE, OwnedHandle::from(file).into_raw_handle()) };
     }
+}
+
+/// Say something to whoever asked from a terminal, which a program with windows
+/// is not given: only what it is sent to, a file or another program.
+pub fn say_in_terminal(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    // SAFETY: a plain question.
+    let held = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if !held.is_null() && held != INVALID_HANDLE_VALUE {
+        return std::io::stdout().write_all(text.as_bytes());
+    }
+    // SAFETY: a call with a number in it. Without a terminal there is nobody to tell.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    std::fs::OpenOptions::new().write(true).open("CONOUT$")?.write_all(text.as_bytes())
 }
 
 /// Say what kept a window from opening, there being none to say it in.

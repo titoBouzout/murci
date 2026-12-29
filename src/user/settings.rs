@@ -163,6 +163,11 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Which of the editor's own jobs the progress list and the log hold.
     pub background_tasks: Background,
+    /// Whether closing the tab in front goes to the last one used before it, and
+    /// not to the one beside it.
+    pub close_to_last_used: bool,
+    /// What a window's title says: see [`crate::state::window::title`].
+    pub window_title: String,
     pub sidebar_side: Side,
     pub sidebar_visible: bool,
     /// Whether a row in the sidebar's tree slides to where it now belongs
@@ -608,6 +613,8 @@ impl Default for Settings {
             color_scheme_light: super::color_scheme::DEFAULT_LIGHT.to_string(),
             rulers: Vec::new(),
             background_tasks: Background::Slow,
+            close_to_last_used: false,
+            window_title: crate::state::window::TITLES[0].1.to_string(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
             tree_animation: false,
@@ -1403,6 +1410,8 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface, text and spacing together."),
     ("background_tasks", "Which of the editor's own jobs, such as a language server indexing, are in the progress list and the log: \"never\" for none, \"slow\" for those that take a moment, \"always\" for the quickest too."),
     ("appearance", "Look of the window and the code: \"dark\", \"light\", or \"system\" to follow the desktop. The dark one uses colors.json and color_scheme, the light one colors-light.json and color_scheme_light."),
+    ("close_to_last_used", "After closing the tab in front, go to the last tab used before it. Off, go to the one beside it."),
+    ("window_title", "What the title of a window says, which the task switcher shows: \"{file}\" is the name on the tab, \"{path}\" the whole path of the file and \"{folder}\" the first folder in the sidebar. One with nothing to say goes, with the signs next to it. Window Title in the palette offers a few."),
     ("sidebar_side", "Side of the window the sidebar is on: \"left\" or \"right\"."),
     ("sidebar_visible", "Show the sidebar. A window where it was shown or hidden by hand keeps its own answer."),
     ("tree_animation", "Slide the rows of the file tree into place when a folder is expanded or collapsed. Off, they move at once."),

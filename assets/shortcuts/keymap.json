@@ -107,6 +107,7 @@
   { "keys": "primary+alt+c", "command": "center_caret" },
   { "keys": "primary+l", "command": "select_line" },
   { "keys": "primary+d", "command": "select_next_occurrence" },
+  { "keys": "primary+alt+shift+d", "command": "select_previous_occurrence" },
   { "keys": "alt+f3", "command": "select_all_occurrences" },
   { "keys": "alt+c", "command": "shelf_case" },
   { "keys": "alt+l", "command": "shelf_in_selection" },

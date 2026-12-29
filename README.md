@@ -165,7 +165,11 @@ murci folder              # a folder
 git diff | murci -        # what comes through the pipe
 murci --new-window file   # in a window of its own (-n)
 murci --wait file         # returns once the file is closed (-w)
+murci --version           # which one this is (-V)
 ```
+
+The terminal is free at once: what the editor prints goes to `log.txt` in the user folder, unless it is sent
+somewhere, as `murci . 2>&1 | cat` does.
 
 `murci --wait` is what `$EDITOR` and git's `core.editor` want. It waits for files, not for folders.
 

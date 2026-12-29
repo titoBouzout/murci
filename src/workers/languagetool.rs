@@ -432,6 +432,26 @@ fn is_identifier(matched: &str) -> bool {
     matched.contains('_') || matched.split_whitespace().any(is_camel_case)
 }
 
+/// In letters: `.properties`. A longer one is a word whose sentence had no
+/// blank before it.
+const LONGEST_ENDING: usize = 10;
+
+/// Is this match what comes after the dot of a file's name, or of an ending
+/// written by itself: `.png`, `photo.jpeg`? A dot that ends a sentence has a
+/// blank after it, or a capital where the blank was forgotten.
+fn is_file_ending(text: &str, from: usize, to: usize) -> bool {
+    let Some(matched) = text.get(from..to).filter(|matched| !matched.contains(char::is_whitespace)) else { return false };
+    let ending = match matched.rsplit_once('.') {
+        Some((_, ending)) => ending,
+        None if text[..from].ends_with('.') => matched,
+        None => return false,
+    };
+    let is_ending = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let is_one = (1..=LONGEST_ENDING).contains(&ending.len()) && (ending.chars().all(is_ending) || ending.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+    // `...and`, which is a pause.
+    is_one && !text[..to - ending.len()].ends_with("..")
+}
+
 /// Starts with a small letter and has a capital after it, ignoring anything
 /// that is not a letter at all.
 fn is_camel_case(word: &str) -> bool {
@@ -601,6 +621,10 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         // pressed would read as broken. So the match's own source text is what
         // decides, spelling or grammar alike.
         if check.config.ignores_word(matched.trim()) {
+            continue;
+        }
+        // Nor is the ending of a file's name.
+        if is_file_ending(text, from, to) {
             continue;
         }
         // An identifier is not a word. The alternative is a squiggle under
@@ -796,6 +820,29 @@ mod tests {
         assert!(!is_identifier("A Sentence Like This"));
         assert!(!is_identifier("teh"));
         assert!(!is_identifier("HTML"));
+    }
+
+    /// What a file's name ends in is no word, by itself or in a name.
+    #[test]
+    fn a_file_ending_is_not_a_word() {
+        for (text, matched, is_one) in [
+            ("a .png file", "png", true),
+            ("a .png file", ".png", true),
+            ("open photo.jpeg now", "photo.jpeg", true),
+            ("open photo.jpeg now", "jpeg", true),
+            ("IMG.JPG", "JPG", true),
+            ("clip.mp4", "mp4", true),
+            ("One.Teh other", "Teh", false),
+            ("Wait...teh end", "teh", false),
+            ("teh .png", "teh", false),
+            ("see teh notes.txt", "teh notes.txt", false),
+            ("done.internationalization", "internationalization", false),
+            ("teh.", "teh", false),
+            ("teh.", "teh.", false),
+        ] {
+            let from = text.rfind(matched).unwrap();
+            assert_eq!(is_file_ending(text, from, from + matched.len()), is_one, "{matched:?} in {text:?}");
+        }
     }
 
     /// A backtick means \"read this as typed\" — around one word, or around

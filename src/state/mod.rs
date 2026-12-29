@@ -1,6 +1,7 @@
 mod editing;
 mod file_search;
 mod files;
+mod folding;
 mod jobs;
 mod language;
 pub mod menu;
@@ -2856,6 +2857,7 @@ impl AppState {
                 self.note_jump(before);
             }
             self.note_pane(pane);
+            self.windows.iter_mut().for_each(Window::note_visit);
             self.settle_signature(w);
             // A caret that went into lines of a file not open yet opens it,
             // so typing there has a buffer to land in.
@@ -3048,6 +3050,7 @@ impl AppState {
                 self.win_mut().palette = None;
                 self.settings_mut().font = name;
             }
+            Action::SetWindowTitle(title) => self.settings_mut().window_title = title,
             Action::SetAppearance(appearance) => self.settings_mut().appearance = appearance,
             Action::WindowDesktop(id, desktop) => {
                 if let Some(win) = self.win_by_mut(id) {
@@ -3455,6 +3458,7 @@ impl AppState {
                 self.apply(Action::Edit { tab, op: EditOp::PasteCopied { copied, indented: false } }, w);
             }
             Action::SelectAll { tab } => self.select_all(tab),
+            Action::InvertSelection { tab } => self.invert_selection(tab),
             Action::ExtendCursor { tab, pos } => self.extend_cursor(tab, pos),
             Action::ExtendCursorLines { tab, pos } => self.extend_cursor_lines(tab, pos),
             Action::ExtendCursorWords { tab, pos } => self.extend_cursor_words(tab, pos),
@@ -6671,7 +6675,19 @@ impl AppState {
         if !folds {
             return;
         }
+        // Blocks selected are folded each, whatever block they are all in.
+        // Asked first: a fold collapses what is selected in it.
         let lines = self.fold_lines(tab, at);
+        let selected = if at.is_none() { self.selected_blocks(tab) } else { Vec::new() };
+        if !selected.is_empty() {
+            self.fold_selected(tab, selected, how, w);
+        }
+        if how == tab::FoldOp::ToggleInside {
+            for line in lines {
+                self.toggle_inside(tab, line, w);
+            }
+            return;
+        }
         if lines.is_empty() {
             return;
         }
@@ -6691,7 +6707,7 @@ impl AppState {
                 let open = match how {
                     tab::FoldOp::Fold => false,
                     tab::FoldOp::Unfold => true,
-                    tab::FoldOp::Toggle => folded,
+                    tab::FoldOp::Toggle | tab::FoldOp::ToggleInside => folded,
                 };
                 if open {
                     folds.unfold(text, version, line);
@@ -6725,18 +6741,12 @@ impl AppState {
                 }
             }
         });
-        if by_scope.is_empty() {
-            return;
-        }
-        let Some(doc) = self.views.get(&tab).map(|view| view.doc) else { return };
-        if let Some(text) = self.highlight_request(doc) {
-            w.highlight.fold(FoldRequest { view: tab, lines: by_scope, text: Box::new(text) });
-        }
+        self.fold_by_scope(tab, by_scope, w);
     }
 
     /// The lines a fold command acts on: the one that was pointed at, or the
-    /// line of every caret — one command, every caret, like every other
-    /// motion and edit here.
+    /// line of every caret that has not selected whole blocks — one command,
+    /// every caret, like every other motion and edit here.
     fn fold_lines(&self, tab: TabId, at: Option<usize>) -> Vec<usize> {
         let Some(view) = self.views.get(&tab) else {
             return Vec::new();
@@ -6750,6 +6760,7 @@ impl AppState {
             None => view
                 .carets()
                 .iter()
+                .filter(|c| self.lines_with_blocks(view, doc, c).is_none())
                 .map(|c| doc.text.char_to_line(c.cursor.min(len)))
                 .collect(),
         };
@@ -7746,6 +7757,16 @@ fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     (start, end)
 }
 
+/// The run of signs `pos` is in or beside, as `===`: what is neither a word
+/// nor blank.
+fn signs_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
+    let pos = pos.min(text.len_chars());
+    let is_sign = |c: &char| !c.is_whitespace() && !is_word_char(*c, separators);
+    let before = text.chars_at(pos).reversed().take_while(is_sign).count();
+    let after = text.chars_at(pos).take_while(is_sign).count();
+    (pos - before, pos + after)
+}
+
 /// What a double click takes: the word under the pointer, or — when there is no
 /// word there — the run of blanks it landed in.
 ///
@@ -7841,7 +7862,8 @@ fn occurrences(
         view.carets()
             .iter()
             .map(|c| {
-                let (start, end) = word_at(text, c.cursor, separators);
+                let word = word_at(text, c.cursor, separators);
+                let (start, end) = if word.0 < word.1 { word } else { signs_at(text, c.cursor, separators) };
                 Caret {
                     anchor: start,
                     cursor: end,
@@ -7868,7 +7890,7 @@ fn occurrences(
     let needle = needle::Needle::of(text, start, end, true, whole_word, separators);
     // A word just grown under a bare caret is the whole gesture for "next":
     // the word itself is the first occurrence.
-    if mode == Occurrence::Next && !view.has_selection() {
+    if matches!(mode, Occurrence::Next | Occurrence::Previous) && !view.has_selection() {
         return Some((grown, whole_word));
     }
 
@@ -7900,20 +7922,25 @@ fn occurrences(
     };
     let under = |at: usize| {
         let after = kept.partition_point(|c| c.range().0 < at + width);
-        after.checked_sub(1).map(|last| kept[last].range().1).filter(|&end| end > at)
+        after.checked_sub(1).map(|last| kept[last].range()).filter(|&(_, end)| end > at)
     };
 
     // Forward from the end of the last one found, wrapping. At most one attempt
     // per caret already placed: past that every occurrence is spoken for, and
     // the search would be going round in circles.
-    let mut from = end;
+    let mut from = if mode == Occurrence::Previous { start } else { end };
     let mut next = None;
     for _ in 0..=kept.len() {
-        let Some(at) = needle.next(text, from) else {
+        let found = match mode {
+            Occurrence::Previous => needle.last_in(text, 0, from).or_else(|| needle.last_in(text, 0, text.len_chars())),
+            _ => needle.next(text, from),
+        };
+        let Some(at) = found else {
             break;
         };
         match under(at) {
-            Some(end) => from = end,
+            Some((start, _)) if mode == Occurrence::Previous => from = start,
+            Some((_, end)) => from = end,
             None => {
                 next = Some(at);
                 break;

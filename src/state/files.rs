@@ -551,7 +551,8 @@ impl AppState {
         {
             self.close_popups_from(popup, w);
         }
-        let tab = self.win_mut().take_tab(index);
+        let to_last_used = self.settings().close_to_last_used;
+        let tab = self.win_mut().take_tab(index, to_last_used);
         // The shelf belongs to the view, so it goes when the view does. A job
         // still running behind it keeps running and finds nothing to report
         // into, which is the same thing closing any output tab means.

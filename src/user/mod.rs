@@ -88,6 +88,11 @@ pub const DEFAULT_KEYMAP_OS: &str = include_str!(concat!("../../assets/shortcuts
 pub const DEFAULT_KEYMAP_TREE_OS: &str = include_str!("../../assets/shortcuts/keymap-tree-macos.json");
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_KEYMAP_TREE_OS: &str = crate::keymap::NO_OVERLAY;
+/// And in the palette, the same.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_KEYMAP_PALETTE_OS: &str = include_str!("../../assets/shortcuts/keymap-palette-macos.json");
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_KEYMAP_PALETTE_OS: &str = crate::keymap::NO_OVERLAY;
 
 /// What the editor does, as opposed to what it looks like: `settings/` holds
 /// the preferences and the prose checker's configuration, both of them answers
@@ -224,6 +229,8 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: KEYMAP_OS, text: DEFAULT_KEYMAP_OS, caption: concat!("Keymap (", os!(name), ")"), start: LIST },
     #[cfg(target_os = "macos")]
     BuiltIn { name: KEYMAP_TREE_OS, text: DEFAULT_KEYMAP_TREE_OS, caption: concat!("File Tree Keymap (", os!(name), ")"), start: LIST },
+    #[cfg(target_os = "macos")]
+    BuiltIn { name: KEYMAP_PALETTE_OS, text: DEFAULT_KEYMAP_PALETTE_OS, caption: concat!("Palette Keymap (", os!(name), ")"), start: LIST },
     BuiltIn { name: menus::MenuId::Tab.file_name(), text: menus::MenuId::Tab.default_json(), caption: "Tab Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Editor.file_name(), text: menus::MenuId::Editor.default_json(), caption: "Editor Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Tree.file_name(), text: menus::MenuId::Tree.default_json(), caption: "File Tree Menu", start: Start::Copy },

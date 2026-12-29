@@ -1312,9 +1312,11 @@ fn draw(
         if let Some(at) = arrow.or(mark).filter(|_| down) {
             ui.data_mut(|d| d.insert_temp(fold_press, true));
             let clicked = crate::keymap::command::Target::Char { view: tab, pos: at };
-            if let Some(action) =
-                crate::keymap::command::Command::ToggleFold.to_action_for(state, &clicked)
-            {
+            let command = match ui.input(|i| i.modifiers.alt) {
+                true => crate::keymap::command::Command::ToggleFoldInside,
+                false => crate::keymap::command::Command::ToggleFold,
+            };
+            if let Some(action) = command.to_action_for(state, &clicked) {
                 actions.push(action);
             }
         }

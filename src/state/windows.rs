@@ -72,7 +72,8 @@ impl AppState {
         let id = self.win().tabs[index].id;
         self.apply(Action::ClosePopupsOf { view: id }, w);
 
-        let tab = self.win_mut().take_tab(index);
+        let to_last_used = self.settings().close_to_last_used;
+        let tab = self.win_mut().take_tab(index, to_last_used);
 
         let to = self.open_window();
         self.window = to;
@@ -172,7 +173,8 @@ impl AppState {
         // What the tab opened hangs off a view in *this* window's chain, and
         // the view is leaving. Take it down rather than strand it.
         self.apply(Action::ClosePopupsOf { view }, w);
-        let tab = self.win_mut().take_tab(index);
+        let to_last_used = self.settings().close_to_last_used;
+        let tab = self.win_mut().take_tab(index, to_last_used);
         // A window left with nothing is one more window to close by hand —
         // unless it is the only one, where closing it would be quitting, which
         // is not what dragging a tab somewhere else meant.

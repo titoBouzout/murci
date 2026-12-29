@@ -1,0 +1,5 @@
+// Read after keymap-palette.json on macOS: the Control keys that walk a list there.
+[
+  { "keys": "ctrl+n", "command": "palette_move", "args": { "by": 1 } },
+  { "keys": "ctrl+p", "command": "palette_move", "args": { "by": -1 } }
+]

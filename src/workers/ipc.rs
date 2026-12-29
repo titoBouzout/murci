@@ -130,7 +130,7 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
     // exactly the behaviour of a single window — degraded, never wrong.
     let dir = registry_dir();
     let me = dir.as_ref().and_then(|dir| {
-        let socket = dir.join(format!("w-{}.sock", std::process::id()));
+        let socket = socket_of(dir, std::process::id());
         Some((listen(&socket, desktops)?, socket))
     });
 
@@ -269,24 +269,8 @@ pub fn start_and_wait(launch: &Launch) -> bool {
     let Some(awaited) = launch.awaited() else {
         return false;
     };
-    let Ok(program) = crate::launch::program() else {
+    let Some(mut started) = start_apart() else {
         return false;
-    };
-    let mut command = crate::workers::program::quiet(program);
-    command
-        .args(crate::launch::without_waiting(std::env::args_os().skip(1)))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // Ctrl+C in the terminal gives up the wait and not what is open.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut started = match command.spawn() {
-        Ok(started) => started,
-        Err(error) => {
-            eprintln!("murci: {error}");
-            return false;
-        }
     };
     loop {
         // Before it is asked for: another launch may have been first, and then
@@ -300,6 +284,66 @@ pub fn start_and_wait(launch: &Launch) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// The editor on its own, away from the terminal this is: asked for the same,
+/// but for waiting and for what only this one can read.
+fn start_apart() -> Option<std::process::Child> {
+    let mut command = crate::workers::program::quiet(crate::launch::program().ok()?);
+    command
+        .args(crate::launch::for_one_apart(std::env::args_os().skip(1)))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(crate::app::log().map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from));
+    // A session of its own: neither Ctrl+C in the terminal nor closing it ends
+    // the editor, and nothing it runs can ask for a password there.
+    // SAFETY: the one call made between the two, which is allowed there.
+    #[cfg(unix)]
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    command.spawn().map_err(|error| eprintln!("murci: {error}")).ok()
+}
+
+/// How long an editor started apart is given to open before it is believed to.
+const OPENING: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// With no editor running and a terminal to let go of, start one apart, and
+/// give it what came through the pipe. `false` when there is no terminal, or no
+/// window opened: then this one goes on, and says why where it can be read.
+/// Windows never waits for a program with windows.
+#[cfg(unix)]
+pub fn start_and_leave(launch: &Launch) -> bool {
+    // One whose messages somebody keeps is left where it is.
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) || launch.wait && launch.text.is_some() {
+        return false;
+    }
+    let Some(dir) = registry_dir() else { return false };
+    let Some(mut started) = start_apart() else { return false };
+    let socket = socket_of(&dir, started.id());
+    let began = std::time::Instant::now();
+    while !socket.exists() {
+        match started.try_wait() {
+            Ok(None) if began.elapsed() < OPENING => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => break,
+            // Handed over to one that was started at the same time.
+            Ok(Some(status)) if status.success() => break,
+            _ => return false,
+        }
+    }
+    let piped = Launch { text: launch.text.clone(), token: launch.token.clone(), ..Default::default() };
+    if piped.text.is_some() && !handoff(&piped) {
+        eprintln!("murci: what came through the pipe did not reach the editor");
+    }
+    true
+}
+
+/// Where the editor of this process is reached.
+fn socket_of(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("w-{pid}.sock"))
 }
 
 /// The longest line heard, which is a pipe's text and what goes with it.

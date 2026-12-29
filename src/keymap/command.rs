@@ -464,6 +464,9 @@ pub enum Command {
     Fold,
     Unfold,
     ToggleFold,
+    /// The same with every block inside it: what Alt and a click on the arrow
+    /// in the gutter does.
+    ToggleFoldInside,
     /// Everything the view is hiding, back on screen.
     UnfoldAll,
     /// Go to the next thing the language server complained about — the one
@@ -491,7 +494,7 @@ pub enum Command {
     /// as another caret when `add`.
     SelectWord { add: bool },
     /// Select the same text somewhere else, as another caret: the next
-    /// occurrence, every occurrence, or the one after the one just found.
+    /// occurrence, the previous, every one, or the one after the one just found.
     SelectOccurrence(Occurrence),
     /// Put the caret where it was pointed, dropping every other caret.
     PlaceCursor,
@@ -515,6 +518,8 @@ pub enum Command {
     PasteSelection,
     /// A caret at the end of every line the selection covers.
     SplitIntoLines,
+    /// Select what is not selected, and let go of what is.
+    InvertSelection,
     /// Go back to the place you were working before this one, or forward
     /// again. One trail, whichever file the place is in; `across_files` reads
     /// past the places in the file you are in, so the same pair of buttons
@@ -734,6 +739,8 @@ pub enum Command {
     SelectColorScheme,
     /// Pick the font of the text, of those installed.
     SelectFont,
+    /// Pick what the titles of the windows say.
+    SelectWindowTitle,
     /// Dark, light, or as the desktop is.
     SetAppearance(crate::user::settings::Appearance),
     /// Open the overrides of the scheme in force — Sublime's "Customize Color
@@ -905,6 +912,7 @@ impl Command {
             ("Fold".into(), Command::Fold),
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
+            ("Toggle Fold With Everything Inside".into(), Command::ToggleFoldInside),
             ("Unfold All".into(), Command::UnfoldAll),
             (
                 "Next Problem".into(),
@@ -943,11 +951,16 @@ impl Command {
             ("Select All".into(), Command::SelectAll),
             ("Expand Selection".into(), Command::ExpandSelection),
             ("Shrink Selection".into(), Command::ShrinkSelection),
+            ("Invert Selection".into(), Command::InvertSelection),
             ("Select Line".into(), Command::SelectLine { add: false }),
             ("Select Word".into(), Command::SelectWord { add: false }),
             (
                 "Select Next Occurrence".into(),
                 Command::SelectOccurrence(Occurrence::Next),
+            ),
+            (
+                "Select Previous Occurrence".into(),
+                Command::SelectOccurrence(Occurrence::Previous),
             ),
             (
                 "Select All Occurrences".into(),
@@ -1246,6 +1259,7 @@ impl Command {
             ("Acknowledgements".into(), Command::Acknowledgements),
             ("Select Color Scheme…".into(), Command::SelectColorScheme),
             ("Select Font…".into(), Command::SelectFont),
+            ("Window Title…".into(), Command::SelectWindowTitle),
             ("Appearance: Dark".into(), Command::SetAppearance(crate::user::settings::Appearance::Dark)),
             ("Appearance: Light".into(), Command::SetAppearance(crate::user::settings::Appearance::Light)),
             ("Appearance: Follow the System".into(), Command::SetAppearance(crate::user::settings::Appearance::System)),
@@ -1813,6 +1827,7 @@ impl Command {
             "fold" => Command::Fold,
             "unfold" => Command::Unfold,
             "toggle_fold" => Command::ToggleFold,
+            "toggle_fold_inside" => Command::ToggleFoldInside,
             "unfold_all" => Command::UnfoldAll,
             "next_diagnostic" | "next_problem" => {
                 Command::NextDiagnostic { severity: None, back: false }
@@ -1843,6 +1858,9 @@ impl Command {
             "select_next_occurrence" | "find_under_expand" => {
                 Command::SelectOccurrence(Occurrence::Next)
             }
+            "select_previous_occurrence" | "select_prev_occurrence" => {
+                Command::SelectOccurrence(Occurrence::Previous)
+            }
             "select_all_occurrences" | "find_all_under" => {
                 Command::SelectOccurrence(Occurrence::All)
             }
@@ -1859,6 +1877,7 @@ impl Command {
             "show_menu" | "context_menu" => Command::ShowMenu,
             "paste_selection" => Command::PasteSelection,
             "split_into_lines" | "split_selection_into_lines" => Command::SplitIntoLines,
+            "invert_selection" => Command::InvertSelection,
             "navigate_back" | "go_back" | "jump_back" => Command::Navigate {
                 back: true,
                 across_files: flag("across_files")?,
@@ -2018,6 +2037,7 @@ impl Command {
 
             "select_color_scheme" => Command::SelectColorScheme,
             "select_font" => Command::SelectFont,
+            "select_window_title" => Command::SelectWindowTitle,
             "set_appearance" => Command::SetAppearance(match string("appearance")?.to_ascii_lowercase().as_str() {
                 "light" => crate::user::settings::Appearance::Light,
                 "system" => crate::user::settings::Appearance::System,
@@ -2709,6 +2729,11 @@ impl Command {
                 at: at(),
                 how: crate::state::tab::FoldOp::Toggle,
             },
+            Command::ToggleFoldInside => Action::Fold {
+                tab: view?,
+                at: at(),
+                how: crate::state::tab::FoldOp::ToggleInside,
+            },
             Command::UnfoldAll => Action::UnfoldAll { tab: view? },
             Command::NextDiagnostic { severity, back } => Action::NextDiagnostic {
                 tab: view?,
@@ -2776,6 +2801,8 @@ impl Command {
                 }
                 Action::CollapseCarets { tab }
             }
+ 
+            Command::InvertSelection => Action::InvertSelection { tab: view? },
             Command::SplitIntoLines => {
                 let tab = view?;
                 // Nothing selected is nothing to split, and a chord with
@@ -3121,6 +3148,7 @@ impl Command {
                 false => Action::OpenPalette(crate::state::palette::Kind::Command),
             },
             Command::CustomizeColorScheme => Action::CustomizeColorScheme,
+            Command::SelectWindowTitle => Action::OpenPalette(crate::state::palette::Kind::WindowTitle),
             Command::SelectFont => Action::OpenPalette(crate::state::palette::Kind::Font),
             Command::SetAppearance(appearance) => Action::SetAppearance(*appearance),
             Command::SelectColorScheme => {
@@ -3365,6 +3393,7 @@ mod tests {
             ("open_colours", Command::OpenColors),
             ("open_colors_light", Command::OpenColorsLight),
             ("select_font", Command::SelectFont),
+            ("select_window_title", Command::SelectWindowTitle),
             ("select_color_scheme", Command::SelectColorScheme),
             ("customize_color_scheme", Command::CustomizeColorScheme),
             ("pick_scope_color", Command::PickScopeColor),

@@ -84,7 +84,7 @@ run: build ## [blocks] build, then open this folder in the editor
 	  echo "Use 'make check' to verify a change, or 'make run FORCE=1' to insist."; \
 	  exit 2; \
 	fi
-	$(TARGET) .
+	$(TARGET) . 2>&1 | cat
 
 # Clippy alone, because clippy *is* a build: it type-checks and lints every
 # target — the binary, the tests, the build script. Running `cargo build` first

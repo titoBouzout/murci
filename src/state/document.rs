@@ -2214,6 +2214,12 @@ impl Document {
         self.highlights.get().is_some_and(|map| map.is_in_string(line, at - self.text.line_to_char(line)))
     }
 
+    /// Where the block a server says starts on `line` ends: the outermost of them.
+    pub fn block_at(&self, line: usize) -> Option<usize> {
+        let first = self.blocks.partition_point(|(head, _)| *head < line);
+        self.blocks[first..].iter().take_while(|(head, _)| *head == line).map(|(_, end)| *end).max()
+    }
+
     pub fn opens_by_scope(&self, line: usize) -> bool {
         self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }
