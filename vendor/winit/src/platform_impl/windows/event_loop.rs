@@ -71,7 +71,7 @@ use crate::event::{
 use crate::event_loop::{ActiveEventLoop as RootAEL, ControlFlow, DeviceEvents, EventLoopClosed};
 use crate::keyboard::ModifiersState;
 use crate::platform::pump_events::PumpStatus;
-use crate::platform_impl::platform::dark_mode::try_theme;
+use crate::platform_impl::platform::dark_mode::{forget_apps_use_dark_mode, try_theme};
 use crate::platform_impl::platform::dpi::{become_dpi_aware, dpi_to_scale_factor};
 use crate::platform_impl::platform::drop_handler::FileDropHandler;
 use crate::platform_impl::platform::icon::WinCursor;
@@ -2457,6 +2457,8 @@ unsafe fn public_window_callback_inner(
             let preferred_theme = userdata.window_state_lock().preferred_theme;
 
             if preferred_theme.is_none() {
+                // MURCI PATCH: or the answer is the one from before the change.
+                forget_apps_use_dark_mode();
                 let new_theme = try_theme(window, preferred_theme);
                 let mut window_state = userdata.window_state_lock();
 

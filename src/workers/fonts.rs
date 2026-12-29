@@ -135,10 +135,14 @@ fn find(name: &str, weight: u16, folder: Option<&Path>, installed: &mut dyn FnMu
 /// The face at `index`, at this weight if it can vary. `None` for what is not
 /// a font, which egui would draw every letter of as a box.
 fn usable(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32, weight: u16) -> Option<FontData> {
+    at_weight(FontData::from_blob(bytes, index), weight)
+}
+
+/// A font that can vary is drawn at the lightest it has unless it is told.
+pub fn at_weight(mut face: FontData, weight: u16) -> Option<FontData> {
     use skrifa::MetadataProvider as _;
-    let mut face = FontData::from_blob(bytes, index);
     let varies = {
-        let font = skrifa::FontRef::from_index(face.bytes(), index).ok()?;
+        let font = skrifa::FontRef::from_index(face.bytes(), face.index).ok()?;
         font.charmap().has_map().then_some(())?;
         font.axes().iter().find(|axis| axis.tag() == skrifa::Tag::new(b"wght")).map(|axis| f32::from(weight).clamp(axis.min_value(), axis.max_value()))
     };
@@ -149,7 +153,7 @@ fn usable(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32, weight: u16) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn none() -> Collection {
@@ -177,7 +181,7 @@ mod tests {
         out
     }
 
-    fn hack() -> Vec<u8> {
+    pub fn hack() -> Vec<u8> {
         egui::FontDefinitions::default().font_data["Hack"].bytes().to_vec()
     }
 
@@ -229,7 +233,7 @@ mod tests {
     }
 
     /// The font with a weight axis added, from 300 to 700.
-    fn variable(font: &[u8]) -> Vec<u8> {
+    pub fn variable(font: &[u8]) -> Vec<u8> {
         const RECORD: usize = 16;
         let mut axis = Vec::new();
         for n in [1u16, 0, 16, 2, 1, 20, 0, 8] {

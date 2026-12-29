@@ -7515,6 +7515,57 @@ delete::file(&a.join("one")).unwrap();
         (carets, bars, actions)
     }
 
+    /// What is painted of a colour, a frame after these events, which came once the
+    /// page had the keyboard.
+    fn painted_in(state: &mut AppState, w: &Workers, colour: egui::Color32, events: Vec<egui::Event>) -> Vec<egui::Rect> {
+        let ctx = egui::Context::default();
+        let mut found = Vec::new();
+        for events in [Vec::new(), Vec::new(), events, Vec::new()] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 400.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+            for action in actions {
+                state.apply(action, w);
+            }
+            found = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.fill == colour => Some(shape.rect),
+                egui::Shape::LineSegment { points, stroke } if stroke.color == colour => Some(egui::Rect::from_two_pos(points[0], points[1]).expand(stroke.width / 2.0)),
+                _ => None,
+            }).collect();
+        }
+        found
+    }
+
+    #[test]
+    fn a_selection_shows_on_a_line_with_nothing_in_it() {
+        let (mut state, w, tab) = holding("fig\n\nplum\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(7) }]);
+        let selection = state.scheme().globals().selection;
+        let mut rows = painted_in(&mut state, &w, selection, Vec::new());
+        rows.retain(|row| row.width() > 1.0 && row.height() > 8.0);
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows[1].width() > 2.0 && rows[0].width() > rows[1].width() * 2.0, "{rows:?}");
+    }
+
+    /// All of it has a line under it, and what is being converted a thicker one.
+    #[test]
+    fn what_is_being_converted_is_marked() {
+        let (mut state, w, _tab) = holding("fig");
+        let text = "ab cd".to_string();
+        let caret = state.scheme().globals().caret;
+        let mut under = |active| {
+            let event = egui::Event::Ime(egui::ImeEvent::Preedit { text: text.clone(), active_range_chars: active });
+            painted_in(&mut state, &w, caret, vec![event]).into_iter().filter(|line| line.width() > 8.0).collect::<Vec<_>>()
+        };
+        let found = under(None);
+        let [all] = found[..] else { panic!("one line under it, and there is {found:?}") };
+        let found = under(Some(3..5));
+        let [_, part] = found[..] else { panic!("and one under the part, and there is {found:?}") };
+        assert!(part.height() > all.height() && part.width() < all.width() && part.left() > all.left(), "{all:?} {part:?}");
+    }
+
     // ---- folding --------------------------------------------------------
 
     /// A little file with two blocks in it, open in one tab.

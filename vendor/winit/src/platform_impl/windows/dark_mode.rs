@@ -127,6 +127,33 @@ pub fn should_use_dark_mode() -> bool {
     should_apps_use_dark_mode() && !is_high_contrast()
 }
 
+/// MURCI PATCH: what `should_apps_use_dark_mode` asks answers from memory until
+/// this is called, so what was just changed would go unnoticed.
+pub fn forget_apps_use_dark_mode() {
+    type RefreshImmersiveColorPolicyState = unsafe extern "system" fn();
+    static REFRESH: Lazy<Option<RefreshImmersiveColorPolicyState>> = Lazy::new(|| unsafe {
+        const UXTHEME_REFRESHIMMERSIVECOLORPOLICYSTATE_ORDINAL: PCSTR = 104 as PCSTR;
+
+        if !*DARK_MODE_SUPPORTED {
+            return None;
+        }
+
+        let module = LoadLibraryA("uxtheme.dll\0".as_ptr().cast());
+
+        if module == 0 {
+            return None;
+        }
+
+        let handle = GetProcAddress(module, UXTHEME_REFRESHIMMERSIVECOLORPOLICYSTATE_ORDINAL);
+
+        handle.map(|handle| std::mem::transmute(handle))
+    });
+
+    if let Some(refresh) = *REFRESH {
+        unsafe { refresh() }
+    }
+}
+
 fn should_apps_use_dark_mode() -> bool {
     type ShouldAppsUseDarkMode = unsafe extern "system" fn() -> bool;
     static SHOULD_APPS_USE_DARK_MODE: Lazy<Option<ShouldAppsUseDarkMode>> = Lazy::new(|| unsafe {

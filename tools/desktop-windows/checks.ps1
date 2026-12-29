@@ -106,6 +106,19 @@ function Pick-There([string]$name) {
 function Close-Explorers {
   @($shell.Windows()) | Where-Object { $_.Document -and "$($_.Document.Folder.Self.Path)" -like "$place*" } | ForEach-Object { $_.Quit() }
 }
+# A console beside Murci, where `g` and Enter run these lines.
+function Terminal([string[]]$lines) {
+  Set-Content "$drop\g.cmd" (@('@echo off') + $lines)
+  Start-Process conhost.exe 'cmd.exe /k title murci-terminal' -WorkingDirectory $drop
+  $script:terminal = Until { $one = [Desk]::Titled('murci-terminal'); if ($one -ne [IntPtr]::Zero) { $one } } 'a terminal' 15
+  $left = [int](720 * $scale)
+  [Desk]::Place($terminal, $left, 40, [Desk]::Room().Right - $left - 10, 400)
+  Start-Sleep -Milliseconds 500
+  # By its bar: a click inside selects, and holds what runs.
+  Click $terminal @(($left + 200), 54)
+}
+function Close-Terminal { Get-Process cmd -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.MainWindowTitle -like '*murci-terminal*' } | Stop-Process -Force }
+function Comes-Forward([IntPtr]$one, [string]$what) { Until { [Desk]::GetForegroundWindow() -eq $one } "$what to come forward, where '$([Desk]::Title([Desk]::GetForegroundWindow()))' is" | Out-Null }
 # A program that started since, by its name; it is ended again.
 function Started([datetime]$since, [string]$name, [string]$title) {
   $one = Until { Get-Process -Name ($name -split '\|') -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.Id -ne $PID -and $_.StartTime -gt $since -and $_.MainWindowTitle -like $title } | Select-Object -First 1 } "$name to start" 15
@@ -290,6 +303,8 @@ $checks = [ordered]@{
   }
   'no window is white before it is drawn' = {
     Stop-Murci; Backdrop
+    New-Item -ItemType Directory -Force "$user\settings" | Out-Null
+    Set-Content "$user\settings\settings.json" '{ "appearance": "dark" }'
     try {
       # What would be: a window that is white, which has to be noticed.
       $looks = [Desk]::Light($PID, 1500)
@@ -409,6 +424,88 @@ $checks = [ordered]@{
     Press $window 'b'
     Saved "ab`n"
     Click $window (Tab 1); In-Front 'three.txt'
+  }
+  'type on after a dialog of the system' = {
+    Press $window 'ctrl+o'
+    $dialog = Until { $front = [Desk]::GetForegroundWindow(); if ($front -ne $window -and [Desk]::Owner($front) -eq $murci.Id) { $front } } 'the dialog' 20
+    Start-Sleep -Milliseconds 700
+    Press $dialog 'escape'
+    Press $window 'a'
+    Saved "a`n"
+  }
+  'Alt and an arrow write nothing' = {
+    Press $window 'a', 'enter', 'b', 'alt+up', 'alt+down', 'alt+left', 'alt+right'
+    Saved "a`nb`n"
+  }
+  'a file from a terminal comes forward' = {
+    Terminal "`"$place\bin\murci.exe`" `"$project\three.txt`""
+    try {
+      Press $terminal 'g', 'enter'
+      In-Front 'three.txt'; Comes-Forward $window 'Murci'
+    } finally { Close-Terminal }
+  }
+  'a terminal that waited gets the keyboard back' = {
+    Stop-Murci; Remove-Item -Recurse -Force "$user\session\*"
+    Terminal "`"$place\bin\murci.exe`" --wait `"$project\two.txt`"", 'echo over>over.txt'
+    try {
+      Press $terminal 'g', 'enter'
+      $script:window = Until { $one = [Desk]::Titled('two.txt '); if ($one -ne [IntPtr]::Zero) { $one } } 'Murci' 40
+      Comes-Forward $window 'Murci'
+      Start-Sleep -Milliseconds 1000
+      Same (Test-Path "$drop\over.txt") $false 'whether it is over'
+      Press $window 'ctrl+w'
+      Until { Test-Path "$drop\over.txt" } 'the wait to be over' | Out-Null
+      Comes-Forward $terminal 'the terminal'
+    } finally { Close-Terminal }
+  }
+  'light and dark, as Windows says' = {
+    $colors = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    $was = (Get-ItemProperty $colors -EA 0).AppsUseLightTheme
+    $at = Bar
+    try {
+      foreach ($light in 0, 1, 0) {
+        Set-ItemProperty $colors AppsUseLightTheme $light; [Desk]::SayColors()
+        Until { ([Desk]::LightAt($at[0], $at[1]) -gt 128) -eq [bool]$light } "the look to be $light, and it is $([Desk]::LightAt($at[0], $at[1])) light" | Out-Null
+      }
+    } finally {
+      if ($null -eq $was) { Remove-ItemProperty $colors AppsUseLightTheme } else { Set-ItemProperty $colors AppsUseLightTheme $was }
+      [Desk]::SayColors()
+    }
+  }
+  'a hidden taskbar shows over it maximized' = {
+    $x = [int]([Desk]::Room().Right / 2)
+    try {
+      [Desk]::HideTaskbar($true); Start-Sleep -Milliseconds 1500
+      [Desk]::Lower($window)
+      Press $window 'win+up'
+      Until { [Desk]::IsZoomed($window) } 'it to be maximized' | Out-Null
+      Start-Sleep -Milliseconds 1000
+      $bottom = [Windows.Forms.SystemInformation]::PrimaryMonitorSize.Height
+      At $window @($x, ($bottom - 20))
+      foreach ($up in 60, 20, 5, 1) { [Desk]::PointAt($x, $bottom - $up); Start-Sleep -Milliseconds 60 }
+      Until { [Desk]::Kind([Desk]::Under($x, $bottom - 20)) -eq 'Shell_TrayWnd' } "the taskbar, where '$([Desk]::Kind([Desk]::Under($x, $bottom - 20)))' is" | Out-Null
+    } finally { [Desk]::PointAt($x, 300); [Desk]::HideTaskbar($false); Start-Sleep -Milliseconds 800 }
+  }
+  'a window for each virtual desktop' = {
+    $file = "$drop\other.txt"; [IO.File]::WriteAllText($file, '')
+    $titled = { param([string]$name) [Desk]::Windows($murci.Id) | Where-Object { [Desk]::Title($_).StartsWith("$name ") } }
+    Press $window 'win+ctrl+d'
+    try {
+      Until { -not [Desk]::IsHere($window) } 'another desktop' | Out-Null
+      Start-Sleep -Milliseconds 1000
+      Start-Process "$place\bin\murci.exe" $file -WorkingDirectory $place
+      $other = Until { & $titled 'other.txt' } 'a window for the file'
+      Same ([Desk]::IsHere($other)) $true 'whether it is on this desktop'
+      Same ([Desk]::IsHere($window)) $false 'whether the first is'
+      # Closed and opened again on this one: each goes back to its own.
+      Start-Sleep -Milliseconds 1500
+      Same ([Desk]::LogOff([Desk]::Windows($murci.Id))) $true 'whether it may end'
+      Stop-Murci
+      $script:murci = Start-Process "$place\bin\murci.exe" -WorkingDirectory $place -PassThru
+      $first = Until { & $titled 'two.txt' } 'the first window' 40
+      $other = Until { & $titled 'other.txt' } 'the other window' 20
+      Until { [Desk]::IsHere($other) -and -not [Desk]::IsHere($first) } "each on its own: here is the first $([Desk]::IsHere($first)), the other $([Desk]::IsHere($other))" | Out-Null
+    } finally { Press ([Desk]::GetForegroundWindow()) 'win+ctrl+115'; Start-Sleep -Milliseconds 800 }
   }
   'delete into the recycle bin' = {
     Pick 'three.txt'; Press $window 'delete'; Answer 'Move to Trash'

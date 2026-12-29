@@ -42,6 +42,27 @@ public static class Desk {
   public static Box Room() { Box box; SystemParametersInfo(0x30, 0, out box, 0); return box; }
   // Above all else, for what else is open not to cover it.
   public static void Place(IntPtr window, int x, int y, int width, int height) { SetWindowPos(window, (IntPtr)(-1), x, y, width, height, 0x10); }
+  // As any other window is: below what is always on top.
+  public static void Lower(IntPtr window) { SetWindowPos(window, (IntPtr)(-2), 0, 0, 0, 0, 0x13); }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+  public static string Kind(IntPtr window) { var text = new StringBuilder(300); GetClassName(window, text, 300); return text.ToString(); }
+  public static IntPtr Titled(string part) {
+    var found = IntPtr.Zero;
+    EnumWindows((window, with) => { if (IsWindowVisible(window) && Title(window).Contains(part)) found = window; return found == IntPtr.Zero; }, IntPtr.Zero);
+    return found;
+  }
+  // How light a place of the screen is, of 255.
+  public static int LightAt(int x, int y) { using (var picture = new Bitmap(1, 1)) { using (var to = Graphics.FromImage(picture)) to.CopyFromScreen(x, y, 0, 0, picture.Size); return picture.GetPixel(0, 0).G; } }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr a, string b, uint how, uint wait, out IntPtr said);
+  // What Settings tells every window once light or dark was chosen.
+  public static void SayColors() { IntPtr said; SendMessageTimeout((IntPtr)0xFFFF, 0x1A, IntPtr.Zero, "ImmersiveColorSet", 2, 2000, out said); }
+  [StructLayout(LayoutKind.Sequential)] struct Bar { public int Size; public IntPtr Window; public uint Message, Edge; public Box At; public IntPtr With; }
+  [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint what, ref Bar bar);
+  public static void HideTaskbar(bool hide) { var bar = new Bar { With = (IntPtr)(hide ? 1 : 2) }; bar.Size = Marshal.SizeOf(bar); SHAppBarMessage(10, ref bar); }
+  [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IDesktops { [PreserveSig] int IsOnCurrent(IntPtr window, out int here); }
+  [ComImport, Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")] class Desktops { }
+  // Whether a window is on the virtual desktop that is shown.
+  public static bool IsHere(IntPtr window) { int here; Marshal.ThrowExceptionForHR(((IDesktops)new Desktops()).IsOnCurrent(window, out here)); return here != 0; }
   public static void PointAt(double x, double y) { mouse_event(0x8001, (int)((x + .5) * 65536 / GetSystemMetrics(0)), (int)((y + .5) * 65536 / GetSystemMetrics(1)), 0, UIntPtr.Zero); }
   public static void Button(bool down) { mouse_event(down ? 2u : 4u, 0, 0, 0, UIntPtr.Zero); }
   public static void Key(byte key, bool down) {

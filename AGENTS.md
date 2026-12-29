@@ -182,6 +182,7 @@ the tests and reading the code; reason about layout at the widget, in a
 comment. Report what you could not check ("built, installed, not looked at").
 `make run` is fine when the user asks for it.
 `make desktop-windows` and `make desktop-mac` move a mouse and type, on another machine and never here.
+`make desktop-linux` runs here, on a screen nobody sees: it sends no input and takes no picture, and must stay so.
 
 ## The tenth hard rule: Enter never destroys anything
 
@@ -355,7 +356,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), release-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), desktop-linux/ (`make desktop-linux`: the windows, on a hidden screen), release-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in

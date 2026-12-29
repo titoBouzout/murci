@@ -418,6 +418,17 @@ fn colour(value: &str) -> Option<AlphaColor<Srgb>> {
 
 #[cfg(test)]
 mod tests {
+    /// Other fonts, those of a prompt say, draw something else in their places.
+    #[test]
+    fn a_document_is_not_drawn_with_our_icons() {
+        let ctx = egui::Context::default();
+        super::install(&ctx, &Default::default(), &[]);
+        let _ = crate::testing::frame(&ctx, egui::RawInput::default(), |_| {});
+        let icon = super::FOLDER.chars().next().unwrap();
+        let has = |family| ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::new(14.0, family), icon));
+        assert!(has(egui::FontFamily::Proportional) && !has(egui::FontFamily::Monospace));
+    }
+
     /// Every icon the chrome draws is a glyph the font actually has.
     ///
     /// The set was renumbered when the editor moved from Material Icons to

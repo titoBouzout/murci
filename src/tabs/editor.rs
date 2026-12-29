@@ -302,7 +302,7 @@ fn graphemes(out: &mut Expanded, stretch: &str, tab_width: usize, whitespace: bo
         // A joiner that is not holding an emoji together, a tab, a line
         // ending: each is its own place, and the first two are named.
         let apart = if single {
-            width < 2
+            width < 2 && !of_another_font(first)
         } else {
             grapheme.chars().any(|c| c == '\t' || c == '\r' || c == '\n')
                 || (width < 2 && grapheme.chars().any(|c| named(c).is_some()))
@@ -312,11 +312,30 @@ fn graphemes(out: &mut Expanded, stretch: &str, tab_width: usize, whitespace: bo
             continue;
         }
         let col = out.chars.len() as u32;
-        let width = width.max(1);
+        let width = width.max(if is_wide_script(first) { 2 } else { 1 });
         out.cols.extend(std::iter::repeat_n(col, grapheme.chars().count()));
         out.chars.extend(std::iter::repeat_n(CLUSTERED, width as usize));
         out.clusters.push(Cluster { col, width, text: grapheme.to_string() });
     }
+}
+
+/// A letter or a sign the text's own font seldom has: the one found for it is
+/// as wide as it likes, so each is put in its own columns.
+fn of_another_font(c: char) -> bool {
+    matches!(c, '\u{530}'..='\u{1cff}' | '\u{2300}'..='\u{24ff}' | '\u{2600}'..='\u{2bff}' | '\u{2c00}'..='\u{2dff}' | '\u{a000}'..='\u{abff}' | '\u{fb00}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}' | '\u{10000}'..)
+        && named(c).is_none()
+}
+
+/// Oriya to Sinhala, Myanmar, Ethiopic and Khmer: their letters do not fit in
+/// a column made for Latin ones.
+fn is_wide_script(c: char) -> bool {
+    matches!(c, '\u{b00}'..='\u{dff}' | '\u{1000}'..='\u{109f}' | '\u{1200}'..='\u{139f}' | '\u{1780}'..='\u{17ff}')
+}
+
+/// Lines and blocks that join with those of the rows and columns beside them,
+/// which slanted they do not.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d4}' | '\u{1fb00}'..='\u{1fbaf}')
 }
 
 /// One character at the end of the line, in a column of its own (or a tab's,
@@ -4013,16 +4032,26 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     runs
 }
 
+/// Slanted, but for what joins.
+fn slanted(text: &str, font: &FontId, color: Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob { break_on_newline: false, ..Default::default() };
+    let format = egui::TextFormat::simple(font.clone(), color);
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let upright = joins(first);
+        let (piece, after) = rest.split_at(rest.find(|c| joins(c) != upright).unwrap_or(rest.len()));
+        job.append(piece, 0.0, egui::TextFormat { italics: !upright, ..format.clone() });
+        rest = after;
+    }
+    job
+}
+
 /// Glyphs in a font style: italic as egui slants it, bold as the same glyphs
 /// drawn again (`ink::BOLD`), glow as a faint halo.
 fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &FontId, color: Color32, style: Font) {
     let draw = |at: Pos2, color: Color32| {
         if style.italic {
-            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font.clone(), color);
-            if let Some(section) = job.sections.first_mut() {
-                section.format.italics = true;
-            }
-            let galley = painter.layout_job(job);
+            let galley = painter.layout_job(slanted(text, font, color));
             let rect = align.anchor_size(at, galley.size());
             painter.galley(rect.min, galley, color);
         } else {
@@ -8218,6 +8247,23 @@ cccc"),
         }
     }
 
+    /// A letter from another font moves nothing after it, however wide it is, and
+    /// what the text's own font has is still drawn a run at a time.
+    #[test]
+    fn a_letter_of_another_font_stays_in_its_columns() {
+        for (text, places, width) in [("กบ", 2, 2), ("கப", 2, 4), ("ಕಪ", 2, 4), ("✓x", 1, 2), ("жλ—→│", 0, 5)] {
+            let laid = expand(text, 4, false);
+            assert_eq!((laid.clusters.len(), laid.cols.last()), (places, Some(&width)), "{text}");
+        }
+    }
+
+    #[test]
+    fn lines_of_a_box_are_not_slanted() {
+        let job = slanted("ab│__│ c", &FontId::monospace(12.0), Color32::WHITE);
+        let pieces: Vec<_> = job.sections.iter().map(|section| (&job.text[section.byte_range.start.0..section.byte_range.end.0], section.format.italics)).collect();
+        assert_eq!(pieces, [("ab", true), ("│", false), ("__", true), ("│", false), (" c", true)]);
+    }
+
     /// A joiner between two letters is not an emoji: it stays a character of
     /// its own and is named, as every invisible character is.
     #[test]
@@ -8327,6 +8373,7 @@ cccc"),
             "\u{600}1 ok",
             "ab\r\n",
             "🫠",
+            "สวัสดี x வணக்கம் ✓",
         ] {
             let fast = expand(line, 4, true);
             let mut whole = Expanded { chars: Vec::new(), cols: Vec::new(), marks: Vec::new(), clusters: Vec::new() };

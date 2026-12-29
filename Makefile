@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
+.PHONY: help all build run check test desktop-windows desktop-linux x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -170,6 +170,13 @@ x11: ## the virtual desktops as X11 has them — needs an X server, draws nothin
 # `tools/desktop-windows/checks.ps1` is the list; ONLY= is part of a name.
 desktop-windows: ## Murci on a Windows desktop, over SSH — ONLY=drag narrows it; needs MURCI_WINDOWS_SSH
 	@MURCI_WINDOWS_SSH='$(MURCI_WINDOWS_SSH)' $(BUDGET) $(DESKTOP_BUDGET) "desktop-windows" tools/desktop-windows/run.sh "$(ONLY)"
+
+# On a screen of KWin's that nobody sees, with no key or click sent. Run it when
+# windows, their places or a launch changed, and when `winit` moved.
+# `tools/desktop-linux/checks.py` is the list; ONLY= is part of a name.
+desktop-linux: ## Murci's windows on a hidden screen — ONLY=screen narrows it; needs kwin_wayland, Xwayland and kscreen-doctor
+	$(CARGO) build
+	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-linux" python3 tools/desktop-linux/checks.py target/debug/$(BIN) "$(ONLY)"
 
 # Ask upstream what it has now.
 #
