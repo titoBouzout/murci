@@ -409,7 +409,7 @@ pub enum Action {
     #[cfg(any(windows, test))]
     TearOff { from: crate::state::window::WindowId, index: usize, corner: egui::Pos2 },
     /// It was for the program it was let go of over: nothing opens here.
-    #[cfg_attr(not(any(target_os = "linux", all(windows, test))), expect(dead_code, reason = "only a compositor carries a drag"))]
+    #[cfg_attr(not(any(target_os = "linux", all(any(windows, target_os = "macos"), test))), expect(dead_code, reason = "only a compositor carries a drag"))]
     DropHandedOver,
     /// Reopen the most recently closed file.
     ReopenClosedTab,

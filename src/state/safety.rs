@@ -85,6 +85,11 @@ fn quitting_keeps_every_unsaved_tab_and_asks_about_what_it_cannot() {
 
     let tab = state.active_tab_id().unwrap();
     type_in(&mut state, &w, tab, &"x".repeat(session::MAX_UNSAVED + 1));
+    let is_kept = |state: &AppState| state.session().tabs.iter().any(|tab| tab.text.as_ref().is_some_and(|text| text.len_bytes() > session::MAX_UNSAVED));
+    assert!(!is_kept(&state));
+    state.is_ended = true;
+    assert!(is_kept(&state), "nobody can be asked while the system ends it");
+    state.is_ended = false;
     for leave in [Action::Quit, Action::CloseWindow(state.win().id)] {
         state.apply(leave, &w);
         assert!(!state.should_quit && state.win().dialog.is_some());

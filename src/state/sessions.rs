@@ -3,6 +3,11 @@
 use super::*;
 
 impl AppState {
+    /// How much text one buffer may have for the session to carry it.
+    fn most_unsaved(&self) -> usize {
+        if self.is_ended { usize::MAX } else { session::MAX_UNSAVED }
+    }
+
     /// What to write to `session.json`: the shell's shape, and every tab in
     /// it. A tab that is exactly its file is written as a path, because the
     /// file is where its text lives; a tab whose buffer says something the
@@ -177,7 +182,7 @@ impl AppState {
                 // case where reopening shows the file instead of the work.
                 let text = (doc.is_dirty() || doc.path.is_none())
                     .then(|| doc.text.clone())
-                    .filter(|text| text.len_bytes() <= session::MAX_UNSAVED);
+                    .filter(|text| text.len_bytes() <= self.most_unsaved());
                 (doc.path.is_some() || text.is_some()).then_some((
                     index,
                     session::TabSession {
@@ -217,7 +222,7 @@ impl AppState {
             for (doc, hidden) in self.session_unsaved(results) {
                 let Some(document) = self.docs.get(doc) else { continue };
                 let text = document.text.clone();
-                if text.len_bytes() > session::MAX_UNSAVED {
+                if text.len_bytes() > self.most_unsaved() {
                     continue;
                 }
                 written.push((

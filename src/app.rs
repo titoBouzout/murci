@@ -759,6 +759,49 @@ fn bring_into_sight(ctx: &egui::Context, viewport: egui::ViewportId) {
     }
 }
 
+/// What is left to do for a window to be where it was kept, and as big. It was
+/// asked for in the pixels of the main screen, and may have been on one of
+/// another scale. `outer` and `inner` are in real pixels.
+#[cfg(any(windows, test))]
+fn towards(kept: Geometry, outer: egui::Pos2, inner: egui::Vec2, scale: f32, zoom: f32) -> Option<egui::ViewportCommand> {
+    // A window is only ever on a whole pixel.
+    let is_off = |a: egui::Vec2, b: egui::Vec2| (a - b).abs().max_elem() > 1.5;
+    let at = egui::Pos2::from(kept.pos()?).to_vec2() * kept.scale;
+    if is_off(at, outer.to_vec2()) {
+        return Some(egui::ViewportCommand::OuterPosition((at / (scale * zoom)).to_pos2()));
+    }
+    let size = egui::Vec2::from(kept.size()?);
+    is_off(size * scale, inner).then(|| egui::ViewportCommand::InnerSize(size / zoom))
+}
+
+/// How many frames a new window has to get where it was.
+#[cfg(windows)]
+const FRAMES_TO_SETTLE: u8 = 20;
+
+/// Bring a window that has just been made to where it was kept. True while it is
+/// on its way, when where it is says nothing.
+#[cfg(windows)]
+fn settle(ctx: &egui::Context, id: WindowId, kept: Geometry) -> bool {
+    let key = egui::Id::unique(("settling", id.0));
+    let (kept, left) = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || (kept, FRAMES_TO_SETTLE)));
+    let can = kept.scale > 0.0 && !kept.maximized && kept.pos().is_some_and(|[x, y]| on_windows::is_on_a_screen(x * kept.scale, y * kept.scale));
+    if left == 0 || !can {
+        ctx.data_mut(|d| d.insert_temp(key, (kept, 0u8)));
+        return false;
+    }
+    let (outer, inner, scale) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().native_pixels_per_point));
+    let (Some(outer), Some(inner), Some(scale)) = (outer, inner, scale) else { return true };
+    let zoom = ctx.zoom_factor();
+    let step = towards(kept, (outer.min.to_vec2() * scale * zoom).to_pos2(), inner.size() * scale * zoom, scale, zoom);
+    let left = if step.is_some() { left - 1 } else { 0 };
+    ctx.data_mut(|d| d.insert_temp(key, (kept, left)));
+    if let Some(step) = step {
+        ctx.send_viewport_cmd(step);
+        ctx.request_repaint();
+    }
+    left > 0
+}
+
 /// Read where this window is and how big, and say so when it moved.
 ///
 /// Every frame, because there is no event for "the user finished dragging the
@@ -800,6 +843,10 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
         return;
     }
     let Some(win) = state.win_by(id) else { return };
+    #[cfg(windows)]
+    if settle(ctx, id, win.placed.unwrap_or(win.geometry)) {
+        return;
+    }
     let mut geometry = win.geometry;
     geometry.maximized = maximized;
     if !maximized && !fullscreen {
@@ -809,6 +856,9 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
         // window by its decorations on every restart. Both are told in points,
         // and kept in logical pixels: the zoom is the whole of the difference.
         let zoom = ctx.zoom_factor();
+        if cfg!(windows) {
+            geometry.scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or_default();
+        }
         if let Some(outer) = outer {
             geometry.x = outer.min.x * zoom;
             geometry.y = outer.min.y * zoom;
@@ -1089,7 +1139,9 @@ impl eframe::App for App {
         // On Windows only a drag for another program is the desktop's.
         #[cfg(windows)]
         let is_for_another = |ghost: &ui::Ghost| !handed_files(state, ghost).is_empty();
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let is_for_another = |ghost: &ui::Ghost| !handed_files(state, ghost).is_empty();
+        #[cfg(target_os = "linux")]
         let is_for_another = |_: &ui::Ghost| false;
         #[cfg(windows)]
         let is_for_another = |ghost: &ui::Ghost| is_for_another(ghost) || torn_off(&ctx, state, ghost).is_some();
@@ -1098,8 +1150,8 @@ impl eframe::App for App {
             hand_to_compositor(&ctx, state, workers, compositor_drag, ghost);
             #[cfg(windows)]
             hand_to_windows(&ctx, state, workers, ghost);
-            #[cfg(not(any(target_os = "linux", windows)))]
-            let _ = ghost;
+            #[cfg(target_os = "macos")]
+            hand_to_a_mac(&ctx, state, workers, ghost);
         }
         #[cfg(target_os = "linux")]
         compositor_drag_ended(&ctx, state, workers, compositor_drag);
@@ -1444,6 +1496,7 @@ impl App {
     /// All that makes a restart cost the user nothing: the session, the unsaved
     /// buffers in it, the places, the undo stacks and the preferences.
     fn write_everything(&mut self) {
+        self.state.is_ended = !self.state.should_quit;
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.
@@ -1608,6 +1661,14 @@ fn hand_to_windows(ctx: &egui::Context, state: &mut AppState, workers: &Workers,
     ui::handed_over_drag_of(ctx, viewport_of(state, ghost.window));
 }
 
+/// The same on a Mac.
+#[cfg(target_os = "macos")]
+fn hand_to_a_mac(ctx: &egui::Context, state: &mut AppState, workers: &Workers, ghost: ui::Ghost) {
+    on_macos::drag_out(&handed_files(state, &ghost));
+    state.apply(Action::Carrying(None), workers);
+    ui::handed_over_drag_of(ctx, viewport_of(state, ghost.window));
+}
+
 /// What makes a window of a tab in the air: Shift, where no window of ours is.
 #[cfg(windows)]
 fn torn_off(ctx: &egui::Context, state: &AppState, ghost: &ui::Ghost) -> Option<Action> {
@@ -1674,7 +1735,7 @@ struct CompositorDrag {
 
 /// The files another program is offered: none unless the drag is for one, or it
 /// would open what becomes a window here. A tab never saved is no file.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn handed_files(state: &AppState, ghost: &ui::Ghost) -> Vec<std::path::PathBuf> {
     if !ghost.hand_over {
         return Vec::new();
@@ -1826,6 +1887,35 @@ mod tests {
         assert_eq!(super::made_at(&ctx, id, kept), made, "zooming moves no window");
     }
 
+    /// Kept on a screen of twice the scale, a window made by the main one's comes
+    /// to it: first there, and then as big as that one draws it.
+    #[test]
+    fn a_window_comes_back_to_a_screen_of_another_scale() {
+        use egui::{ViewportCommand, pos2, vec2};
+        let kept = crate::user::session::Geometry { x: 1000.0, y: 50.0, w: 700.0, h: 500.0, scale: 2.0, ..Default::default() };
+        for zoom in [1.0, 1.25] {
+            let (mut outer, mut inner, mut scale) = (pos2(1000.0, 50.0), vec2(700.0, 500.0), 1.0);
+            let mut steps = 0;
+            while let Some(step) = super::towards(kept, outer, inner, scale, zoom) {
+                match step {
+                    ViewportCommand::OuterPosition(at) => {
+                        outer = (at.to_vec2() * zoom * scale).to_pos2();
+                        // What Windows does of a window that changes screens, or fails to.
+                        scale = if outer.x >= 1920.0 { 2.0 } else { 1.0 };
+                    }
+                    ViewportCommand::InnerSize(size) => inner = size * zoom * scale,
+                    _ => panic!("another step"),
+                }
+                steps += 1;
+                assert!(steps < 5, "{outer} {inner}");
+            }
+            assert_eq!((outer, inner.round()), (pos2(2000.0, 100.0), vec2(1400.0, 1000.0)));
+        }
+        // On a screen it was right on, nothing is done.
+        let same = crate::user::session::Geometry { scale: 1.5, ..kept };
+        assert!(super::towards(same, pos2(1500.0, 75.0), vec2(1050.0, 750.0), 1.5, 1.0).is_none());
+    }
+
     /// Started by a double click, no folder was chosen.
     #[test]
     fn the_folder_a_program_is_in_is_no_project() {
@@ -1838,7 +1928,7 @@ mod tests {
 
     /// Let go of over a browser, a tab or a row of the tree becomes a window and
     /// the browser is offered no file. With Ctrl it is the other way round.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn only_ctrl_hands_a_drag_to_another_program() {
         use crate::state::action::Action;

@@ -952,6 +952,9 @@ pub struct AppState {
     /// each is taken, or thrown away, when its file opens.
     saved_highlights: crate::user::highlights::Store,
     pub should_quit: bool,
+    /// The system is ending the program, so nobody was asked about what is too
+    /// large to be kept: all of it is.
+    pub is_ended: bool,
     /// Quitting in order to come straight back: a preference changed that can
     /// only be answered when a window is made.
     ///
@@ -1433,6 +1436,7 @@ impl Default for AppState {
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
+            is_ended: false,
             should_restart: false,
             settings_read: false,
             should_raise: None,

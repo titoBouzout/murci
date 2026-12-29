@@ -256,6 +256,13 @@ The window's buttons are the system's, over a tab bar of ours. In
 `platform_impl/macos/view.rs`, `mouseDownCanMoveWindow` says no: the system
 otherwise moves the window by whatever is dragged there, a tab included.
 
+## The first click on a Mac
+
+A click on a window that is not in front brings it there and does nothing else,
+as in the system's own programs. egui does not say which it is to be, and winit
+takes the click for one in the text: `create_winit_window_attributes` in
+`vendor/egui-winit`, marked `MURCI PATCH:`, says no.
+
 ## Back from full screen on a Mac
 
 A window without a title bar is given one for as long as it fills the screen.

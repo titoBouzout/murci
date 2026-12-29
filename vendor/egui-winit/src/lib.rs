@@ -2599,7 +2599,9 @@ pub fn create_winit_window_attributes(
             .with_titlebar_transparent(!_titlebar_shown.unwrap_or(true))
             .with_fullsize_content_view(_fullsize_content_view.unwrap_or(false))
             .with_movable_by_window_background(_movable_by_window_background.unwrap_or(false))
-            .with_has_shadow(_has_shadow.unwrap_or(true));
+            .with_has_shadow(_has_shadow.unwrap_or(true))
+            // MURCI PATCH: the click that brings a window forward does only that. See vendor/PATCH.md.
+            .with_accepts_first_mouse(false);
     }
 
     window_attributes

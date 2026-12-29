@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GetWindowLongPtrW, GetWindowRect, IsIconic, MessageBoxW, PostMessageW, SendMessageW, SetWindowPos, GWL_STYLE, MB_ICONERROR, SWP_NOACTIVATE, SWP_NOZORDER, WM_APP,
-    WM_ENDSESSION, WM_PAINT, WS_CAPTION,
+    WM_ENDSESSION, WM_PAINT, WM_SETTINGCHANGE, WS_CAPTION,
 };
 
 /// How much larger than usual text is asked to be, in the settings of Windows
@@ -33,9 +33,57 @@ pub fn text_scale() -> Option<f32> {
     (error == 0 && percent > 0).then_some(percent as f32 / 100.0)
 }
 
+/// Where light or dark is written.
+const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+/// Hear of light or dark written by a program that tells nobody, which the
+/// windows are then told as Windows tells them.
+fn follow_appearance() {
+    // SAFETY: a plain question.
+    let ours = unsafe { GetCurrentThreadId() };
+    std::thread::spawn(move || {
+        watch(PERSONALIZE, || {
+            for window in windows_of(ours) {
+                // SAFETY: nothing goes with the message, and a window that is gone only fails it.
+                unsafe { PostMessageW(window, WM_SETTINGCHANGE, 0, 0) };
+            }
+            true
+        });
+    });
+}
+
+/// Call back each time a value of a key of the user's changes, for as long as it
+/// is wanted. Waits meanwhile, on the thread it is called from.
+fn watch(key: &str, changed: impl Fn() -> bool) {
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW};
+    let name: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    let mut open: HKEY = std::ptr::null_mut();
+    // SAFETY: the name ends in a nought, and what is opened is closed below.
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_NOTIFY, &mut open) != 0 {
+            return;
+        }
+        while RegNotifyChangeKeyValue(open, 0, REG_NOTIFY_CHANGE_LAST_SET, std::ptr::null_mut(), 0) == 0 && changed() {}
+        RegCloseKey(open);
+    }
+}
+
+/// Whether a window whose corner is there, in real pixels, can be seen: a little
+/// in from it, as its edge is not drawn.
+pub fn is_on_a_screen(x: f32, y: f32) -> bool {
+    let point = POINT { x: x as i32 + 20, y: y as i32 + 20 };
+    // SAFETY: a plain question.
+    unsafe { !MonitorFromPoint(point, MONITOR_DEFAULTTONULL).is_null() }
+}
+
 /// This thread's windows with a frame: not the ones only messages go to, nor
 /// a tab in the air.
 fn windows() -> Vec<HWND> {
+    // SAFETY: a plain question.
+    windows_of(unsafe { GetCurrentThreadId() })
+}
+
+fn windows_of(thread: u32) -> Vec<HWND> {
     unsafe extern "system" fn add(window: HWND, list: LPARAM) -> i32 {
         // SAFETY: the list is the one below, which outlives the call it is given to.
         unsafe {
@@ -47,13 +95,15 @@ fn windows() -> Vec<HWND> {
     }
     let mut found: Vec<HWND> = Vec::new();
     // SAFETY: called back only until it returns, on this thread.
-    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(add), (&raw mut found) as LPARAM) };
+    unsafe { EnumThreadWindows(thread, Some(add), (&raw mut found) as LPARAM) };
     found
 }
 
 /// Look after the windows that are new: into sight, and told of a log off.
 pub fn look_after(ctx: &egui::Context) {
-    let _ = CONTEXT.set(ctx.clone());
+    if CONTEXT.set(ctx.clone()).is_ok() {
+        follow_appearance();
+    }
     for window in windows() {
         bring_into_sight(window);
         // SAFETY: a window of this thread. Doing it again changes nothing.
@@ -208,6 +258,34 @@ mod tests {
         }
         // SAFETY: handed on as it came.
         unsafe { DefSubclassProc(window, message, w, l) }
+    }
+
+    /// A key of the test's own, which goes with it.
+    #[test]
+    fn what_is_written_straight_into_the_registry_is_heard_of() {
+        use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegDeleteTreeW, RegSetKeyValueW};
+        let key = format!(r"Software\Murci test {}", std::process::id());
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let write = |value: u32| {
+            // SAFETY: names that end in a nought, and the size of a number.
+            let error = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(&key).as_ptr(), wide("Light").as_ptr(), REG_DWORD, (&raw const value).cast(), 4) };
+            assert_eq!(error, 0);
+        };
+        write(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watched = key.clone();
+        let watcher = std::thread::spawn(move || watch(&watched, || tx.send(()).is_err()));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let is_heard = (1..).map(|value| {
+            // Written again until the other thread is listening.
+            write(value);
+            rx.recv_timeout(std::time::Duration::from_millis(100)).is_ok()
+        });
+        let is_heard = is_heard.take_while(|_| std::time::Instant::now() < until).any(|heard| heard);
+        // SAFETY: the key made above.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&key).as_ptr()) };
+        assert!(is_heard);
+        watcher.join().unwrap();
     }
 
     /// Real windows, never shown.

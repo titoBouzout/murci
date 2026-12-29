@@ -526,7 +526,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state.win().id,
             rect,
             pointer,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             super::Carrying::Tab(index),
             |painter, rect| {
                 paint_tab(
@@ -1050,7 +1050,7 @@ mod tests {
             frame(&mut state, vec![]);
             let shown = frame(&mut state, vec![]);
             let at = shown.iter().find(|(text, _)| text == held).unwrap_or_else(|| panic!("no {held}: {shown:?}")).1;
-            let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+            let ctrl = if cfg!(target_os = "macos") { Modifiers::ALT } else { Modifiers { ctrl: true, command: true, ..Default::default() } };
             let ghost = || ctx.data(|d| d.get_temp::<crate::ui::Ghost>(crate::ui::ghost_id()));
 
             frame(&mut state, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);

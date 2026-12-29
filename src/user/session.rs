@@ -57,6 +57,9 @@ pub struct Geometry {
     pub w: f32,
     pub h: f32,
     pub maximized: bool,
+    /// The scale of the screen the rest is in the logical pixels of, on Windows,
+    /// where each has its own.
+    pub scale: f32,
     /// The virtual desktop it was on, where the system says.
     pub desktop: Option<Desktop>,
 }
@@ -793,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_window_opened_from_another_is_not_right_over_it() {
-        let from = Geometry { x: -900.0, y: 40.0, w: 800.0, h: 600.0, maximized: true, desktop: None };
+        let from = Geometry { x: -900.0, y: 40.0, w: 800.0, h: 600.0, maximized: true, scale: 1.5, desktop: None };
         let new = from.beside().unwrap();
         assert!(new.x > from.x && new.y > from.y && !new.maximized);
         assert_eq!(new.size(), from.size());

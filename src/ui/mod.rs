@@ -476,7 +476,7 @@ pub fn carried_layer(
 /// The two things a pointer can carry out of a window, named so that a ghost
 /// can say which it is without holding an `Action` — the drop is decided where
 /// it lands, not where it was picked up.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Clone)]
 pub enum Carrying {
     /// A tab, by its place in the strip it left.
@@ -512,17 +512,17 @@ pub struct Ghost {
     /// every window has been drawn, when "the current window" is whichever one
     /// happened to be drawn last — which is how a tab dragged out of the first
     /// window was dropped as if it had come from the second.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub window: crate::state::window::WindowId,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// What it is, for the one display server that has to be told. See
     /// `Carrying`.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub what: Carrying,
     /// The key that copies a dragged file was held as it left the window: it is
     /// for the program it is let go of over, and opens no window here. Ctrl, as
     /// on Windows; a Mac's is Option. The program under it reads the key too.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub hand_over: bool,
 }
 
@@ -564,7 +564,7 @@ pub fn carried<T>(
     window: crate::state::window::WindowId,
     rect: egui::Rect,
     pointer: egui::Pos2,
-    #[cfg(any(target_os = "linux", windows))] what: Carrying,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))] what: Carrying,
     paint: impl FnOnce(&egui::Painter, egui::Rect) -> T,
 ) -> T {
     if ctx.viewport_rect().contains(pointer) {
@@ -593,13 +593,13 @@ pub fn carried<T>(
             .map(|window| window.min + pointer.to_vec2()),
         size: rect.size(),
         grab: pointer - rect.min,
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         window,
         shapes: list.all_entries().cloned().collect(),
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         what,
-        #[cfg(any(target_os = "linux", windows))]
-        hand_over: ctx.input(|i| i.modifiers.ctrl),
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        hand_over: ctx.input(|i| if cfg!(target_os = "macos") { i.modifiers.alt } else { i.modifiers.ctrl }),
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
     out
@@ -704,7 +704,7 @@ pub fn handed_over_drag(ctx: &egui::Context) {
 
 /// The same for a drag out of a window that is not the one being drawn, which
 /// lets go of it when it next is.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub fn handed_over_drag_of(ctx: &egui::Context, window: egui::ViewportId) {
     ctx.data_mut(|d| d.insert_temp(handed_over_id(window), true));
     ctx.request_repaint_of(window);

@@ -5,9 +5,11 @@
 use std::os::fd::AsRawFd;
 
 use crossbeam_channel::Sender;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSColorSpace, NSWindow};
-use objc2_foundation::{ns_string, NSDictionary, NSNumber, NSString, NSUserDefaults};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSApplication, NSColorSpace, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWorkspace};
+use objc2_foundation::{ns_string, NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSURL, NSNumber, NSString, NSUserDefaults};
 
 use crate::launch::{Launch, Named};
 use crate::state::action::Action;
@@ -134,6 +136,67 @@ pub fn take_files(actions: Sender<Action>) {
             let _ = actions.send(Action::Launched { launch: Box::new(launch), held: None });
         });
     });
+}
+
+define_class!(
+    /// Who a drag for another program is from.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct DragSource;
+
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    unsafe impl NSDraggingSource for DragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn allowed(&self, _: &NSDraggingSession, _: NSDraggingContext) -> NSDragOperation {
+            NSDragOperation::Copy | NSDragOperation::Link | NSDragOperation::Generic
+        }
+    }
+);
+
+/// How large a file in the air is drawn.
+const CARRIED: f64 = 32.0;
+
+/// Have the system carry these files to another program, from the window the
+/// button went down in and until it is let go of.
+pub fn drag_out(files: &[std::path::PathBuf]) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() else { return };
+    let Some(view) = window.contentView() else { return };
+    let at = window.mouseLocationOutsideOfEventStream();
+    // Any event of the mouse will do, and the one being answered may be another.
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseDragged,
+        at,
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    );
+    let Some(event) = event else { return };
+    let at = view.convertPoint_fromView(at, None);
+    let frame = NSRect::new(NSPoint::new(at.x - CARRIED / 2.0, at.y - CARRIED / 2.0), NSSize::new(CARRIED, CARRIED));
+    let items: Vec<Retained<NSDraggingItem>> = files
+        .iter()
+        .filter_map(|file| {
+            let url = NSURL::from_file_path(file)?;
+            let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), ProtocolObject::from_ref(&*url));
+            let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&file.to_string_lossy()));
+            // SAFETY: a picture is what may be drawn there.
+            unsafe { item.setDraggingFrame_contents(frame, Some(&icon)) };
+            Some(item)
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let source = DragSource::alloc(mtm).set_ivars(());
+    // SAFETY: how an object with nothing of its own is made.
+    let source: Retained<DragSource> = unsafe { msg_send![super(source), init] };
+    view.beginDraggingSessionWithItems_event_source(&NSArray::from_retained_slice(&items), &event, ProtocolObject::from_ref(&*source));
 }
 
 /// Have Quit in the menu and in the Dock be the command, which may have to ask.

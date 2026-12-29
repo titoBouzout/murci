@@ -16509,10 +16509,10 @@ fn main(el: DOMElement)
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
 
-        let one = Geometry { x: 20.0, y: 40.0, w: 900.0, h: 700.0, maximized: false, desktop: None };
+        let one = Geometry { x: 20.0, y: 40.0, w: 900.0, h: 700.0, maximized: false, scale: 1.25, desktop: None };
         // The second one was left filling the screen, and what it un-maximizes
         // to is remembered beside that rather than instead of it.
-        let two = Geometry { x: -1200.0, y: 0.0, w: 640.0, h: 480.0, maximized: true, desktop: Some(Desktop(u128::MAX - 7)) };
+        let two = Geometry { x: -1200.0, y: 0.0, w: 640.0, h: 480.0, maximized: true, scale: 2.0, desktop: Some(Desktop(u128::MAX - 7)) };
         state.apply(Action::WindowGeometry(first, one), &w);
         state.apply(Action::WindowGeometry(second, two), &w);
         state.apply(Action::WindowDesktop(second, Desktop(u128::MAX - 7)), &w);
@@ -17352,7 +17352,7 @@ fn main(el: DOMElement)
     fn a_drop_opens_a_window_shaped_like_the_one_it_left() {
         use crate::user::session::Geometry;
         let (w, _rx) = Workers::new();
-        let from = Geometry { x: 30.0, y: 40.0, w: 1234.0, h: 777.0, maximized: true, desktop: None };
+        let from = Geometry { x: 30.0, y: 40.0, w: 1234.0, h: 777.0, maximized: true, scale: 1.5, desktop: None };
         for (at_top, pointer, maximized) in [
             (false, None, false),
             (true, None, true),
@@ -21624,7 +21624,7 @@ fn a_tab_in_the_air_is_made_a_window_the_system_moves() {
     }
     let from = state.win().id;
     let (wide, high) = (900.0, 600.0);
-    state.apply(Action::WindowGeometry(from, crate::user::session::Geometry { x: 5.0, y: 5.0, w: wide, h: high, maximized: true, desktop: None }), &w);
+    state.apply(Action::WindowGeometry(from, crate::user::session::Geometry { x: 5.0, y: 5.0, w: wide, h: high, maximized: true, scale: 1.0, desktop: None }), &w);
     let moved = state.win().tabs[1].id;
     let corner = egui::pos2(1500.0, 300.0);
     state.apply(Action::Carrying(Some(Carried { from, at: Some(corner) })), &w);
