@@ -38,8 +38,13 @@ impl AppState {
         let window = self.window;
         let waiting = self.opening.entry(path.clone()).or_default();
         let first = waiting.is_empty();
-        if !waiting.contains(&window) {
+        let is_on_its_way = waiting.contains(&window);
+        if !is_on_its_way {
             waiting.push(window);
+        }
+        if is_on_its_way {
+            // Asked for again, which only a person does: to be worked in.
+            self.win_mut().pane = Pane::Editor;
         }
         if first {
             w.ipc.open(path);
@@ -89,7 +94,10 @@ impl AppState {
             self.rename_pending(&asked, &path);
         }
         for window in self.opening.get(&path).cloned().unwrap_or_default() {
-            if let Some(win) = self.win_by_mut(window) {
+            // One the session brings back was not asked for now, and the person may be in the tree.
+            if let Some(win) = self.win_by_mut(window)
+                && !win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if *at == path))
+            {
                 win.pane = Pane::Editor;
             }
         }
