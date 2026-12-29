@@ -171,8 +171,8 @@ x11: ## the virtual desktops as X11 has them — needs an X server, draws nothin
 desktop-windows: ## Murci on a Windows desktop, over SSH — ONLY=drag narrows it; needs MURCI_WINDOWS_SSH
 	@MURCI_WINDOWS_SSH='$(MURCI_WINDOWS_SSH)' $(BUDGET) $(DESKTOP_BUDGET) "desktop-windows" tools/desktop-windows/run.sh "$(ONLY)"
 
-# On a screen of KWin's that nobody sees, with no key or click sent. Run it when
-# windows, their places or a launch changed, and when `winit` moved.
+# On a screen of KWin's that nobody sees, whose keys and clicks nothing else gets. Run
+# it when windows, their places, keys or a launch changed, and when `winit` moved.
 # `tools/desktop-linux/checks.py` is the list; ONLY= is part of a name.
 desktop-linux: ## Murci's windows on a hidden screen — ONLY=screen narrows it; needs kwin_wayland, Xwayland and kscreen-doctor
 	$(CARGO) build

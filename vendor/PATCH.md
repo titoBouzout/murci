@@ -441,6 +441,18 @@ paste an image when there is no text:
 A `return` after each event that is pushed, the outer one deleted, and the
 comment: the chord falls through only when neither text nor an image was there.
 
+## Keys that are not what they were
+
+In `State::on_keyboard_input`, both marked `MURCI PATCH:`:
+
+- Upstream takes a key by its place when it has no name for what it is now, for
+  layouts without Latin letters. That is left to keys that write something:
+  Menu made Compose, or any other key made one egui has no name for, was still
+  Menu, and opened the context menu in the middle of a sequence.
+- On Linux an arrow of the keypad with Shift held is a digit's key with Num Lock
+  on: Shift was spent on making it an arrow, so it goes on without Shift and
+  moves instead of selecting, as Windows has it.
+
 ## The Super key
 
 Upstream sets `Modifiers::mac_cmd` only on a Mac and drops Super everywhere

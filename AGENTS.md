@@ -182,7 +182,7 @@ the tests and reading the code; reason about layout at the widget, in a
 comment. Report what you could not check ("built, installed, not looked at").
 `make run` is fine when the user asks for it.
 `make desktop-windows` and `make desktop-mac` move a mouse and type, on another machine and never here.
-`make desktop-linux` runs here, on a screen nobody sees: it sends no input and takes no picture, and must stay so.
+`make desktop-linux` runs here, on a screen nobody sees: its keys and clicks go to that screen's own compositor and to nothing else, it takes no picture, and must stay so.
 
 ## The tenth hard rule: Enter never destroys anything
 
