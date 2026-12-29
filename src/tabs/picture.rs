@@ -1,6 +1,7 @@
 //! A picture in a tab: in the middle of it, whole, and no larger than it is,
 //! until the wheel brings it closer.
 
+use egui::emath::GuiRounding as _;
 use egui::{Color32, Pos2, Rect, Sense, TextureOptions, Vec2};
 
 use crate::keymap::command::{Command, Target};
@@ -34,9 +35,11 @@ impl TabContent for PictureTab {
         painter.rect_filled(response.rect, 0.0, page.background);
         if let Some(picture) = cx.tab.and_then(|tab| cx.state.doc_of(tab)).and_then(|doc| doc.picture.as_deref()) {
             let room = response.rect.shrink(cx.state.metrics().editor_padding.left.max(SQUARE));
-            let size = Vec2::new(picture.width as f32, picture.height as f32);
+            // A pixel of it is one of the screen's, however large the editor is drawn.
+            let scale = ui.ctx().pixels_per_point();
+            let size = Vec2::new(picture.width as f32, picture.height as f32) / scale;
             let framing = cx.tab.and_then(|tab| cx.state.views.get(&tab)).map(|view| view.framing).unwrap_or_default();
-            let at = placed(room, size, framing);
+            let at = placed(room, size, framing, scale);
             if let Some(tab) = cx.tab {
                 actions.extend(turned(ui, &response, room, size, framing).map(|framing| Action::FramePicture { view: tab, framing }));
                 if response.double_clicked() {
@@ -91,12 +94,12 @@ fn fit(room: Rect, size: Vec2) -> f32 {
     (room.width() / size.x).min(room.height() / size.y).clamp(f32::MIN_POSITIVE, 1.0)
 }
 
-/// Where one of this size goes: on whole points, and centred where there is room.
-fn placed(room: Rect, size: Vec2, framing: Framing) -> Rect {
+/// Where one of this size goes: on whole pixels, and centred where there is room.
+fn placed(room: Rect, size: Vec2, framing: Framing, scale: f32) -> Rect {
     let fitted = size * fit(room, size);
     let shown = (fitted * framing.zoom).max(Vec2::splat(1.0));
     let middle = framing.within(room.size() / fitted).middle;
-    Rect::from_min_size((room.center() - shown * middle).round(), shown)
+    Rect::from_min_size((room.center() - shown * middle).round_to_pixels(scale), shown)
 }
 
 fn whole(size: Vec2) -> Rect {
@@ -142,15 +145,15 @@ mod tests {
     #[test]
     fn a_picture_is_centred_and_never_larger_than_it_is() {
         let room = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(400.0, 200.0));
-        let small = placed(room, Vec2::new(100.0, 50.0), Framing::default());
+        let small = placed(room, Vec2::new(100.0, 50.0), Framing::default(), 1.0);
         assert_eq!((small.size(), small.center()), (Vec2::new(100.0, 50.0), room.center()));
-        let wide = placed(room, Vec2::new(4000.0, 1000.0), Framing::default());
+        let wide = placed(room, Vec2::new(4000.0, 1000.0), Framing::default(), 1.0);
         assert_eq!((wide.size(), wide.center()), (Vec2::new(400.0, 100.0), room.center()));
-        let tall = placed(room, Vec2::new(100.0, 800.0), Framing::default());
+        let tall = placed(room, Vec2::new(100.0, 800.0), Framing::default(), 1.0);
         assert_eq!((tall.size(), tall.center()), (Vec2::new(25.0, 200.0), Pos2::new(210.5, 120.0)));
         // A line of one point is still seen, and no room is no crash.
-        assert_eq!(placed(room, Vec2::new(8000.0, 2.0), Framing::default()).height(), 1.0);
-        assert!(placed(Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), Vec2::new(5.0, 5.0), Framing::default()).is_finite());
+        assert_eq!(placed(room, Vec2::new(8000.0, 2.0), Framing::default(), 1.0).height(), 1.0);
+        assert!(placed(Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), Vec2::new(5.0, 5.0), Framing::default(), 1.0).is_finite());
     }
 
     /// What is under the pointer stays there, and no edge comes in past the room's
@@ -195,7 +198,7 @@ mod tests {
         let room = frame(&mut state, vec![Event::PointerMoved(pointer)]);
         frame(&mut state, vec![]);
         let part = |state: &crate::state::AppState| {
-            let at = placed(room, size, state.views[&tab].framing);
+            let at = placed(room, size, state.views[&tab].framing, 1.0);
             (pointer - at.min) / at.size()
         };
         let before = part(&state);
@@ -212,22 +215,61 @@ mod tests {
 
         // Dragged past its edge, it stops there.
         let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        let still = placed(room, size, state.views[&tab].framing);
+        let still = placed(room, size, state.views[&tab].framing, 1.0);
         frame(&mut state, vec![button(pointer, true)]);
         frame(&mut state, vec![Event::PointerMoved(pointer + Vec2::new(30.0, 0.0))]);
-        let moved = placed(room, size, state.views[&tab].framing);
+        let moved = placed(room, size, state.views[&tab].framing, 1.0);
         assert!((moved.min.x - still.min.x - 30.0).abs() <= 1.0 && (moved.min.y - still.min.y).abs() <= 1.0, "it follows the hand: {still:?} {moved:?}");
         frame(&mut state, vec![Event::PointerMoved(pointer + Vec2::new(9000.0, 9000.0))]);
         frame(&mut state, vec![button(pointer, false)]);
-        assert_eq!(placed(room, size, state.views[&tab].framing).min, room.min.round());
+        assert_eq!(placed(room, size, state.views[&tab].framing, 1.0).min, room.min.round());
 
         // As small as it goes it is in the middle, and one command brings it back.
         frame(&mut state, vec![Event::PointerMoved(pointer), wheel(-500.0)]);
-        let small = placed(room, size, state.views[&tab].framing);
+        let small = placed(room, size, state.views[&tab].framing, 1.0);
         assert!((small.center() - room.center()).length() < 1.0 && small.width() < room.width() / 9.0, "{small:?}");
         state.apply(Command::ZoomPicture(1.0).to_action(&state).unwrap(), &w);
         assert!(state.views[&tab].framing.zoom > 0.1);
         state.apply(Command::FitPicture.to_action(&state).unwrap(), &w);
         assert_eq!(state.views[&tab].framing, Framing::default());
+    }
+
+    /// One that fits is as many pixels of the screen as it has, with the editor
+    /// drawn at any size; and one that does not is all seen.
+    #[test]
+    fn the_editors_zoom_does_not_change_a_picture() {
+        let (w, _rx) = crate::workers::Workers::new();
+        for (zoom, screen) in [(1.0, 1.0), (1.5, 1.0), (0.7, 1.0), (1.3, 2.0)] {
+            for (width, whole) in [(300, true), (6000, false)] {
+                let mut state = crate::state::AppState::default();
+                state.apply(Action::NewFile, &w);
+                let tab = state.active_tab_id().unwrap();
+                let shown = std::cell::RefCell::new(Shown::Pixels(egui::ColorImage::filled([1, 1], Color32::RED)));
+                let picture = Picture { width, height: 100, format: "PNG", bytes: 1, is_clear: false, shown };
+                let doc = state.views[&tab].doc;
+                state.docs.get_mut(doc).unwrap().picture = Some(Box::new(picture));
+                let ctx = egui::Context::default();
+                ctx.set_zoom_factor(zoom);
+                let mut drawn = Vec::new();
+                for _ in 0..2 {
+                    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0) / (zoom * screen))), ..Default::default() };
+                    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(screen);
+                    let out = crate::testing::frame(&ctx, raw, |ui| {
+                        PictureTab.ui(&Ctx { state: &state, tab: Some(tab), is_active_tab: true }, ui);
+                    });
+                    drawn = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
+                        egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
+                        _ => None,
+                    }).collect();
+                }
+                let at = drawn.last().unwrap_or_else(|| panic!("no picture at {zoom}"));
+                let pixels = at.size() * zoom * screen;
+                match whole {
+                    true => assert!((pixels - Vec2::new(300.0, 100.0)).length() < 0.1, "{pixels:?} at {zoom} on {screen}"),
+                    false => assert!(pixels.x < 1600.0 && pixels.x > 1400.0, "{pixels:?} at {zoom} on {screen}"),
+                }
+            }
+        }
     }
 }
