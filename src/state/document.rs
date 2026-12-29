@@ -1168,6 +1168,8 @@ pub struct Document {
     /// answer moves with it or is asked for again. Nothing walks a repository
     /// to fill it in.
     pub git_branch: Option<String>,
+    /// How it differs from what git has of its file.
+    pub against: super::diff::AgainstGit,
     /// The git run that filled this buffer, for the buffers that are output
     /// rather than a file: a `status`, a `diff`, a `log`.
     ///
@@ -1212,6 +1214,7 @@ impl Document {
             .unwrap_or(Language::PlainText);
         Document {
             is_held: false,
+            against: Default::default(),
             path,
             label: None,
             text,
@@ -2065,6 +2068,7 @@ impl Document {
         }
         self.lsp_dirty = true;
         self.dirty.edited(line, was.char_to_line(old_end) - line, self.text.char_to_line(new_end) - line);
+        self.against.shift(line, was.char_to_line(old_end) - line, self.text.char_to_line(new_end) - line);
 
         // Each where it was when its turn came: under the ones above it, which
         // have landed or have not.
@@ -2150,6 +2154,7 @@ impl Document {
         let now = self.text.char_to_line(start + edit.inserted.chars().count()) - line;
         self.dirty.edited(line, was, now);
         self.touched.edited(line, now, now as isize - was as isize);
+        self.against.shift(line, was, now);
         self.move_blocks(line, was, now);
         self.move_tints(start, old_end, edit.inserted.chars().count());
     }

@@ -35,6 +35,9 @@
   // Show spaces as dots and tabs as arrows. Invisible characters such as a zero-width space are always marked. Can be changed per view.
   "show_whitespace": false,
 
+  // Mark the lines that are not as git has them staged, in the gutter, on the minimap and on the scrollbar. Rest the pointer on a mark in the gutter to stage the change or put back what git has. Can be changed per view.
+  "show_changes": true,
+
   // Draw a thin line at each level of indentation. Can be changed per view.
   "indent_guides": true,
 
@@ -198,7 +201,7 @@
   // Follow a project's .editorconfig: what its files indent with, how their lines end, what they are written in, and what saving tidies. What you choose for a file by hand comes first.
   "editorconfig": true,
 
-  // How a language's files are drawn where that differs from the settings above: {"Markdown": {"word_wrap": true, "minimap": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name.
+  // How a language's files are drawn where that differs from the settings above: {"Markdown": {"word_wrap": true, "minimap": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_changes, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name.
   "view_by_syntax": {
     "Markdown": {
       "sticky_headers": false

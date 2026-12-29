@@ -34,6 +34,8 @@ use crossbeam_channel::Sender;
 
 use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
+use crate::state::diff::Base;
+use crate::state::document::DocId;
 use crate::state::encoding::Enc;
 use crate::workers::fs::Quiet;
 use crate::workers::program;
@@ -84,26 +86,113 @@ pub fn run(actions: &Sender<Action>, quiet: Quiet, req: u64, plan: Run, cancel: 
 
 /// What git has staged for `path` — the index, which is what `git diff`
 /// measures from — diffed against `ours`, a buffer of that file at `version`.
-pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, version: u64, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
+pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, at: Option<(usize, usize)>, version: u64, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
     let actions = actions.clone();
     std::thread::Builder::new()
         .name("git-base".into())
         .spawn(move || {
             let _task = crate::state::progress::Work::new("Comparing with git").passing().start(&actions);
             let hunks = staged(&path, encoding).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
-            let _ = actions.send(Action::BaseHunks { view, version, hunks });
+            let _ = actions.send(Action::BaseHunks { view, at, version, hunks });
         })
         .expect("spawn git-base thread");
+}
+
+/// The lines of a buffer that are not as git has them staged, asking git for
+/// that only where it is not known. A file git has nothing of has none.
+pub fn compare(actions: &Sender<Action>, doc: DocId, version: u64, base: Base, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
+    let actions = actions.clone();
+    std::thread::Builder::new()
+        .name("git-compare".into())
+        .spawn(move || {
+            let base = match base {
+                Base::Known(base) => Some(base),
+                Base::Ask => {
+                    let _task = crate::state::progress::Work::new("Comparing with git").passing().start(&actions);
+                    staged(&path, encoding).ok().map(Arc::from)
+                }
+            };
+            let changed = base.as_deref().map(|base| crate::state::diff::changed(base, &ours)).unwrap_or_default();
+            let _ = actions.send(Action::GitCompared { doc, path, version, base, changed });
+        })
+        .expect("spawn git-compare thread");
+}
+
+/// Stage the changes of a buffer that touch any of `at` and no other, whether
+/// or not they are saved, and say how many they were.
+pub fn stage_hunks(actions: &Sender<Action>, quiet: Quiet, doc: DocId, at: Vec<(usize, usize)>, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
+    let actions = actions.clone();
+    std::thread::Builder::new()
+        .name("git-stage".into())
+        .spawn(move || {
+            let _quiet = quiet.wait();
+            let mut task = crate::state::progress::Work::new("Staging a change").start(&actions);
+            let staged = stage(&path, encoding, &ours.to_string(), &at);
+            if let Err(why) = &staged {
+                task.fail(format!("Not staged: {why}"));
+            }
+            let _ = actions.send(Action::HunksStaged { doc, count: staged.unwrap_or(0) });
+        })
+        .expect("spawn git-stage thread");
+}
+
+/// One at a time: each reads what is staged and writes it whole.
+static STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn stage(path: &std::path::Path, encoding: Option<Enc>, ours: &str, at: &[(usize, usize)]) -> Result<usize, String> {
+    let _one = STAGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let base = staged(path, encoding)?;
+    let hunks = crate::state::diff::hunks(&base, ours);
+    let is_kept = |hunk: &crate::state::diff::Hunk| at.iter().any(|&(from, to)| crate::state::diff::touching(std::slice::from_ref(hunk), from, to).next().is_some());
+    let count = hunks.iter().filter(|hunk| is_kept(hunk)).count();
+    if count == 0 {
+        return Ok(0);
+    }
+    let text = crate::state::diff::with_only(ours, &hunks, is_kept);
+    let bytes = match encoding {
+        Some(encoding) => crate::state::encoding::encode(&text, encoding).map_err(|c| format!("`{c}` cannot be written in the encoding of the file"))?,
+        None => text.into_bytes(),
+    };
+    let (root, rel) = in_repository(path)?;
+    let listed = answer(&root, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", &rel], None)?;
+    let mode = listed.split(' ').next().filter(|mode| !mode.is_empty()).ok_or("git does not track it")?;
+    // Through the filters a `git add` of the file goes through.
+    let blob = answer(&root, &["hash-object", "-w", "--stdin", "--path", &rel], Some(bytes))?;
+    answer(&root, &["update-index", "--cacheinfo", &format!("{mode},{},{rel}", blob.trim())], None)?;
+    Ok(count)
+}
+
+/// The repository a file is in, and its name there as git spells it.
+fn in_repository(path: &std::path::Path) -> Result<(PathBuf, String), String> {
+    let root = crate::git::root_of(path).ok_or("not in a git repository")?;
+    let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
+    let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    Ok((root, rel.join("/")))
+}
+
+/// What a short git command says, given `input` to read.
+fn answer(root: &std::path::Path, argv: &[&str], input: Option<Vec<u8>>) -> Result<String, String> {
+    let failed = |err: std::io::Error| format!("git: {err}");
+    let mut git = command(root).map_err(failed)?;
+    git.args(argv).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = git.spawn().map_err(failed)?;
+    // Read whole by the only one given any before it prints a word.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::io::Write::write_all(&mut stdin, &input).map_err(failed)?;
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
 }
 
 /// The index's copy of a file as a checkout would write it, line endings and
 /// all, or why there is none.
 fn staged(path: &std::path::Path, encoding: Option<Enc>) -> Result<String, String> {
-    let root = crate::git::root_of(path).ok_or("not in a git repository")?;
-    let rel = path.strip_prefix(&root).map_err(|_| "not in its repository")?;
-    let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let (root, rel) = in_repository(path)?;
     let out = command(&root)
-        .and_then(|mut git| git.args(["cat-file", "--filters", &format!(":{}", rel.join("/"))]).output())
+        .and_then(|mut git| git.args(["cat-file", "--filters", &format!(":{rel}")]).output())
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
             _ => format!("git: {err}"),

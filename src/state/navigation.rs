@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The largest text compared with git as it is typed in, in bytes.
+const COMPARED: usize = 4 << 20;
+
 impl AppState {
     /// The place the keyboard is. `None` when nothing has it, which is a
     /// window with no tabs in it.
@@ -396,13 +399,74 @@ impl AppState {
     }
 
     /// Ask git for what differs from its copy of this view's file.
-    pub(super) fn ask_base_hunks(&mut self, view: TabId, w: &Workers) {
+    pub(super) fn ask_base_hunks(&mut self, view: TabId, at: Option<(usize, usize)>, w: &Workers) {
         let Some(doc) = self.doc_of(view).filter(|d| !d.read_only) else { return };
         let Some(path) = doc.path.clone() else {
             self.set_status("no file: git has nothing to compare it with");
             return;
         };
-        crate::workers::git::base_hunks(&w.actions, view, doc.version, path, doc.encoding, doc.text.clone());
+        crate::workers::git::base_hunks(&w.actions, view, at, doc.version, path, doc.encoding, doc.text.clone());
+    }
+
+    /// What a command about changes is about: the place pointed at, or what
+    /// every caret of the view has.
+    fn places_of(&self, view: TabId, at: Option<(usize, usize)>) -> Vec<(usize, usize)> {
+        match at {
+            Some(at) => vec![at],
+            None => self.views.get(&view).map(|view| view.carets().iter().map(|caret| caret.range()).collect()).unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn stage_hunk(&mut self, view: TabId, at: Option<(usize, usize)>, w: &Workers) {
+        let places = self.places_of(view, at);
+        let Some(id) = self.views.get(&view).map(|view| view.doc) else { return };
+        let Some(doc) = self.docs.get(id).filter(|doc| !doc.read_only) else { return };
+        let Some(path) = doc.path.clone() else {
+            return self.set_status("no file: git has nothing to compare it with");
+        };
+        crate::workers::git::stage_hunks(&w.actions, w.fs.quiet(), id, places, path, doc.encoding, doc.text.clone());
+    }
+
+    pub(super) fn hunks_staged(&mut self, doc: DocId, count: usize) {
+        if let Some(doc) = self.docs.get_mut(doc) {
+            doc.against.doubt();
+        }
+        if count > 0 {
+            self.set_status(format!("staged {}", found::plural(count, "change", "changes")));
+        }
+    }
+
+    pub(super) fn git_compared(&mut self, doc: DocId, path: &Path, version: u64, base: Option<std::sync::Arc<str>>, changed: Vec<diff::Changed>) {
+        let Some(doc) = self.docs.get_mut(doc) else { return };
+        doc.against.accept(base, (version, doc.version), changed);
+        if doc.path.as_deref() != Some(path) {
+            doc.against.doubt();
+        }
+    }
+
+    /// Git may have something else than it had, of any file open.
+    pub fn doubt_changes(&mut self) {
+        self.docs.values_mut().for_each(|doc| doc.against.doubt());
+    }
+
+    /// Ask what differs from git in each document on screen that shows it, once
+    /// it has been typed in or git is in doubt. Once a frame, bounded by the
+    /// windows, and one question at a time for each.
+    pub fn sync_changes(&mut self, w: &Workers) {
+        let shown: Vec<DocId> = self
+            .windows
+            .iter()
+            .filter_map(|win| self.views.get(&win.active_tab_id()?))
+            .filter(|view| view.prefs.show_changes(&self.settings, self.syntax_of(view.doc)))
+            .map(|view| view.doc)
+            .collect();
+        for id in shown {
+            let Some(doc) = self.docs.get_mut(id).filter(|doc| !doc.read_only && doc.text.len_bytes() <= COMPARED) else { continue };
+            let Some(path) = doc.path.clone() else { continue };
+            if let Some(base) = doc.against.ask(&path, doc.version) {
+                crate::workers::git::compare(&w.actions, id, doc.version, base, path, doc.encoding, doc.text.clone());
+            }
+        }
     }
 
     /// Put back git's text for every hunk a caret of this view touches. An
@@ -410,21 +474,25 @@ impl AppState {
     pub(super) fn revert_hunks(
         &mut self,
         view: TabId,
+        at: Option<(usize, usize)>,
         version: u64,
         hunks: Result<Vec<diff::Hunk>, String>,
         w: &Workers,
     ) {
         let Some(doc) = self.views.get(&view).map(|v| v.doc) else { return };
         if self.docs.get(doc).map(|d| d.version) != Some(version) {
-            return self.ask_base_hunks(view, w);
+            return match at {
+                None => self.ask_base_hunks(view, None, w),
+                // Pointed at, it is somewhere else by now.
+                Some(_) => self.set_status("the text changed meanwhile: nothing was reverted"),
+            };
         }
         let hunks = match hunks {
             Ok(hunks) => hunks,
             Err(error) => return self.set_status(error),
         };
         let mut runs: Vec<(usize, usize, String)> = Vec::new();
-        for caret in self.views[&view].carets() {
-            let (from, to) = caret.range();
+        for (from, to) in self.places_of(view, at) {
             for hunk in diff::touching(&hunks, from, to) {
                 if !runs.iter().any(|(start, _, _)| *start == hunk.chars.start) {
                     runs.push((hunk.chars.start, hunk.chars.end, hunk.base.clone()));

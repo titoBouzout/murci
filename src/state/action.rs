@@ -103,6 +103,7 @@ pub enum Action {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    ToggleChanges,
     ToggleInlayHints,
     ToggleSemanticColors,
     /// Show or hide the strip down the left edge: the line numbers and the
@@ -696,9 +697,15 @@ pub enum Action {
     /// `confirmed` once the loss of unsaved work has been agreed to.
     SetEncoding { view: TabId, encoding: crate::state::encoding::Enc, reopen: bool, confirmed: bool },
     /// Put back what git has staged, where this view's carets are.
-    RevertHunk(TabId),
+    /// `at` is a place pointed at; without one it is every caret's.
+    RevertHunk { view: TabId, at: Option<(usize, usize)> },
+    /// Stage them instead.
+    StageHunk { view: TabId, at: Option<(usize, usize)> },
+    HunksStaged { doc: DocId, count: usize },
+    /// The lines of a buffer that are not as git has them, and what git has.
+    GitCompared { doc: DocId, path: PathBuf, version: u64, base: Option<std::sync::Arc<str>>, changed: Vec<crate::state::diff::Changed> },
     /// What differs from git's copy, for the buffer at `version`.
-    BaseHunks { view: TabId, version: u64, hunks: Result<Vec<crate::state::diff::Hunk>, String> },
+    BaseHunks { view: TabId, at: Option<(usize, usize)>, version: u64, hunks: Result<Vec<crate::state::diff::Hunk>, String> },
     /// Grow each selection in this view to the next unit that holds it.
     ExpandSelection(TabId),
     /// Undo the last of those, if nothing else has moved the carets since.

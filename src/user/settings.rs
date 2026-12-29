@@ -67,6 +67,7 @@ pub struct Settings {
     pub show_whitespace: bool,
     /// Rule a hairline down each level of indentation.
     pub indent_guides: bool,
+    pub show_changes: bool,
     /// Whether the editor draws the strip down its left edge at all — the line
     /// numbers, the band each caret's line carries across it, and the rule
     /// between it and the code. Off, the text starts at the window's edge.
@@ -585,6 +586,7 @@ impl Default for Settings {
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
+            show_changes: true,
             show_gutter: true,
             show_line_numbers: true,
             folding: true,
@@ -1518,6 +1520,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("minimap_border", "Draw a line above and below the visible part of the minimap, in the accent color."),
     ("current_line", "Highlight the lines that have a caret or part of a selection. Can be changed per view."),
     ("show_whitespace", "Show spaces as dots and tabs as arrows. Invisible characters such as a zero-width space are always marked. Can be changed per view."),
+    ("show_changes", "Mark the lines that are not as git has them staged, in the gutter, on the minimap and on the scrollbar. Rest the pointer on a mark in the gutter to stage the change or put back what git has. Can be changed per view."),
     ("indent_guides", "Draw a thin line at each level of indentation. Can be changed per view."),
     ("show_gutter", "Show the gutter, the strip left of the text that holds the line numbers. Can be changed per view."),
     ("show_line_numbers", "Show line numbers in the gutter. Can be changed per view."),
@@ -1568,7 +1571,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either. Can be turned off per language with auto_edits_off."),
     ("new_line_ending", "How lines end in a new file, and in one with a single line: \"lf\" as on Linux and macOS, \"crlf\" as on Windows. A file with more lines keeps the ending it has."),
     ("editorconfig", "Follow a project's .editorconfig: what its files indent with, how their lines end, what they are written in, and what saving tidies. What you choose for a file by hand comes first."),
-    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
+    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_changes, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
     ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
 ];

@@ -259,6 +259,7 @@ fn unpack(flags: u32) -> ViewPrefs {
     take(&mut prefs.sticky_headers);
     take(&mut prefs.inlay_hints);
     take(&mut prefs.semantic_colors);
+    take(&mut prefs.show_changes);
     let lines = (flags >> STICKY_LINES_AT) as usize;
     prefs.sticky_header_lines = (lines > 0).then_some(lines);
     prefs
@@ -267,7 +268,7 @@ fn unpack(flags: u32) -> ViewPrefs {
 /// Where the one that is a number goes: over the bits of all the `fields`, and
 /// zero for nothing said.
 const STICKY_LINES_AT: usize = FIELDS * 2;
-const FIELDS: usize = 11;
+const FIELDS: usize = 12;
 
 /// The order the two halves agree on, and the only place it is written down.
 fn fields(prefs: &ViewPrefs) -> [Option<bool>; FIELDS] {
@@ -283,6 +284,7 @@ fn fields(prefs: &ViewPrefs) -> [Option<bool>; FIELDS] {
         prefs.sticky_headers,
         prefs.inlay_hints,
         prefs.semantic_colors,
+        prefs.show_changes,
     ]
 }
 

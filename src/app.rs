@@ -1061,6 +1061,9 @@ impl eframe::App for App {
             Some(id) => {
                 state.apply(Action::FocusWindow(id), workers);
                 if let Some(since) = away.take() {
+                    // Where commits are made, more often than here.
+                    state.doubt_changes();
+                    ctx.request_repaint();
                     workers.fs.attend(true);
                     // A window is moved to another desktop from outside it.
                     #[cfg(windows)]
@@ -1121,6 +1124,7 @@ impl eframe::App for App {
         // is to keep ready besides.
         state.sync_showing(workers);
         state.sync_doc_watches(workers);
+        state.sync_changes(workers);
         state.sync_warm(workers);
         state.sync_outlines(workers);
         state.sync_goto(workers);

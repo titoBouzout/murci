@@ -7787,7 +7787,7 @@ delete::file(&a.join("one")).unwrap();
         state.views.get_mut(&tab).unwrap().set_cursor(caret, false);
         let version = state.docs[doc].version;
         state.apply(
-            Action::BaseHunks { view: tab, version, hunks: Ok(diff::hunks(base, &ours)) },
+            Action::BaseHunks { view: tab, at: None, version, hunks: Ok(diff::hunks(base, &ours)) },
             &workers,
         );
         let now = state.docs[doc].text.to_string();
@@ -21388,4 +21388,123 @@ fn everything_is_drawn_at_the_zoom_of_the_size_the_desktop_has_text() {
     assert_eq!((state.zoom(), state.settings().zoom), (1.25, 1.0), "and nothing of it goes to the settings");
     state.apply(Action::SetZoom(2.0), &w);
     assert_eq!(state.zoom(), 2.5);
+}
+
+/// What is on screen is compared with what git has staged, as it is typed in
+/// too. A change is kept by staging it, alone and unsaved or not, or put back,
+/// with the buttons beside its lines.
+#[test]
+fn a_change_is_kept_or_put_back_from_the_gutter() {
+    let Some(root) = a_repository("gutter-changes") else { return };
+    let path = root.join("a.txt");
+    let base: String = (0..12).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(&path, &base).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["add", "a.txt"]);
+    git(&["update-index", "--chmod=+x", "a.txt"]);
+    let (w, rx) = Workers::new();
+    let ctx = egui::Context::default();
+    let mut state = AppState::default();
+    state.settings.sidebar_visible = false;
+    state.apply(Action::OpenPath(path.clone()), &w);
+    assert!(pump(&mut state, &w, &rx, |state| state.doc_by_path(&path).is_some()));
+    let (doc, tab) = (state.doc_by_path(&path).unwrap(), state.active_tab_id().unwrap());
+    let marks = |state: &AppState| (0..14).map(|line| state.docs[doc].against.kind_of(line..line + 1)).collect::<Vec<_>>();
+    let settle = |state: &mut AppState, wanted: &dyn Fn(&AppState) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            state.sync_changes(&w);
+            if wanted(state) {
+                return true;
+            }
+            if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                state.apply(action, &w);
+            }
+        }
+        false
+    };
+    // Lines changed, added and taken away, none of it saved.
+    let ours = base.replace("line 2\n", "LINE 2\n").replace("line 5\n", "line 5\nnew\n").replace("line 9\n", "");
+    let all = state.docs[doc].text.len_chars();
+    state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(all) }]);
+    state.apply(Action::Edit { tab, op: EditOp::Paste(ours.clone()) }, &w);
+    use crate::state::diff::Kind;
+    let wanted = [(2, Kind::Modified), (6, Kind::Added), (10, Kind::Deleted)];
+    let has = |state: &AppState, wanted: &[(usize, Kind)]| {
+        marks(state).iter().enumerate().all(|(line, kind)| *kind == wanted.iter().find(|(at, _)| *at == line).map(|(_, kind)| *kind))
+    };
+    assert!(settle(&mut state, &|state| has(state, &wanted)), "{:?}", marks(&state));
+
+    let frame = |state: &mut AppState, events: Vec<egui::Event>| {
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), events, ..Default::default() };
+        let mut actions = Vec::new();
+        let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+        for action in actions {
+            state.apply(action, &w);
+        }
+        out
+    };
+    for _ in 0..3 {
+        frame(&mut state, vec![]);
+    }
+    let icon = |out: &egui::FullOutput, glyph: &str| {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == glyph => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    // Where the marks of a colour are in the gutter: the leftmost, as the strips have them too.
+    let mark = |out: &egui::FullOutput, color: egui::Color32| {
+        let rects = out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+            _ => None,
+        });
+        rects.min_by(|a, b| a.left().total_cmp(&b.left())).expect("a mark").center()
+    };
+    let press = |state: &mut AppState, color: fn(&crate::user::color_scheme::Globals) -> egui::Color32, glyph: &str| {
+        let out = frame(state, vec![]);
+        let at = mark(&out, color(state.scheme().globals()));
+        frame(state, vec![egui::Event::PointerMoved(at)]);
+        let out = frame(state, vec![]);
+        let at = icon(&out, glyph).expect("a button");
+        frame(state, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame(state, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        frame(state, vec![egui::Event::PointerMoved(egui::pos2(500.0, 500.0))]);
+        assert!(icon(&frame(state, vec![]), glyph).is_none(), "gone with the pointer");
+    };
+    let caret = state.views[&tab].carets().to_vec();
+    press(&mut state, |g| g.line_diff_added, crate::ui::icon::KEEP);
+    assert!(settle(&mut state, &|state| has(state, &[wanted[0], wanted[2]])), "{:?}", marks(&state));
+    assert_eq!(git(&["show", ":a.txt"]), base.replace("line 5\n", "line 5\nnew\n"), "that one and no other");
+    assert!(git(&["ls-files", "--stage"]).starts_with("100755 "), "with the mode it had");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), base, "the file is not written");
+    assert_eq!(state.views[&tab].carets(), caret, "no line was selected");
+
+    press(&mut state, |g| g.line_diff_modified, crate::ui::icon::RESET);
+    assert!(settle(&mut state, &|state| has(state, &[wanted[2]])), "{:?}", marks(&state));
+    assert_eq!(state.docs[doc].text.to_string(), ours.replace("LINE 2", "line 2"));
+
+    // Every caret's, by name.
+    let at = state.docs[doc].text.line_to_char(10);
+    state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0), Caret::at(at)]);
+    state.apply(Command::StageHunk.to_action_for(&state, &Target::None).unwrap(), &w);
+    assert!(settle(&mut state, &|state| has(state, &[])), "{:?}", marks(&state));
+    assert_eq!(git(&["show", ":a.txt"]), state.docs[doc].text.to_string());
+
+    // A commit made elsewhere is seen on coming back.
+    git(&["reset", "-q"]);
+    state.doubt_changes();
+    assert!(settle(&mut state, &|state| !has(state, &[])));
+    // And nothing is drawn where it is not wanted.
+    state.apply(Action::ToggleChanges, &w);
+    let color = state.scheme().globals().line_diff_modified;
+    let out = frame(&mut state, vec![]);
+    assert!(!out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == color)));
+    let _ = crate::workers::delete::dir_all(&root);
 }

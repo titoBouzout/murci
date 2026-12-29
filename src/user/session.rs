@@ -548,6 +548,8 @@ pub struct ViewPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indent_guides: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_changes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub show_gutter: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_line_numbers: Option<bool>,
@@ -605,6 +607,7 @@ view_prefs!(
     current_line,
     show_whitespace,
     indent_guides,
+    show_changes,
     show_gutter,
     show_line_numbers,
     folding,

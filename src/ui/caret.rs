@@ -12,6 +12,7 @@ use std::time::Duration;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::AppState;
+use crate::user::color_scheme::Corner;
 use crate::user::settings::CaretStyle;
 
 /// Where one caret is and what it may cover: the row it sits on, from its left
@@ -20,6 +21,9 @@ use crate::user::settings::CaretStyle;
 pub struct Shape {
     pub style: CaretStyle,
     pub colour: Color32,
+    /// Round a block, and how its corners are.
+    pub border: Color32,
+    pub corner: (Corner, f32),
     pub over: Rect,
     /// How far below the top of the row the glyphs start. A row is taller than
     /// its text, and a mark drawn on the row's own edge belongs to the line
@@ -68,7 +72,7 @@ pub fn paint(painter: &egui::Painter, shape: &Shape, alpha: f32) {
             painter.rect_filled(Rect::from_min_size(over.min, size), 0.0, colour);
         }
         CaretStyle::Block => {
-            painter.rect_filled(over, 0.0, colour);
+            crate::ui::ink::panel(painter, over, shape.corner, [true; 4], colour, Stroke::new(1.0, shape.border.gamma_multiply(alpha)));
             if let Some(under) = shape.under.as_ref().filter(|u| !u.ch.is_whitespace()) {
                 painter.text(
                     over.min + Vec2::new(0.0, lead),
@@ -201,6 +205,8 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
         style: settings.caret_style,
         // The field's own text colour, which is the page's in a field on it.
         colour: ui.visuals().text_color(),
+        border: Color32::TRANSPARENT,
+        corner: (Corner::Square, 0.0),
         over: Rect::from_min_size(row.min, Vec2::new(width, row.height())),
         lead,
         under: glyph.map(|glyph| Under {

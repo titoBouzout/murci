@@ -100,9 +100,34 @@ pub fn touching(text: &Rope, at: usize, pairs: &str, budget: usize, place: Place
     Some((here.min(there), here.max(there)))
 }
 
+/// The nearest pair a caret at `at` is inside of, bounded as [`touching`] is.
+pub fn around(text: &Rope, at: usize, pairs: &str, budget: usize, place: Places<'_>) -> Option<(usize, usize)> {
+    let at = at.min(text.len_chars());
+    let mut chars = pairs.chars();
+    let mut nearest = None;
+    while let (Some(open), Some(close)) = (chars.next(), chars.next()) {
+        let here = opener_before(text, at, (open, close), budget, place);
+        nearest = nearest.max(here.map(|here| (here, (open, close))));
+    }
+    let (here, pair) = nearest?;
+    partner(text, here, pair, true, budget, place).filter(|there| *there >= at).map(|there| (here, there))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The innermost pair, whichever kind it is, and none from outside of one.
+    #[test]
+    fn a_caret_inside_finds_the_brackets_around_it() {
+        let text = Rope::from_str("f(a, [b, c], d) e");
+        let find = |at: usize| around(&text, at, "()[]{}", 1000, &nothing_known);
+        assert_eq!(find(4), Some((1, 14)));
+        assert_eq!(find(8), Some((5, 10)));
+        assert_eq!(find(12), Some((1, 14)));
+        assert_eq!((find(0), find(17)), (None, None));
+        assert_eq!(around(&Rope::from_str("(open"), 3, "()", 1000, &nothing_known), None);
+    }
 
     fn nothing_known(_: usize) -> Option<Place> {
         None

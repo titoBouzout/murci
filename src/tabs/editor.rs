@@ -13,7 +13,8 @@ use crate::state::fold::Folds;
 use crate::state::tab::{Caret, Copied, EditOp, EditorView, Matches, Meant, TabId};
 use crate::ui::caret;
 use crate::ui::theme::Theme;
-use crate::user::color_scheme::{Font, Style, Underline};
+use crate::state::diff;
+use crate::user::color_scheme::{Font, Marks as GlobalMarks, Style, Underline};
 use crate::ui::Ctx;
 
 use super::TabContent;
@@ -917,11 +918,12 @@ fn draw(
         true => settings.bracket_pairs.as_str(),
         false => "",
     };
-    let (brackets, tag_names) = {
-        type Marked = (Vec<usize>, Vec<(usize, usize)>);
-        type From = (crate::state::document::DocId, (u64, u64), Vec<usize>, (String, bool, usize));
+    let has_around = g.bracket_contents_options != Default::default();
+    let (brackets, tag_names, around) = {
+        type Marked = (Vec<usize>, Vec<(usize, usize)>, Vec<usize>);
+        type From = (crate::state::document::DocId, (u64, u64), Vec<usize>, (String, bool, usize, bool));
         let key = egui::Id::unique(("pairs", tab));
-        let from: From = (view.doc, (doc.version, doc.highlights.version()), near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit));
+        let from: From = (view.doc, (doc.version, doc.highlights.version()), near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit, has_around));
         match ui.data(|d| d.get_temp::<std::sync::Arc<(From, Marked)>>(key)) {
             Some(was) if was.0 == from => was.1.clone(),
             _ => {
@@ -930,6 +932,10 @@ fn draw(
                 for &at in &from.2 {
                     if let Some((open, close)) = crate::state::brackets::touching(&doc.text, at, pairs, settings.match_scan_limit, &place) {
                         marked.0.extend([open, close]);
+                    } else if has_around
+                        && let Some((open, close)) = crate::state::brackets::around(&doc.text, at, pairs, settings.match_scan_limit, &place)
+                    {
+                        marked.2.extend([open, close]);
                     }
                     if settings.match_tags
                         && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, settings.match_scan_limit, &place)
@@ -982,6 +988,7 @@ fn draw(
         && ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
         && state.win().pane == crate::state::window::Pane::Editor
         && ui.memory(|mem| mem.focused()).is_none_or(|id| id == response.id);
+    let shows_changes = !doc.against.is_same() && view.prefs.show_changes(state.settings(), state.syntax_of(view.doc));
     let page = Page {
         state,
         theme,
@@ -1022,6 +1029,7 @@ fn draw(
     let fold_marks = page.rows(&Marks {
         matched,
         brackets: &brackets,
+        around: &around,
         tag_names: &tag_names,
         symbol: symbol_mark,
         banding,
@@ -1040,6 +1048,9 @@ fn draw(
     // Gutter, painted last so text scrolled horizontally slides under it.
     if has_gutter {
         page.gutter(&Columns { banding, numbers, numbers_w, results, diag_w, fold_w, diag_x, numbers_x, fold_x, fold_hover });
+        if shows_changes {
+            page.changes(ui, &mut actions);
+        }
     }
 
     // Carets, each on whichever visual row holds it. Only the ones inside the
@@ -1075,6 +1086,11 @@ fn draw(
     }
     if let Some(rail) = &bar {
         draw_scrollbar(&full_painter, g, rail);
+    }
+    if shows_changes {
+        for rail in [map.as_ref(), bar.as_ref()].into_iter().flatten() {
+            draw_change_marks(&full_painter, g, rail, doc, folds, visible_count);
+        }
     }
     // The marks go on last, over the strip and over the thumb: a match under
     // the thumb is a match, and a mark the thumb covered would disappear
@@ -1628,6 +1644,8 @@ struct Page<'a> {
 struct Marks<'a> {
     matched: &'a [(usize, usize)],
     brackets: &'a [usize],
+    /// Those round a caret that touches none.
+    around: &'a [usize],
     tag_names: &'a [(usize, usize)],
     /// The symbol a jump landed on.
     symbol: Option<(usize, usize)>,
@@ -1677,6 +1695,7 @@ impl Page<'_> {
         let Page { state, scheme, g, view, doc, layout, m, font, painter, carets, highlights, rect, gutter_edge, row_h, char_w, top, frac, lead, scroll_x, tab_width, has_keyboard, .. } = *self;
         let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(layout));
         let tab_stop = tab_width.max(1) as u32;
+        let active = guides.as_deref().map(|guides| active_guides(layout, guides, carets, tab_stop)).unwrap_or_default();
         let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
         let hints: &[(usize, String)] = match view.prefs.inlay_hints(settings, syntax) {
             true => &view.hints,
@@ -1686,7 +1705,7 @@ impl Page<'_> {
             true => &view.meant,
             false => &[],
         };
-        let Marks { matched, brackets, tag_names, symbol: symbol_mark, banding } = *marks;
+        let Marks { matched, brackets, around, tag_names, symbol: symbol_mark, banding } = *marks;
         let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
     for (index, row) in layout.rows.iter().enumerate() {
         let y = top + index as f32 * row_h - frac * row_h;
@@ -1792,6 +1811,7 @@ impl Page<'_> {
                 false => g.inactive_selection_foreground,
             },
             brackets,
+            around,
             tags: tag_names,
             matches: &row_matches,
             meant,
@@ -1845,15 +1865,10 @@ impl Page<'_> {
             }
             if x2 > x1 {
                 let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));
-                painter.rect_filled(band, 0.0, fill);
-                if border.a() > 0 && g.selection_border_width > 0.0 {
-                    painter.rect_stroke(
-                        band,
-                        0.0,
-                        Stroke::new(g.selection_border_width, border),
-                        egui::StrokeKind::Inside,
-                    );
-                }
+                // Shaped where the selection begins and ends; between, its rows are one.
+                let (begins, ends) = (sel_start >= abs_start, sel_end <= abs_end);
+                let corner = (g.selection_corner_style, g.selection_corner_radius);
+                crate::ui::ink::panel(painter, band, corner, [begins, begins, ends, ends], fill, Stroke::new(g.selection_border_width, border));
             }
         }
 
@@ -1880,10 +1895,13 @@ impl Page<'_> {
             }
             while col < indent {
                 let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
-                painter.line_segment(
-                    [Pos2::new(x, y), Pos2::new(x, y + row_h)],
-                    Stroke::new(1.0, g.guide),
-                );
+                let around = active.iter().filter(|a| a.lines.contains(&row.line));
+                let color = around.fold(g.guide, |color, a| match col.cmp(&a.col) {
+                    std::cmp::Ordering::Equal => g.active_guide,
+                    std::cmp::Ordering::Less if color == g.guide => g.stack_guide,
+                    _ => color,
+                });
+                painter.line_segment([Pos2::new(x, y), Pos2::new(x, y + row_h)], Stroke::new(1.0, color));
                 col += tab_stop;
             }
         }
@@ -1891,7 +1909,7 @@ impl Page<'_> {
         // The matched brackets: a box in `brackets_background` where a scheme
         // asks for one, then marked as `brackets_options` say — an underline
         // here, a colour or a weight in the text pass below.
-        for at in brackets.iter().copied() {
+        for (at, is_around) in brackets.iter().map(|at| (*at, false)).chain(around.iter().map(|at| (*at, true))) {
             if at < abs_start || at >= abs_end {
                 continue;
             }
@@ -1900,14 +1918,18 @@ impl Page<'_> {
             if x2 <= x1 {
                 continue;
             }
-            if g.brackets_background.a() > 0 {
+            if g.brackets_background.a() > 0 && !is_around {
                 painter.rect_filled(
                     Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
                     0.0,
                     g.brackets_background,
                 );
             }
-            underline_at(painter, x1, x2, y + row_h - lead - 1.0, g.brackets_foreground, g.brackets_options.underline);
+            let (color, marks) = match is_around {
+                true => (g.bracket_contents_foreground, g.bracket_contents_options),
+                false => (g.brackets_foreground, g.brackets_options),
+            };
+            underline_at(painter, x1, x2, y + row_h - lead - 1.0, color, marks.underline);
         }
 
         self.text(&at, &runs);
@@ -2542,6 +2564,81 @@ impl Page<'_> {
         );
     }
 
+    /// The marks beside the lines that are not as git has them, and beside the one
+    /// the pointer rests on, a button to stage the change and one to put it back.
+    fn changes(&self, ui: &egui::Ui, actions: &mut Vec<Action>) {
+        let Page { state, g, tab, doc, layout, painter, rect, gutter_w, gutter_edge, row_h, top, frac, .. } = *self;
+        let width = g.line_diff_width;
+        let edge = rect.left() + gutter_edge;
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|pos| rect.contains(*pos) && ui.rect_contains_pointer(rect));
+        // As wide as the air each side of the edge, which nothing else answers in.
+        let is_near = |pos: Pos2| pos.x >= edge - width.max(6.0) && pos.x < rect.left() + gutter_w;
+        // The line whose buttons are up. Kept while the pointer is on its way to them.
+        let key = egui::Id::unique(("change buttons", tab));
+        let mut open: Option<usize> = ui.data(|d| d.get_temp(key));
+        let mut buttons = None;
+        for (index, row) in layout.rows.iter().enumerate() {
+            let entry = &layout.lines[row.line];
+            let y = top + index as f32 * row_h - frac * row_h;
+            let here = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.left() + gutter_w, y + row_h));
+            let end = entry.folded.unwrap_or(entry.line) + 1;
+            let Some(kind) = doc.against.kind_of(entry.line..end) else {
+                open.take_if(|line| *line == entry.line);
+                continue;
+            };
+            let color = change_color(g, kind);
+            match kind {
+                // Between two lines, pointing at where they were.
+                diff::Kind::Deleted if row.range.0 == 0 => {
+                    let half = (row_h * 0.25).max(width);
+                    let points = vec![Pos2::new(edge - width * 2.0, y - half), Pos2::new(edge, y), Pos2::new(edge - width * 2.0, y + half)];
+                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                }
+                diff::Kind::Deleted => {}
+                _ => {
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(edge - width, y), Pos2::new(edge, y + row_h)), 0.0, color);
+                }
+            }
+            if pointer.is_some_and(|pos| here.contains(pos) && is_near(pos)) {
+                open = Some(entry.line);
+            }
+            if open == Some(entry.line) && row.range.0 == 0 {
+                let side = row_h.min((gutter_edge - width * 2.0) / 2.0).max(8.0);
+                let at = Pos2::new(edge - width * 2.0 - side * 2.0, y);
+                buttons = Some((entry, Rect::from_min_size(at, Vec2::new(side * 2.0, row_h))));
+            }
+        }
+        let reached = buttons.as_ref().filter(|(_, pair)| pointer.is_some_and(|pos| pair.contains(pos) || is_near(pos)));
+        ui.data_mut(|d| match reached {
+            Some((entry, _)) => {
+                d.insert_temp(key, entry.line);
+            }
+            None => d.remove::<usize>(key),
+        });
+        let Some((entry, pair)) = reached else { return };
+        use crate::keymap::command::{Command, Target};
+        painter.rect_filled(*pair, 0.0, g.gutter);
+        let (keep, discard) = pair.split_left_right_at_fraction(0.5);
+        for (rect, icon, command, said) in [
+            (keep, crate::ui::icon::KEEP, Command::StageHunk, "Keep this change: stage it"),
+            (discard, crate::ui::icon::RESET, Command::RevertHunk, "Discard this change: put back what git has"),
+        ] {
+            let button = ui.interact(rect, key.with(said), Sense::click());
+            let color = if button.hovered() { g.gutter_foreground_highlight } else { g.gutter_foreground };
+            crate::ui::ink::mark(painter, rect.center(), icon, rect.width().min(row_h * 0.9), color);
+            crate::ui::tooltip::on(state, &button, said);
+            if button.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if button.clicked() {
+                // A fold answers for the change it hides.
+                let first = doc.against.within(entry.line..entry.folded.unwrap_or(entry.line) + 1).first();
+                let line = first.map_or(entry.line, |changed| changed.lines.start.max(entry.line));
+                actions.extend(command.to_action_for(state, &Target::Char { view: tab, pos: doc.line_range(line).0 }));
+            }
+        }
+    }
+
     /// The carets, blinking together, and what an input method is composing at one.
     fn carets(&self, ui: &egui::Ui) {
         let Page { state, g, tab, doc, response, layout, m, font, painter, carets, rect, gutter_w, row_h, char_w, top, frac, lead, has_keyboard, .. } = *self;
@@ -2627,6 +2724,8 @@ impl Page<'_> {
                         crate::user::settings::CaretStyle::Block => g.block_caret,
                         _ => g.caret,
                     },
+                    border: g.block_caret_border,
+                    corner: (g.block_caret_corner_style, g.block_caret_corner_radius),
                     over: Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
                     lead,
                     under: (at < doc.len_chars()).then(|| caret::Under {
@@ -3875,6 +3974,7 @@ struct RowText<'a> {
     selection_fg: Color32,
     /// Marked brackets, and marked tag names, absolute.
     brackets: &'a [usize],
+    around: &'a [usize],
     tags: &'a [(usize, usize)],
     /// Other places the search matches, absolute.
     matches: &'a [(usize, usize)],
@@ -3905,16 +4005,22 @@ fn text_runs(row: &RowText) -> Vec<Run> {
     let (row_start, row_end) = row.row;
     let plain = Style { fg: g.foreground, ..Style::default() };
     let style_of = |scope: u32| palette.and_then(|p| p.get(scope as usize).copied()).unwrap_or(plain);
-    let brackets_marked = g.brackets_options.foreground || g.brackets_options.bold || g.brackets_options.italic;
+    // The brackets marked in the text itself, and how: those round a caret last.
+    let is_in_text = |marks: &GlobalMarks| marks.foreground || marks.bold || marks.italic;
+    let bracket_marks: Vec<(&[usize], GlobalMarks, Color32)> = [
+        (row.brackets, g.brackets_options, g.brackets_foreground),
+        (row.around, g.bracket_contents_options, g.bracket_contents_foreground),
+    ]
+    .into_iter()
+    .filter(|(at, marks, _)| !at.is_empty() && is_in_text(marks))
+    .collect();
     let local = |abs: usize| abs.saturating_sub(line.start).clamp(row_start, row_end);
     let mut cuts: Vec<usize> = Vec::new();
     for &(s, e) in row.selections {
         cuts.extend([local(s), local(e)]);
     }
-    if brackets_marked {
-        for &at in row.brackets {
-            cuts.extend([local(at), local(at + 1)]);
-        }
+    for &at in bracket_marks.iter().flat_map(|(at, ..)| *at) {
+        cuts.extend([local(at), local(at + 1)]);
     }
     if g.tags_options.foreground {
         for &(s, e) in row.tags {
@@ -4014,10 +4120,9 @@ fn text_runs(row: &RowText) -> Vec<Run> {
             {
                 drawn.fg = c;
             }
-            if brackets_marked && row.brackets.contains(&abs) {
-                let marks = g.brackets_options;
+            if let Some((_, marks, color)) = bracket_marks.iter().find(|(at, ..)| at.contains(&abs)) {
                 if marks.foreground {
-                    drawn.fg = g.brackets_foreground;
+                    drawn.fg = *color;
                 }
                 drawn.font.bold |= marks.bold;
                 drawn.font.italic |= marks.italic;
@@ -4341,6 +4446,36 @@ fn indents(layout: &Layout) -> Vec<u32> {
         }
     }
     out
+}
+
+/// The guide of the block a caret is in, and the laid-out lines it runs down.
+struct ActiveGuide {
+    col: u32,
+    lines: std::ops::Range<usize>,
+}
+
+/// One for each line on screen with a caret in a block. A block whose caret is
+/// off the screen has none: finding it is a walk of the file.
+fn active_guides(layout: &Layout, indents: &[u32], carets: &[Caret], tab_stop: u32) -> Vec<ActiveGuide> {
+    let (start, end) = layout.span();
+    let mut found: Vec<ActiveGuide> = Vec::new();
+    let mut last = None;
+    for caret in carets_touching(carets, start, end).filter(|caret| (start..=end).contains(&caret.cursor)) {
+        let Some(at) = layout.lines.partition_point(|line| line.start <= caret.cursor).checked_sub(1) else { continue };
+        if last.replace(at) == Some(at) {
+            continue;
+        }
+        // The first level has no guide: it is the edge of the text.
+        let col = indents[at].saturating_sub(1) / tab_stop * tab_stop;
+        if col == 0 || found.iter().any(|guide| guide.col == col && guide.lines.contains(&at)) {
+            continue;
+        }
+        let is_out = |indent: &u32| *indent <= col;
+        let first = indents[..at].iter().rposition(is_out).map_or(0, |out| out + 1);
+        let end = indents[at..].iter().position(is_out).map_or(indents.len(), |out| at + out);
+        found.push(ActiveGuide { col, lines: first..end });
+    }
+    found
 }
 
 impl Layout {
@@ -5923,6 +6058,39 @@ fn draw_match_marks(
     }
 }
 
+/// What a change is marked in.
+fn change_color(g: &crate::user::color_scheme::Globals, kind: diff::Kind) -> Color32 {
+    match kind {
+        diff::Kind::Added => g.line_diff_added,
+        diff::Kind::Modified => g.line_diff_modified,
+        diff::Kind::Deleted => g.line_diff_deleted,
+    }
+}
+
+/// Mark the lines that are not as git has them, down the left edge of a strip,
+/// where no match is marked. Costs its pixels, as those do.
+fn draw_change_marks(painter: &egui::Painter, g: &crate::user::color_scheme::Globals, rail: &Rail, doc: &Document, folds: &Folds, visible_count: usize) {
+    let mark = |lines: std::ops::Range<usize>, y: f32, height: f32| {
+        if let Some(kind) = doc.against.kind_of(lines) {
+            let at = Pos2::new(rail.rect.left(), y);
+            painter.rect_filled(Rect::from_min_size(at, Vec2::new(2.0, height)), 0.0, change_color(g, kind));
+        }
+    };
+    if rail.minimap {
+        for (i, row) in rail.window.rows.iter().enumerate() {
+            mark(row.line..row.line + 1, rail.window.top + i as f32 * rail.row, rail.row.max(1.0));
+        }
+        return;
+    }
+    let rows = rail.rect.height().floor().max(1.0) as usize;
+    for step in 0..rows {
+        let line = |step: usize| (step * visible_count / rows).min(visible_count.saturating_sub(1));
+        // Of a file shorter than the strip every line is many of its pixels.
+        let (first, last) = (line(step), line(step + 1).max(line(step) + 1));
+        mark(folds.to_doc(first)..folds.to_doc(last - 1) + 1, rail.rect.top() + step as f32, 2.0);
+    }
+}
+
 /// The thumb sits on the scheme's page, so it is the page's dim colour.
 fn draw_scrollbar(painter: &egui::Painter, g: &crate::user::color_scheme::Globals, rail: &Rail) {
     painter.rect_filled(
@@ -6943,6 +7111,50 @@ mod tests {
                 assert_eq!(at_line_position(&doc, &folds, 4, Some(10), position), here);
             }
         }
+    }
+
+    /// The guide of the block a caret is in is the active one, over the lines of
+    /// that block alone, and the ones around it are the stack's where a scheme says.
+    #[test]
+    fn the_guide_of_the_block_a_caret_is_in_is_active() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let ctx = egui::Context::default();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &workers);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.views[&tab].doc;
+        let text = "a\n    b\n        c\n            d\n\n            e\n        f\n    g\n            h\n";
+        state.docs[doc].text = ropey::Rope::from_str(text);
+        let g = state.scheme().globals().clone();
+        assert_ne!(g.guide, g.active_guide);
+        let lit = |state: &mut crate::state::AppState, carets: &[&str]| {
+            let carets = carets.iter().map(|word| Caret::at(text.find(word).unwrap())).collect();
+            state.views.get_mut(&tab).unwrap().set_carets(carets);
+            let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+            let _ = crate::testing::frame(&ctx, raw(), |ui| {
+                crate::ui::render(state, ui);
+            });
+            let out = crate::testing::frame(&ctx, raw(), |ui| {
+                crate::ui::render(state, ui);
+            });
+            let mut lines: Vec<(f32, f32)> = Vec::new();
+            for shape in &out.shapes {
+                if let egui::Shape::LineSegment { points, stroke } = &shape.shape
+                    && stroke.color == g.active_guide
+                    && points[0].x == points[1].x
+                {
+                    lines.push((points[0].x, points[0].y));
+                }
+            }
+            let columns: std::collections::BTreeSet<i32> = lines.iter().map(|(x, _)| *x as i32).collect();
+            (lines.len(), columns.len())
+        };
+        assert_eq!(lit(&mut state, &["d"]), (3, 1), "with the blank line between");
+        assert_eq!(lit(&mut state, &["d", "e"]), (3, 1), "one block, however many carets");
+        assert_eq!(lit(&mut state, &["d", "h"]), (4, 1), "a block for each");
+        assert_eq!(lit(&mut state, &["c"]), (5, 1));
+        assert_eq!(lit(&mut state, &["c", "e"]), (8, 2));
+        assert_eq!(lit(&mut state, &["b"]), (0, 0), "the first level has no guide");
     }
 
     /// The line under the pinned headers is dragged to how many there may be:

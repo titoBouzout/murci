@@ -583,6 +583,12 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
+                run(
+                    ui,
+                    Mark::Check(Command::ToggleChanges.checked(state).unwrap_or(false)),
+                    "Show Changes Since Git",
+                    Command::ToggleChanges,
+                );
                 ui.separator();
                 // The other invisible characters this file is made of. One of
                 // a set, like the widths above: picking one puts the others

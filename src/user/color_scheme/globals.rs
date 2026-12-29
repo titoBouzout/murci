@@ -29,6 +29,26 @@ pub enum Underline {
     Squiggly,
 }
 
+/// How a corner is drawn: `selection_corner_style`, `block_caret_corner_style`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    #[default]
+    Square,
+    Round,
+    Cut,
+}
+
+impl Corner {
+    pub const NAMES: [&'static str; 3] = ["square", "round", "cut"];
+
+    fn parse(text: &str) -> Option<Corner> {
+        [Corner::Square, Corner::Round, Corner::Cut].into_iter().zip(Corner::NAMES).find(|(_, name)| *name == text).map(|(corner, _)| corner)
+    }
+}
+
+/// How round one is where a scheme says only that it is.
+const RADIUS: f32 = 3.0;
+
 impl Marks {
     fn parse(text: &str) -> Result<Marks, String> {
         let mut marks = Marks::default();
@@ -80,6 +100,12 @@ impl Written for Marks {
     }
 }
 
+impl Written for Corner {
+    fn written(&self) -> Value {
+        Value::String(Corner::NAMES[*self as usize].to_string())
+    }
+}
+
 impl Written for f32 {
     fn written(&self) -> Value {
         serde_json::json!(*self as f64)
@@ -115,6 +141,9 @@ globals! {
     foreground: Color32, "Text the color scheme gives no other color.";
     caret: Color32, "Caret.";
     block_caret: Color32, "Caret when its style is a block. Falls back to `selection`, as in Sublime Text.";
+    block_caret_border: Color32, "Outline of a block caret. Falls back to `caret`, half as solid.";
+    block_caret_corner_style: Corner, "Corners of a block caret: `square`, `round` or `cut`.";
+    block_caret_corner_radius: f32, "Size of those corners.";
     line_highlight: Color32, "Background of the line the caret is on.";
     invisibles: Color32, "Dots and arrows that stand for spaces and tabs, when shown.";
     misspelling: Color32, "Wavy line under misspelled words.";
@@ -123,10 +152,16 @@ globals! {
     gutter: Color32, "Background of the gutter.";
     gutter_foreground: Color32, "Line numbers.";
     gutter_foreground_highlight: Color32, "Line number of the line the caret is on.";
+    line_diff_added: Color32, "Mark beside lines git does not have.";
+    line_diff_modified: Color32, "Mark beside lines git has otherwise.";
+    line_diff_deleted: Color32, "Mark where lines git has are gone.";
+    line_diff_width: f32, "Width of those marks.";
     selection: Color32, "Background of selected text.";
     selection_foreground: Color32, "Selected text. Transparent keeps its own colors.";
     selection_border: Color32, "Outline of a selection. Transparent draws none.";
     selection_border_width: f32, "Thickness of the selection's outline.";
+    selection_corner_style: Corner, "Corners a selection starts and ends with: `square`, `round` or `cut`.";
+    selection_corner_radius: f32, "Size of those corners.";
     inactive_selection: Color32, "Background of selected text in a view without keyboard focus.";
     inactive_selection_foreground: Color32, "Selected text in a view without keyboard focus. Transparent keeps its own colors.";
     inactive_selection_border: Color32, "Outline of a selection in a view without keyboard focus.";
@@ -136,10 +171,14 @@ globals! {
     scroll_highlight: Color32, "Search matches on the scrollbar and the minimap.";
     scroll_selected_highlight: Color32, "Current search match on the scrollbar.";
     guide: Color32, "Indentation guides.";
+    active_guide: Color32, "Guide of the block a caret is in.";
+    stack_guide: Color32, "Guides of the blocks around that one. Falls back to `guide`.";
     rulers: Color32, "Rulers, at the columns set by `rulers` in editor.json.";
     brackets_options: Marks, "How matching brackets are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`.";
     brackets_foreground: Color32, "Color of the mark on matching brackets.";
     brackets_background: Color32, "Background of matching brackets, from a .tmTheme's `bracketsBackground`. Transparent draws none.";
+    bracket_contents_options: Marks, "How the brackets around a caret that touches none are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`, `bold`, `italic`. Empty marks none.";
+    bracket_contents_foreground: Color32, "Color of the mark on the brackets around a caret.";
     tags_options: Marks, "How matching tags are marked: any of `underline`, `stippled_underline`, `squiggly_underline`, `foreground`.";
     tags_foreground: Color32, "Color of the mark on matching tags.";
     shadow: Color32, "Shadow the gutter and the minimap cast on the text.";
@@ -213,11 +252,19 @@ impl Globals {
         let gutter_foreground_highlight =
             said("gutter_foreground_highlight").map(flat).unwrap_or_else(|| mix(foreground, background, 0.85));
         let selection_foreground = said("selection_foreground").map(flat).unwrap_or(Color32::TRANSPARENT);
+        let guide = said("guide").map(flat).unwrap_or_else(|| mix(foreground, background, 0.15));
+        let half = |c: Color32| {
+            let [r, g, b, a] = rgba(c);
+            Color32::from_rgba_unmultiplied(r, g, b, a / 2)
+        };
         let mut globals = Globals {
             background,
             foreground,
             caret,
             block_caret: said("block_caret").unwrap_or(selection),
+            block_caret_border: said("block_caret_border").unwrap_or_else(|| half(caret)),
+            block_caret_corner_style: Corner::Square,
+            block_caret_corner_radius: RADIUS,
             line_highlight: said("line_highlight").unwrap_or(Color32::from_gray(0xe5)),
             invisibles: said("invisibles").map(flat).unwrap_or_else(|| mix(foreground, background, 0.35)),
             misspelling: said("misspelling").unwrap_or(Color32::from_rgb(0xff, 0, 0)),
@@ -227,6 +274,10 @@ impl Globals {
                 .map(flat)
                 .unwrap_or_else(|| mix(foreground, background, 0.5)),
             gutter_foreground_highlight,
+            line_diff_added: said("line_diff_added").map(flat).unwrap_or(Color32::from_rgb(0x4c, 0x9a, 0x52)),
+            line_diff_modified: said("line_diff_modified").map(flat).unwrap_or(Color32::from_rgb(0xc8, 0x8a, 0x22)),
+            line_diff_deleted: said("line_diff_deleted").map(flat).unwrap_or(Color32::from_rgb(0xd0, 0x4f, 0x4f)),
+            line_diff_width: 2.0,
             fold_marker: said("fold_marker").map(flat).unwrap_or(gutter_foreground_highlight),
             minimap_border: said("minimap_border").map(flat).unwrap_or(Color32::TRANSPARENT),
             selection,
@@ -234,6 +285,8 @@ impl Globals {
             selection_border,
             inactive_selection_border: said("inactive_selection_border").unwrap_or(selection_border),
             selection_border_width: 1.0,
+            selection_corner_style: Corner::Square,
+            selection_corner_radius: RADIUS,
             inactive_selection: said("inactive_selection").unwrap_or(selection),
             inactive_selection_foreground: said("inactive_selection_foreground")
                 .map(flat)
@@ -243,11 +296,15 @@ impl Globals {
             highlight: said("highlight").unwrap_or_else(|| mix(caret, background, 0.75)),
             scroll_highlight: said("scroll_highlight").unwrap_or_else(|| mix(caret, background, 0.75)),
             scroll_selected_highlight: said("scroll_selected_highlight").unwrap_or(find_highlight),
-            guide: said("guide").map(flat).unwrap_or_else(|| mix(foreground, background, 0.15)),
+            guide,
+            active_guide: said("active_guide").map(flat).unwrap_or_else(|| mix(foreground, background, 0.35)),
+            stack_guide: said("stack_guide").map(flat).unwrap_or(guide),
             rulers: said("rulers").map(flat).unwrap_or_else(|| mix(foreground, background, 0.25)),
             brackets_options: Marks { underline: Underline::Plain, ..Marks::default() },
             brackets_foreground: said("brackets_foreground").map(flat).unwrap_or(foreground),
             brackets_background: said("brackets_background").unwrap_or(Color32::TRANSPARENT),
+            bracket_contents_options: Marks::default(),
+            bracket_contents_foreground: said("bracket_contents_foreground").map(flat).unwrap_or(foreground),
             tags_options: Marks { underline: Underline::Plain, ..Marks::default() },
             tags_foreground: said("tags_foreground").map(flat).unwrap_or(foreground),
             shadow: said("shadow").unwrap_or_else(|| mix(Color32::BLACK, background, 0.5)),
@@ -255,6 +312,7 @@ impl Globals {
         for (name, field) in [
             ("brackets_options", &mut globals.brackets_options),
             ("tags_options", &mut globals.tags_options),
+            ("bracket_contents_options", &mut globals.bracket_contents_options),
         ] {
             match stated.get(name) {
                 None => {}
@@ -265,14 +323,41 @@ impl Globals {
                 Some(other) => errors.push(format!("`{name}` is not a list of words: {other}")),
             }
         }
+        for (name, field) in [
+            ("selection_corner_style", &mut globals.selection_corner_style),
+            ("block_caret_corner_style", &mut globals.block_caret_corner_style),
+        ] {
+            if let Some(value) = stated.get(name) {
+                match value.as_str().and_then(Corner::parse) {
+                    Some(corner) => *field = corner,
+                    None => errors.push(format!("`{name}` is not one of {}: {value}", Corner::NAMES.join(", "))),
+                }
+            }
+        }
         // Sublime writes a width as a string as often as a number.
-        match stated.get("selection_border_width") {
-            None => {}
-            Some(value) => match value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()) {
-                Some(width) => globals.selection_border_width = (width as f32).clamp(0.0, 4.0),
-                None => errors.push(format!("`selection_border_width` is not a number: {value}")),
-            },
+        for (name, field) in [
+            ("selection_border_width", &mut globals.selection_border_width),
+            ("selection_corner_radius", &mut globals.selection_corner_radius),
+            ("block_caret_corner_radius", &mut globals.block_caret_corner_radius),
+            ("line_diff_width", &mut globals.line_diff_width),
+        ] {
+            if let Some(value) = stated.get(name) {
+                let (least, most) = width_range(name);
+                match value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()) {
+                    Some(width) => *field = width.clamp(least, most) as f32,
+                    None => errors.push(format!("`{name}` is not a number: {value}")),
+                }
+            }
         }
         globals
+    }
+}
+
+/// What each width may be.
+pub fn width_range(name: &str) -> (f64, f64) {
+    match name {
+        "line_diff_width" => (1.0, 8.0),
+        "selection_border_width" => (0.0, 4.0),
+        _ => (0.0, 10.0),
     }
 }

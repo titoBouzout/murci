@@ -274,7 +274,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         "font" | "font_fallback" => Kind::TextOnBlur,
         // A list of words a half-typed one fails to parse as, and the row
         // shows what the scheme made of it: committed when the field is left.
-        "brackets_options" | "tags_options" => Kind::TextOnBlur,
+        "brackets_options" | "tags_options" | "bracket_contents_options" => Kind::TextOnBlur,
         // The prose checker's server is trimmed of its trailing slashes the
         // moment it is applied, so a field committed per keystroke could never
         // be typed past `http:/`.
@@ -344,7 +344,7 @@ fn range(group: Group, name: &str) -> Option<(f64, f64)> {
         "dialog_paths_height" => (40.0, 2000.0),
         "menu_rounding" | "menu_row_gap" => (0.0, 20.0),
         "menu_font_scale" => (0.6, 1.0),
-        "selection_border_width" => (0.0, 4.0),
+        "selection_border_width" | "selection_corner_radius" | "block_caret_corner_radius" | "line_diff_width" => crate::user::color_scheme::width_range(name),
         // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
         // answer in some of them — never, no limit, wait for ever — which is why
         // the floor is 0 and the clamp lifts anything between.

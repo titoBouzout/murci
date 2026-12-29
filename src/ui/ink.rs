@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::user::color_scheme::Corner;
 use egui::{Align, Atom, Color32, FontId, Galley, Painter, Pos2, Vec2, emath::Rot2, epaint::TextShape};
 
 /// An icon with the middle of its ink at `center`.
@@ -182,6 +183,39 @@ fn middle(galley: &Galley) -> Pos2 {
 fn settle(painter: &Painter, at: f32) -> f32 {
     let scale = painter.pixels_per_point();
     (at * scale + 0.01).round() / scale
+}
+
+/// A box whose corners a color scheme shapes: those `shaped`, from the top left
+/// clockwise, and the rest square.
+pub fn panel(painter: &egui::Painter, rect: egui::Rect, (corner, radius): (Corner, f32), shaped: [bool; 4], fill: Color32, stroke: egui::Stroke) {
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let [nw, ne, se, sw] = shaped.map(|is_shaped| if is_shaped && corner != Corner::Square { radius } else { 0.0 });
+    let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
+    if corner == Corner::Cut && [nw, ne, se, sw] != [0.0; 4] {
+        // Inside, as the other is drawn.
+        let rect = if has_stroke { rect.shrink(stroke.width / 2.0) } else { rect };
+        let (min, max) = (rect.min, rect.max);
+        let mut points = Vec::with_capacity(8);
+        for (at, cut, from, to) in [
+            (min, nw, egui::vec2(0.0, 1.0), egui::vec2(1.0, 0.0)),
+            (Pos2::new(max.x, min.y), ne, egui::vec2(-1.0, 0.0), egui::vec2(0.0, 1.0)),
+            (max, se, egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)),
+            (Pos2::new(min.x, max.y), sw, egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)),
+        ] {
+            match cut > 0.0 {
+                true => points.extend([at + from * cut, at + to * cut]),
+                false => points.push(at),
+            }
+        }
+        let stroke = if has_stroke { stroke } else { egui::Stroke::NONE };
+        painter.add(egui::Shape::convex_polygon(points, fill, stroke));
+        return;
+    }
+    let rounding = egui::epaint::CornerRadiusF32 { nw, ne, se, sw };
+    painter.rect_filled(rect, rounding, fill);
+    if has_stroke {
+        painter.rect_stroke(rect, rounding, stroke, egui::StrokeKind::Inside);
+    }
 }
 
 #[cfg(test)]

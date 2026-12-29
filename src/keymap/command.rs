@@ -310,6 +310,8 @@ pub enum Command {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    /// The lines that are not as git has them.
+    ToggleChanges,
     ToggleInlayHints,
     ToggleSemanticColors,
     /// Show or hide the strip down the left edge of the editor.
@@ -555,6 +557,8 @@ pub enum Command {
     GotoSymbolInProject,
     /// Put back what git has staged for the changes the carets are in.
     RevertHunk,
+    /// Stage it instead, and nothing else of the file.
+    StageHunk,
     /// Read the file again in an encoding, by name; with none, pick one.
     ReopenWithEncoding(Option<String>),
     /// Write the file in an encoding from now on, by name; with none, pick one.
@@ -865,6 +869,7 @@ impl Command {
             ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
             ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
             ("Git: Revert Change Under Cursor".into(), Command::RevertHunk),
+            ("Git: Stage Change Under Cursor".into(), Command::StageHunk),
             // What the file tree's menu does, by name. A command that acts on
             // paths falls back to the file that is open when nothing was
             // pointed at (`paths()` above), so each of these means "this file"
@@ -1245,6 +1250,7 @@ impl Command {
             ("Toggle Current Line".into(), Command::ToggleCurrentLine),
             ("Toggle Whitespace".into(), Command::ToggleWhitespace),
             ("Toggle Indentation Guides".into(), Command::ToggleIndentGuides),
+            ("Toggle Changes Since Git".into(), Command::ToggleChanges),
             ("Toggle Inlay Hints".into(), Command::ToggleInlayHints),
             ("Toggle Semantic Colors".into(), Command::ToggleSemanticColors),
             ("Toggle Scroll Past End".into(), Command::ToggleScrollPastEnd),
@@ -1586,6 +1592,7 @@ impl Command {
             Command::ToggleSemanticColors => {
                 Self::view_pref(state, view, crate::user::session::ViewPrefs::semantic_colors)?
             }
+            Command::ToggleChanges => Self::view_pref(state, view, crate::user::session::ViewPrefs::show_changes)?,
             Command::ToggleIndentGuides => {
                 Self::view_pref(state, view, crate::user::session::ViewPrefs::indent_guides)?
             }
@@ -1752,6 +1759,7 @@ impl Command {
             "toggle_whitespace" | "show_whitespace" => Command::ToggleWhitespace,
             "toggle_inlay_hints" | "inlay_hints" => Command::ToggleInlayHints,
             "toggle_semantic_colors" | "semantic_colors" => Command::ToggleSemanticColors,
+            "toggle_changes" => Command::ToggleChanges,
             "toggle_indent_guides" | "indent_guides" => Command::ToggleIndentGuides,
             "toggle_scroll_past_end" | "scroll_past_end" => Command::ToggleScrollPastEnd,
             "toggle_gutter" | "gutter" => Command::ToggleGutter,
@@ -1988,6 +1996,7 @@ impl Command {
                     _ => Command::SaveWithEncoding(named),
                 }
             }
+            "stage_hunk" => Command::StageHunk,
             "revert_hunk" | "revert_modification" => Command::RevertHunk,
             "open_link" | "open_url" => Command::OpenLink,
             "open_under_cursor" | "open_path_under_cursor" | "open_file_under_cursor" => {
@@ -2607,6 +2616,7 @@ impl Command {
             Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWhitespace => Action::ToggleWhitespace,
             Command::ToggleIndentGuides => Action::ToggleIndentGuides,
+            Command::ToggleChanges => Action::ToggleChanges,
             Command::ToggleInlayHints => Action::ToggleInlayHints,
             Command::ToggleSemanticColors => Action::ToggleSemanticColors,
             Command::ToggleScrollPastEnd => Action::ToggleScrollPastEnd,
@@ -2998,7 +3008,17 @@ impl Command {
                     },
                 }
             }
-            Command::RevertHunk => Action::RevertHunk(view?),
+            Command::RevertHunk | Command::StageHunk => {
+                let view = view?;
+                let at = match target {
+                    Target::Char { pos, .. } => Some((*pos, *pos)),
+                    _ => None,
+                };
+                match self {
+                    Command::StageHunk => Action::StageHunk { view, at },
+                    _ => Action::RevertHunk { view, at },
+                }
+            }
 
             // A link is a property of the text, not of the view: pointed at
             // one it opens, pointed at anything else it does nothing. Where it

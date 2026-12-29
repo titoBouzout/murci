@@ -531,6 +531,7 @@ impl AppState {
         else {
             return;
         };
+        self.doubt_changes();
         task.finish(match outcome {
             crate::git::Outcome::Done => progress::Ended::Done,
             crate::git::Outcome::Cancelled => progress::Ended::Stopped,
@@ -805,6 +806,7 @@ impl AppState {
 impl AppState {
     pub(super) fn git_branch(&mut self, dir: PathBuf, branch: Option<String>) {
                 self.git_asks.remove(&dir);
+                self.doubt_changes();
                 // Every document in that folder, because the question was
                 // about the folder: opening ten files out of one directory is
                 // one read and ten answers. Bounded by what is open.

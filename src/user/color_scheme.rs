@@ -43,7 +43,7 @@ use serde_json::Value;
 use syntect::highlighting::{CornerStyle, FontStyle, Theme, UnderlineOption};
 use syntect::parsing::{Scope, ScopeStack};
 
-pub use globals::{Globals, Underline, SECTIONS};
+pub use globals::{Corner, Globals, Marks, Underline, SECTIONS, width_range};
 pub use style::{Font, Style};
 
 use crate::state::document::Severity;
@@ -1050,6 +1050,24 @@ mod tests {
         assert_eq!(scheme.hashed(&hashed, "name"), Color32::from_rgb(0x80, 0, 0));
     }
 
+    /// The shapes and the marks a scheme says, and what is wrong in them said.
+    #[test]
+    fn corners_and_widths_are_the_schemes() {
+        let text = r##"{ "globals": { "selection_corner_style": "cut", "selection_corner_radius": "2", "block_caret_corner_style": "round",
+            "line_diff_width": 90, "line_diff_added": "#010203", "bracket_contents_options": "stippled_underline bold",
+            "guide": "#111111", "block_caret_corner_radius": "wide" } }"##;
+        let custom: SchemeFile = crate::user::jsonc::from_str(text).unwrap();
+        let (scheme, errors) = ColorScheme::from_source("x".into(), Arc::new(Source::default()), custom, false, true, 0);
+        let g = scheme.globals();
+        assert_eq!((g.selection_corner_style, g.selection_corner_radius), (Corner::Cut, 2.0));
+        assert_eq!((g.block_caret_corner_style, g.line_diff_width), (Corner::Round, 8.0));
+        assert_eq!(g.line_diff_added, Color32::from_rgb(1, 2, 3));
+        assert_eq!((g.bracket_contents_options.underline, g.bracket_contents_options.bold), (Underline::Stippled, true));
+        assert_eq!(g.stack_guide, g.guide, "nothing is said of the blocks around");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("block_caret_corner_radius"));
+    }
+
     /// What Sublime Text itself answers for the probe schemes, recorded by
     /// `make oracle` (`tools/sublime-oracle/murci_scheme_oracle.py`).
     #[test]
@@ -1060,12 +1078,13 @@ mod tests {
         let color = |v: &Value| crate::user::colors::parse(v.as_str().unwrap()).unwrap();
         // What Sublime reports for a global this editor answers differently,
         // on purpose: an unfocused selection stays the selection, and a
-        // selection border is drawn only where the scheme asks for one.
+        // selection border, or the guides around the active one, are drawn
+        // only where the scheme asks for them.
         let ours = [
             "background", "foreground", "caret", "block_caret", "line_highlight", "invisibles",
             "misspelling", "gutter", "gutter_foreground", "gutter_foreground_highlight", "selection",
             "find_highlight", "find_highlight_foreground", "highlight", "scroll_highlight",
-            "scroll_selected_highlight", "guide", "rulers", "shadow",
+            "scroll_selected_highlight", "guide", "active_guide", "block_caret_border", "rulers", "shadow",
         ];
         let mut checked = 0;
         for (file, answer) in answers.as_object().unwrap() {

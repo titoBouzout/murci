@@ -2967,6 +2967,9 @@ impl AppState {
                     "indentation guides",
                 );
             }
+            Action::ToggleChanges => {
+                self.toggle_pref(|p| &mut p.show_changes, crate::user::session::ViewPrefs::show_changes, "changes since git");
+            }
             Action::ToggleGutter => {
                 self.toggle_pref(|p| &mut p.show_gutter, crate::user::session::ViewPrefs::show_gutter, "gutter");
             }
@@ -3311,11 +3314,14 @@ impl AppState {
                 }
             }
             Action::DiskDiffed { path, patch } => self.show_disk_diff(path, patch, w),
-            Action::RevertHunk(view) => self.ask_base_hunks(view, w),
+            Action::RevertHunk { view, at } => self.ask_base_hunks(view, at, w),
+            Action::StageHunk { view, at } => self.stage_hunk(view, at, w),
+            Action::HunksStaged { doc, count } => self.hunks_staged(doc, count),
+            Action::GitCompared { doc, path, version, base, changed } => self.git_compared(doc, &path, version, base, changed),
             Action::SetEncoding { view, encoding, reopen, confirmed } => {
                 self.set_encoding(view, encoding, reopen, confirmed, w)
             }
-            Action::BaseHunks { view, version, hunks } => self.revert_hunks(view, version, hunks, w),
+            Action::BaseHunks { view, at, version, hunks } => self.revert_hunks(view, at, version, hunks, w),
             Action::ReloadPath(path) => self.reload_path(path, w),
             Action::MoveTab { from, to } => {
                 if from < self.win().tabs.len() && to < self.win().tabs.len() && from != to {
