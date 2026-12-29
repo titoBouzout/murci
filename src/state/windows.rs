@@ -51,12 +51,13 @@ impl AppState {
         // appears past the edge of a full bar is a tab nobody saw open.
         // A restored session still lands in order — each tab arrives active,
         // so the next one goes after it. One reopened goes where it was.
+        let content = crate::tabs::content_of(self.docs.get(doc));
         let at = was_at.or(self.win().active_tab.map(|index| index + 1)).unwrap_or(usize::MAX).min(self.win().tabs.len());
         self.win_mut().tabs.insert(
             at,
             Tab {
                 id,
-                content: Box::new(EditorTab { chrome: Chrome::FULL }),
+                content,
                 is_pinned,
             },
         );
@@ -882,7 +883,7 @@ impl AppState {
             .filter_map(|tab| {
                 let view = self.views.get(&tab.id)?;
                 let doc = self.docs.get(view.doc)?;
-                (!doc.read_only)
+                (!doc.is_composed())
                     .then(|| doc.path.clone())
                     .flatten()
                     .map(|path| (path, view.session(&doc.text)))

@@ -3801,6 +3801,7 @@ impl AppState {
                 self.replace_when_ready(w);
             }
             Action::FileIsBinary { path } => self.file_is_binary(path, w),
+            Action::PictureRead { path, picture } => self.picture_read(path, *picture, w),
             Action::FileLoaded { path, text, disk } => self.file_loaded(path, text, disk, w),
             Action::MenuOpened { target, is_about_git } => self.menu_opened(target, is_about_git, w),
             Action::MenuAsksGit => self.menu_asks_git(w),
@@ -4196,6 +4197,7 @@ impl AppState {
         match path {
             // Reverting: the disk is wanted whatever it holds, because what
             // is being thrown away is the buffer.
+            Some(path) if self.is_picture(&path) => w.fs.read_picture(path),
             Some(path) => {
                 let encoding = self.encoding_of(&path);
                 {

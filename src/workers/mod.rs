@@ -17,6 +17,7 @@ pub mod ipc;
 pub mod languagetool;
 pub mod lsp;
 pub mod os;
+pub mod pictures;
 pub mod release;
 pub mod program;
 pub mod project;

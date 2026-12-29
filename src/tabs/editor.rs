@@ -95,24 +95,11 @@ impl TabContent for EditorTab {
     }
 
     fn title(&self, cx: &Ctx<'_>) -> String {
-        let Some(doc) = cx.tab.and_then(|tab| cx.state.doc_of(tab)) else {
-            return "?".into();
-        };
-        // A file's name is the tab's name, unless another tab in this window
-        // says the same word — then both grow upwards until they don't. A
-        // buffer with no path has only the one name it was given.
-        match doc.path.as_deref() {
-            Some(path) => cx.state.tab_label(path),
-            None => doc.title(),
-        }
+        super::title_of(cx)
     }
 
     fn tooltip(&self, cx: &Ctx<'_>) -> Option<String> {
-        cx.state
-            .doc_of(cx.tab?)?
-            .path
-            .as_ref()
-            .map(|p| p.display().to_string())
+        super::path_of(cx)
     }
 
     fn is_dirty(&self, cx: &Ctx<'_>) -> bool {

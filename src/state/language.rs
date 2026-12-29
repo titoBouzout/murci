@@ -1596,7 +1596,8 @@ impl AppState {
             waiting.as_administrator |= as_administrator;
             return;
         }
-        let Some(doc) = self.docs.get(doc_id) else { return };
+        // The text of a picture is none, and would be written over it.
+        let Some(doc) = self.docs.get(doc_id).filter(|doc| doc.picture.is_none()) else { return };
         let lines = match self.auto_edits(doc).trim && !doc.read_only && doc.path.is_some() {
             true => trailing_blanks(doc, &|_| false).iter().map(|edit| doc.text.char_to_line(edit.start)).filter(|line| is_unread(doc, *line)).collect(),
             false => Vec::new(),

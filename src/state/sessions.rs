@@ -75,7 +75,7 @@ impl AppState {
                     continue;
                 };
                 // Composed text a server sent has no file to come back to.
-                if doc.read_only {
+                if doc.is_composed() {
                     continue;
                 }
                 if let Some(path) = doc.path.clone() {
@@ -168,7 +168,7 @@ impl AppState {
                 // have no file and nothing to come back to. Nor does a commit
                 // message: it is a commit half-made, and a restart is not the
                 // moment to be handed one back with no commit behind it.
-                if doc.read_only || doc.commit.is_some() {
+                if doc.is_composed() || doc.commit.is_some() {
                     return None;
                 }
                 // The text, only when the file does not already say it. An

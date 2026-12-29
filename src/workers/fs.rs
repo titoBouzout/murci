@@ -92,6 +92,9 @@ pub enum FsRequest {
     /// `config` is whether its project's `.editorconfig` has a say in what
     /// bytes that could be anything are read as.
     ReadFile { path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool },
+    /// Look again at a picture that is open. One half written says nothing: the
+    /// rest of it is another change.
+    ReadPicture(PathBuf),
     /// What the `.editorconfig` files above it say of a file.
     ReadConfig(PathBuf),
     /// Re-read a file that is already open, for a revert or an outside change.
@@ -337,6 +340,9 @@ impl FsHandle {
     }
     pub fn read_file(&self, path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool) {
         let _ = self.io.send(FsRequest::ReadFile { path, binary, wanted, config });
+    }
+    pub fn read_picture(&self, path: PathBuf) {
+        let _ = self.io.send(FsRequest::ReadPicture(path));
     }
     pub fn read_configs(&self, paths: Vec<PathBuf>) {
         for path in paths {
@@ -741,6 +747,7 @@ fn route_io(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> Dis
                 | FsRequest::CheckFile { path, .. }
                 | FsRequest::MarkFile { path, .. }
                 | FsRequest::ReadConfig(path)
+                | FsRequest::ReadPicture(path)
                 | FsRequest::DiffDisk { path, .. }
                 | FsRequest::CommentAbove { path, .. }
                 | FsRequest::Locate { path, .. } => vec![disk_of(path)],
@@ -1469,6 +1476,17 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                 FsRequest::ReadConfig(path) => {
                     let config = crate::user::editor_config::EditorConfig::of(&path);
                     let _ = actions.send(Action::ConfigRead { path, config });
+                }
+                FsRequest::ReadPicture(path) => {
+                    if let Ok(picture) = super::pictures::read(&path) {
+                        let _ = actions.send(Action::PictureRead { path, picture: Box::new(picture) });
+                    }
+                }
+                FsRequest::ReadFile { path, binary: false, wanted: None, .. } if super::pictures::may_be_one(&path) && is_binary(&path) => {
+                    let _ = actions.send(match super::pictures::read(&path) {
+                        Ok(picture) => Action::PictureRead { path, picture: Box::new(picture) },
+                        Err(_) => Action::FileIsBinary { path },
+                    });
                 }
                 FsRequest::ReadFile { path, binary, wanted, config: is_followed } => {
                     // What was guessed of it before says nothing of what it is now.
@@ -2549,6 +2567,16 @@ fn read_written(
 ///
 /// With the text comes the encoding it was found to be in, when that is not
 /// the one asked for: what a save of it has to write.
+/// Whether a file starts as no text does.
+fn is_binary(path: &Path) -> bool {
+    let head = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file).and_then(|_| {
+        let mut head = Vec::with_capacity(BINARY_SNIFF);
+        std::fs::File::open(path).ok()?.take(BINARY_SNIFF as u64).read_to_end(&mut head).ok()?;
+        Some(head)
+    });
+    head.is_some_and(|head| head.contains(&0) || std::str::from_utf8(&head).is_err_and(|err| err.error_len().is_some()))
+}
+
 fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<FileText>> {
     use std::io::Read;
 

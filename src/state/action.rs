@@ -1089,6 +1089,9 @@ pub enum Action {
     /// and the claim on the path is given back, exactly as for a read that
     /// failed: this editor never held it.
     FileIsBinary { path: PathBuf },
+    /// The picture a file holds. One nobody is waiting for is what an open one
+    /// has become.
+    PictureRead { path: PathBuf, picture: Box<crate::workers::pictures::Picture> },
     /// A file re-read from disk for a document that is already open.
     /// `compared` is how it differs from the text the document held when it was asked for.
     FileReloaded { path: PathBuf, text: ropey::Rope, disk: Option<u64>, compared: Option<crate::state::document::Compared> },

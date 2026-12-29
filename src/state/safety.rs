@@ -2312,3 +2312,66 @@ fn quitting_waits_for_what_is_unsaved_to_be_written() {
     state.apply(Action::Journaled(Ok(())), &w);
     assert!(state.should_quit);
 }
+
+/// A picture opens in a tab, comes back with the session, follows its file, and
+/// nothing that saves ever writes over it.
+#[test]
+fn a_picture_is_shown_and_never_written() {
+    let root = temp_path("a-picture");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("a.png");
+    let make = |width: u32| image::DynamicImage::new_rgba8(width, 4).save(&path).unwrap();
+    make(6);
+    let bytes = std::fs::read(&path).unwrap();
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    state.apply(Action::OpenPath(path.clone()), &w);
+    let width = |state: &AppState| state.doc_by_path(&path).and_then(|id| state.docs[id].picture.as_ref()).map(|picture| picture.width);
+    until(&mut state, &w, &rx, "the picture", |state| width(state) == Some(6));
+    let tab = view_of(&state, &path);
+    let ctx = egui::Context::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
+    for _ in 0..2 {
+        let _ = crate::testing::frame(&ctx, raw(), |ui| {
+            crate::ui::render(&state, ui);
+        });
+    }
+
+    type_in(&mut state, &w, tab, "x");
+    let index = state.win().active_tab.unwrap();
+    for action in [Action::SaveTab { index, format: true }, Action::SaveTab { index, format: false }, Action::SaveAs(index), Action::SaveAllTabs] {
+        state.apply(action, &w);
+    }
+    let doc = state.doc_by_path(&path).unwrap();
+    state.write_doc(doc, Some(tab), &w);
+    assert!(state.saving.is_empty() && state.asks.is_empty());
+    assert!(state.docs[doc].text.len_chars() == 0 && !state.docs[doc].is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    // Made again by something else, or half of it.
+    make(9);
+    let changed = || Action::FsChanged(vec![(path.clone(), crate::workers::lsp::Touch::Changed)]);
+    state.apply(changed(), &w);
+    until(&mut state, &w, &rx, "the new one", |state| width(state) == Some(9));
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &whole[..20]).unwrap();
+    state.apply(changed(), &w);
+    std::fs::write(&path, &whole).unwrap();
+    state.apply(Action::ReloadTab(index), &w);
+    until(&mut state, &w, &rx, "it to settle", |state| width(state) == Some(9));
+    assert_eq!(state.win().tabs.len(), 1);
+
+    let session = state.session();
+    assert_eq!(session.tabs.len(), 1);
+    let (w, rx) = Workers::new();
+    let mut again = AppState::default();
+    again.apply(Action::RestoreSession(Box::new(session)), &w);
+    until(&mut again, &w, &rx, "the picture again", |state| width(state) == Some(9));
+
+    // What only has the name of one opens as the text it is.
+    let text = root.join("notes.png");
+    std::fs::write(&text, "only words\n").unwrap();
+    again.apply(Action::OpenPath(text.clone()), &w);
+    until(&mut again, &w, &rx, "the text", |state| state.doc_by_path(&text).is_some_and(|id| state.docs[id].text == "only words\n"));
+    let _ = crate::workers::delete::dir_all(&root);
+}

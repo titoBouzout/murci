@@ -1,4 +1,5 @@
 pub mod editor;
+pub mod picture;
 
 use crate::state::action::Action;
 use crate::ui::Ctx;
@@ -22,4 +23,29 @@ pub trait TabContent {
         editor::Chrome::BARE
     }
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action>;
+}
+
+/// What draws a document in a tab of its own.
+pub fn content_of(doc: Option<&crate::state::document::Document>) -> Box<dyn TabContent> {
+    match doc.is_some_and(|doc| doc.picture.is_some()) {
+        true => Box::new(picture::PictureTab),
+        false => Box::new(editor::EditorTab { chrome: editor::Chrome::FULL }),
+    }
+}
+
+/// A file's name is the tab's name, unless another tab in this window says the
+/// same word — then both grow upwards until they don't. A buffer with no path
+/// has only the one name it was given.
+fn title_of(cx: &Ctx<'_>) -> String {
+    let Some(doc) = cx.tab.and_then(|tab| cx.state.doc_of(tab)) else {
+        return "?".into();
+    };
+    match doc.path.as_deref() {
+        Some(path) => cx.state.tab_label(path),
+        None => doc.title(),
+    }
+}
+
+fn path_of(cx: &Ctx<'_>) -> Option<String> {
+    cx.state.doc_of(cx.tab?)?.path.as_ref().map(|path| path.display().to_string())
 }

@@ -77,6 +77,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             return;
         };
 
+        if let Some(picture) = &doc.picture {
+            count(state, ui, &format!("{} × {}", picture.width, picture.height), "0000 × 0000");
+            fact(state, ui, picture.format);
+            count(state, ui, &size(picture.bytes as usize), WIDEST_SIZE);
+            actions.extend(ends(state, ui, None));
+            return;
+        }
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);

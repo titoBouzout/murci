@@ -575,7 +575,7 @@ impl AppState {
         // it, so that opening it again next week — by any route, from the tree
         // or the palette or the command line — lands where this tab was.
         // Composed text a server sent has no file to come back to.
-        let composed = doc.and_then(|d| self.docs.get(d)).is_some_and(|d| d.read_only);
+        let composed = doc.and_then(|d| self.docs.get(d)).is_some_and(|d| d.is_composed());
         // Git output is the exception to "only files": it has no path, but it
         // has the command that printed it, which is what the session file
         // keeps for an open one and is enough to bring the tab back. Only the
@@ -634,6 +634,9 @@ impl AppState {
         let doc_id = view.doc;
         let Some(doc) = self.docs.get(doc_id) else { return };
 
+        if doc.picture.is_some() {
+            return self.set_status("a picture is only looked at here: there is nothing to save");
+        }
         // A commit message is saved by committing it: there is no file under
         // it, and asking where to put it would be the wrong question.
         if doc.commit.is_some() {
@@ -1238,6 +1241,34 @@ impl AppState {
                 false if win.closed.len() < session::MAX_CLOSED => win.closed.insert(0, closed),
                 false => {}
             }
+        }
+    }
+
+    pub(super) fn is_picture(&self, path: &Path) -> bool {
+        self.doc_by_path(path).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.picture.is_some())
+    }
+
+    pub(super) fn picture_read(&mut self, path: PathBuf, picture: crate::workers::pictures::Picture, w: &Workers) {
+        let is_wanted = self.opening.contains_key(&path);
+        // A tab of results wants lines to edit.
+        if self.linking.contains(&path) {
+            return self.file_is_binary(path, w);
+        }
+        match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
+            Some(doc) if doc.picture.is_some() => {
+                doc.picture = Some(Box::new(picture));
+                doc.gone = false;
+            }
+            Some(_) => {}
+            // Closed while it was being read.
+            None if !is_wanted => return,
+            None => {
+                self.docs.insert(Document::of_picture(path.clone(), picture));
+            }
+        }
+        if is_wanted {
+            // What its text is marked with is never compared: it has none.
+            self.file_loaded(path, ropey::Rope::new(), Some(0), w);
         }
     }
 
@@ -2024,6 +2055,10 @@ impl AppState {
                     // with silence, because `known` says this read came from a
                     // notification rather than from somebody asking.
                     if self.is_saving(path) || doc.is_some_and(|(_, doc)| doc.is_held) {
+                        continue;
+                    }
+                    if doc.is_some_and(|(_, doc)| doc.picture.is_some()) {
+                        w.fs.read_picture(path.clone());
                         continue;
                     }
                     // What we last agreed this file held — the buffer's, or,

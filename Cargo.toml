@@ -77,6 +77,9 @@ eframe = { version = "0.38.0", default-features = false, features = [
     "x11",
 ] }
 egui = "0.38.0"
+# The pictures shown in a tab (`workers::pictures`), at the version eframe
+# resolves for its own.
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 # A line laid out by grapheme, and how many columns each takes: an emoji
 # sequence is one place two columns wide (`tabs::editor::expand`). Both are
 # already in the tree under egui; the versions it resolves.

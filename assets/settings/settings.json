@@ -83,7 +83,7 @@
   // Address used by Search the Web, opened in the browser. {query} is replaced with the selected words, escaped for a URL.
   "web_search": "https://duckduckgo.com/?q={query}",
 
-  // What happens when you open a file that is not text: "desktop" opens it with the system's default application, "open" shows its bytes here, "refuse" only says so.
+  // What happens when you open a file that is not text, nor a picture, which a tab shows: "desktop" opens it with the system's default application, "open" shows its bytes here, a picture's too, "refuse" only says so.
   "binary_files": "desktop",
 
   // Program used by Open in Browser, such as "firefox" or "chromium". Empty uses the system's default.

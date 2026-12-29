@@ -1159,6 +1159,9 @@ pub struct Document {
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
+    /// What its file holds, when that is a picture: there is no text then, and
+    /// nothing here may ever write the file.
+    pub picture: Option<Box<crate::workers::pictures::Picture>>,
     /// The branch of the repository this file lives in, as the status line
     /// reports it. `None` until the answer lands, and for a file under no
     /// repository at all — which is most files.
@@ -1199,6 +1202,15 @@ pub struct Document {
 }
 
 impl Document {
+    pub fn of_picture(path: PathBuf, picture: crate::workers::pictures::Picture) -> Self {
+        Document { read_only: true, picture: Some(Box::new(picture)), ..Document::new(Some(path), Rope::new()) }
+    }
+
+    /// Text we made, with no file to come back to.
+    pub fn is_composed(&self) -> bool {
+        self.read_only && self.picture.is_none()
+    }
+
     /// The same, ending its lines with `ending` where none of it says how.
     pub fn ending_in(path: Option<PathBuf>, text: Rope, ending: LineEnding) -> Self {
         let line_ending = LineEnding::detect(&text).unwrap_or(ending);
@@ -1262,6 +1274,7 @@ impl Document {
             indent,
             config: Default::default(),
             read_only: false,
+            picture: None,
             git_branch: None,
             git: None,
             server_log: None,
