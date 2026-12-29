@@ -574,8 +574,10 @@ mod tests {
             shown.frame(egui::Modifiers::NONE, vec![button(from, true, egui::Modifiers::NONE)]);
             shown.frame(modifiers, vec![egui::Event::PointerMoved(from.lerp(to, 0.5))]);
             shown.frame(modifiers, vec![egui::Event::PointerMoved(to)]);
+            let pointer = shown.frame(modifiers, Vec::new()).cursor_icon;
             shown.frame(modifiers, vec![button(to, false, modifiers)]);
             shown.frame(egui::Modifiers::NONE, Vec::new());
+            pointer
         };
         let select = |shown: &mut Screen| {
             let tab = shown.tab();
@@ -590,7 +592,8 @@ mod tests {
             let mut shown = start(is_on);
             let (from, to) = (place(&mut shown, 1) + egui::vec2(2.0, 0.0), place(&mut shown, 7));
             select(&mut shown);
-            drag(&mut shown, (from, to), modifiers);
+            let meant = if modifiers.is_none() { egui::CursorIcon::Default } else { egui::CursorIcon::Copy };
+            assert_eq!(drag(&mut shown, (from, to), modifiers), meant);
             assert_eq!(shown.text(), said);
             let tab = shown.tab();
             let left: Vec<_> = shown.state.view(tab).unwrap().carets().iter().map(|caret| caret.range()).collect();
@@ -611,7 +614,7 @@ mod tests {
         let mut shown = start(false);
         let (from, to) = (place(&mut shown, 1), place(&mut shown, 7));
         select(&mut shown);
-        drag(&mut shown, (from, to), egui::Modifiers::NONE);
+        assert_eq!(drag(&mut shown, (from, to), egui::Modifiers::NONE), egui::CursorIcon::Text);
         let tab = shown.tab();
         assert_eq!(shown.text(), "one two three\n");
         assert_eq!(shown.state.view(tab).unwrap().carets().iter().map(|caret| caret.range()).collect::<Vec<_>>(), [(1, 7)]);

@@ -1372,7 +1372,9 @@ fn draw(
         let over_text = pos.x >= rect.left() + gutter_w
             && pos.x < text_right
             && !hrail.as_ref().map(|h| h.rect.contains(pos)).unwrap_or(false);
-        if over_text && link.is_none() {
+        // What is selected and being dragged has a pointer of its own.
+        let is_carrying = response.dragged_by(egui::PointerButton::Primary) && ui.data(|d| d.get_temp::<usize>(response.id.with(CARRY))).is_some();
+        if over_text && link.is_none() && !is_carrying {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
     }
@@ -1556,6 +1558,8 @@ fn draw(
 
 /// The rows a frame goes up by, at most, with a selection held above the page.
 const MOST_DRAGGED: f32 = 3.0;
+/// Where in what is selected the button went down, while it is.
+const CARRY: &str = "carry";
 
 /// The columns scrolled off with the caret at `col` in view: as they are where it
 /// is, and the fewest that show it but where it came to the left at a leap. Then
@@ -2993,7 +2997,7 @@ impl Page<'_> {
 
             // Pressed on what is selected, which a drag then carries. A click
             // there is a click.
-            let carry = response.id.with("carry");
+            let carry = response.id.with(CARRY);
             if pressed {
                 let held = on_text
                     && repeat == Some(1)
@@ -3200,7 +3204,7 @@ impl Page<'_> {
         ui.ctx().set_cursor_icon(match (place, is_copy) {
             (None, _) => egui::CursorIcon::NoDrop,
             (_, true) => egui::CursorIcon::Copy,
-            (_, false) => egui::CursorIcon::Grabbing,
+            (_, false) => egui::CursorIcon::Default,
         });
         // Held past an edge, or on the last row of it, the page comes along.
         let rows = match pos.y {
