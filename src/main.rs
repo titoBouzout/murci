@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
     for folder in launch.folders().filter(|_| launch.wait) {
         eprintln!("murci: --wait is for files, {} is only opened", folder.display());
     }
-    if workers::ipc::handoff(&launch) {
+    if workers::ipc::handoff(&launch) || workers::ipc::start_and_wait(&launch) {
         return Ok(());
     }
     launch::leave_folder();

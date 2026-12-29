@@ -262,6 +262,46 @@ pub fn handoff(launch: &Launch) -> bool {
     true
 }
 
+/// With no editor running, start one apart and wait for the files here: one
+/// that is its own `--wait` ends when it is quit, and not when they are closed.
+/// `false` when there is nothing to wait for or it did not start.
+pub fn start_and_wait(launch: &Launch) -> bool {
+    let Some(awaited) = launch.awaited() else {
+        return false;
+    };
+    let Ok(program) = crate::launch::program() else {
+        return false;
+    };
+    let mut command = crate::workers::program::quiet(program);
+    command
+        .args(crate::launch::without_waiting(std::env::args_os().skip(1)))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Ctrl+C in the terminal gives up the wait and not what is open.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut started = match command.spawn() {
+        Ok(started) => started,
+        Err(error) => {
+            eprintln!("murci: {error}");
+            return false;
+        }
+    };
+    loop {
+        // Before it is asked for: another launch may have been first, and then
+        // this one ended by handing over to it.
+        let is_over = !matches!(started.try_wait(), Ok(None));
+        if handoff(&awaited) {
+            return true;
+        }
+        if is_over {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// The longest line heard, which is a pipe's text and what goes with it.
 const HEARD: usize = 256 * 1024 * 1024;
 
