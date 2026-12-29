@@ -5327,6 +5327,9 @@ mod tests {
         (search, resume_tx, asked)
     }
 
+    /// For a machine busy with every other test too: only what hangs takes this long.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     /// The next thing said other than how far along it is.
     fn said(rx: &Receiver<Action>, patience: Duration) -> Option<Action> {
         loop {
@@ -5340,7 +5343,7 @@ mod tests {
     fn answers(rx: &Receiver<Action>) -> Vec<FileHits> {
         let mut files = Vec::new();
         loop {
-            match said(rx, Duration::from_secs(10)).expect("no reply") {
+            match said(rx, PATIENCE).expect("no reply") {
                 Action::SearchResults { files: batch, done, .. } => {
                     files.extend(batch);
                     if done {
@@ -5495,9 +5498,9 @@ mod tests {
         let (request, resume, asked) = asking(vec![root.clone()], "a", HashMap::new());
         let (tx, rx) = crossbeam_channel::unbounded();
         let walk = std::thread::spawn(move || search(request, tx));
-        let first = said(&rx, Duration::from_secs(10)).expect("no reply");
+        let first = said(&rx, PATIENCE).expect("no reply");
         assert!(matches!(first, Action::SearchResults { done: false, ref files, .. } if files.len() == 1));
-        let paused = said(&rx, Duration::from_secs(10)).expect("no reply");
+        let paused = said(&rx, PATIENCE).expect("no reply");
         assert!(matches!(paused, Action::SearchPaused { matches, .. } if matches == PAUSE_EVERY + 1));
         resume.send(true).unwrap();
         assert!(answers(&rx).is_empty());

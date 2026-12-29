@@ -256,6 +256,13 @@ The window's buttons are the system's, over a tab bar of ours. In
 `platform_impl/macos/view.rs`, `mouseDownCanMoveWindow` says no: the system
 otherwise moves the window by whatever is dragged there, a tab included.
 
+## A drag that ends before a Mac's program has seen it
+
+In the same file `mouse_motion` leaves out what is outside the view with no button
+down, and upstream asks which are down as it runs. To a program that was busy the
+button is up by then, and a tab let go of outside was let go of inside: what the
+event itself is decides (`is_dragged`).
+
 ## Text dragged from another program
 
 winit knows of files alone. `WindowEvent::HoveredText` says where text is being

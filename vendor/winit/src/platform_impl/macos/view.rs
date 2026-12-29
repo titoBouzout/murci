@@ -7,7 +7,7 @@ use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventPhase, NSResponder, NSTextInputClient,
+    NSApplication, NSCursor, NSEvent, NSEventPhase, NSEventType, NSResponder, NSTextInputClient,
     NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{
@@ -1143,8 +1143,19 @@ impl WinitView {
             || view_point.x > frame.size.width
             || view_point.y > frame.size.height
         {
+            // MURCI PATCH: a drag is one by its events. The buttons are asked of now, and
+            // may be up already when a program that was busy comes to them.
+            let is_dragged = matches!(
+                unsafe { event.r#type() },
+                NSEventType::LeftMouseDragged
+                    | NSEventType::RightMouseDragged
+                    | NSEventType::OtherMouseDragged
+                    | NSEventType::LeftMouseUp
+                    | NSEventType::RightMouseUp
+                    | NSEventType::OtherMouseUp
+            );
             let mouse_buttons_down = unsafe { NSEvent::pressedMouseButtons() };
-            if mouse_buttons_down == 0 {
+            if mouse_buttons_down == 0 && !is_dragged {
                 // Point is outside of the client area (view) and no buttons are pressed
                 return;
             }

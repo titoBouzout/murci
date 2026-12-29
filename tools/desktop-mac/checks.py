@@ -460,17 +460,25 @@ def waited():
     global murci
     stop()
     shutil.rmtree(USER / "session")
-    over, go = PLACE / "over.txt", PLACE / "go.command"
-    over.unlink(missing_ok=True)
+    over, ready, go = PLACE / "over.txt", PLACE / "ready.txt", PLACE / "go.command"
+    for old in (over, ready):
+        old.unlink(missing_ok=True)
     said = " ".join(f"{name}={shlex.quote(value)}" for name, value in ours().items())
-    write(go, f"#!/bin/sh\n{said} {shlex.quote(MURCI)} --wait {shlex.quote(str(PROJECT / 'two.txt'))}\necho over > {over}\nread rest\n")
+    write(go, f"#!/bin/sh\nuntil [ -e {ready} ]; do sleep 0.1; done\n{said} {shlex.quote(MURCI)} --wait {shlex.quote(str(PROJECT / 'two.txt'))}\necho over > {over}\nread rest\n")
     go.chmod(0o755)
 
     def in_front():
         return script('tell application "System Events" to get unix id of first process whose frontmost is true')
 
+    def shell():
+        return subprocess.run(["pgrep", "-x", "Terminal"], capture_output=True, text=True).stdout.split()
+
     try:
         subprocess.run(["open", "-a", "Terminal", str(go)], check=True, timeout=60)
+        # Whoever types that has it in front, and the system goes back to who was.
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {in_front()} is", 40)
+        time.sleep(1)
+        ready.touch()
         one = until(lambda: next((one for one in hand("windows") if one["name"].startswith("two.txt ") and one["owner"] != "Terminal"), None), "a window of the file", 60)
         murci = Murci(one["pid"])
         until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {in_front()} is")
@@ -478,8 +486,7 @@ def waited():
         same(over.exists(), False, "whether the wait is over")
         press("cmd+w")
         until(over.exists, "the wait to be over")
-        shell = subprocess.run(["pgrep", "-x", "Terminal"], capture_output=True, text=True).stdout.split()
-        until(lambda: in_front() in shell, lambda: f"the terminal, {shell}, to be in front, where {in_front()} is")
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {in_front()} is")
     finally:
         subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
 
@@ -617,7 +624,7 @@ def handed_over():
         carried = {"dragged": hand("dragged"), "windows": [one["box"] for one in hand("windows") if one["pid"] == murci.pid and one["shown"]]}
         same(moving.wait(20), 0, "what the hand ended with")
         try:
-            holds(DROP, [name])
+            until((DROP / name).exists, lambda: f"{name} in {DROP}, which has {os.listdir(DROP)}")
             same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
             holds(PROJECT, ROWS[1:])
             same(len(murci.windows()), 1, "how many windows there are")
