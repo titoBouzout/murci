@@ -11,11 +11,14 @@ const SPELLINGS: [&str; 3] = ["\u{dc}n\u{ef} a.txt", "U\u{308}ni\u{308} a.txt", 
 struct Disk {
     image: PathBuf,
     at: PathBuf,
+    /// What the system calls it while it is in.
+    device: std::cell::RefCell<Option<PathBuf>>,
 }
 
-fn hdiutil(args: &[&std::ffi::OsStr]) {
+fn hdiutil(args: &[&std::ffi::OsStr]) -> String {
     let out = crate::workers::program::quiet("hdiutil").args(args).output().unwrap();
     assert!(out.status.success(), "hdiutil {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
 }
 
 impl Disk {
@@ -24,26 +27,37 @@ impl Disk {
         hdiutil(&["create".as_ref(), "-size".as_ref(), "60m".as_ref(), "-fs".as_ref(), kind.as_ref(), "-volname".as_ref(), "murci".as_ref(), image.as_ref()]);
         let at = temp_path("mounted");
         std::fs::create_dir(&at).unwrap();
-        let disk = Disk { image, at };
+        let disk = Disk { image, at, device: Default::default() };
         disk.attach(&[]);
         disk
     }
 
     fn attach(&self, how: &[&str]) {
         let args = ["attach".as_ref(), self.image.as_os_str(), "-nobrowse".as_ref(), "-mountpoint".as_ref(), self.at.as_ref()];
-        hdiutil(&args.into_iter().chain(how.iter().map(|word| word.as_ref())).collect::<Vec<_>>());
+        let said = hdiutil(&args.into_iter().chain(how.iter().map(|word| word.as_ref())).collect::<Vec<_>>());
+        // The whole disk is named first, and then what is on it.
+        let device = said.split_whitespace().next().filter(|name| name.starts_with("/dev/")).unwrap_or_else(|| panic!("no device: {said}"));
+        self.device.replace(Some(device.into()));
     }
 
     /// As pulling it out does, whoever is using it; though the system itself, busy
     /// with a new disk, may refuse for a moment.
     fn detach(&self) {
+        self.let_go().unwrap();
+    }
+
+    fn let_go(&self) -> Result<(), String> {
+        let Some(device) = self.device.take() else { return Ok(()) };
         let until = std::time::Instant::now() + Duration::from_secs(20);
         loop {
-            let out = crate::workers::program::quiet("hdiutil").args(["detach", "-force"]).arg(&self.at).output().unwrap();
-            if out.status.success() {
-                return;
+            // Not by its folder: one that is refused may have lost that already.
+            let out = crate::workers::program::quiet("hdiutil").args(["detach", "-force"]).arg(&device).output().unwrap();
+            if out.status.success() || !device.exists() {
+                return Ok(());
             }
-            assert!(std::time::Instant::now() < until, "not detached: {}", String::from_utf8_lossy(&out.stderr));
+            if std::time::Instant::now() > until {
+                return Err(format!("not detached: {}", String::from_utf8_lossy(&out.stderr)));
+            }
             std::thread::sleep(Duration::from_millis(500));
         }
     }
@@ -59,7 +73,7 @@ impl Disk {
 
 impl Drop for Disk {
     fn drop(&mut self) {
-        let _ = crate::workers::program::quiet("hdiutil").args(["detach", "-force"]).arg(&self.at).output();
+        let _ = self.let_go();
     }
 }
 

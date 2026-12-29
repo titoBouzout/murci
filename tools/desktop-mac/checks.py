@@ -1497,7 +1497,8 @@ def disk_out():
         press("cmd+s")
         until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}", 20)
         press("text:z")
-        same(detach("-force").returncode, 0, "whether it was torn out")
+        # The system may be busy with it, and may have taken its folder all the same.
+        until(lambda: detach("-force").returncode == 0 or not at.exists(), "it to be torn out", 30)
         time.sleep(3)
         press("text:w")
         same(murci.is_running(), True, "whether Murci runs")
