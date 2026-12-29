@@ -173,7 +173,7 @@
             primary: true,
         };
         let prefs = test_prefs(&doc, crate::user::settings::AutoEdits::ALL, None);
-        let (edits, _) = build_edits(&doc, &caret, &op, &prefs)?;
+        let (edits, _) = build_edits(&doc, &fold::Folds::default(), &caret, &op, &prefs)?;
         for edit in &edits {
             doc.apply_edit(edit);
         }
@@ -8082,12 +8082,9 @@ delete::file(&a.join("one")).unwrap();
     /// The same rule for the operations that move text: the block goes as one,
     /// rather than the head line being torn away from the body it heads.
     ///
-    /// Moving it *opens* it, and that is honest rather than a shortfall: a move
-    /// rewrites the whole run of lines, so the offsets the fold was pinned to
-    /// are gone with the text they described. Re-establishing it would mean the
-    /// fold layer knowing which operation this was, and a fold that survived by
-    /// guesswork is a fold that would one day cover the wrong lines. Deleting
-    /// it takes it away, which needs no explaining.
+    /// Moving it leaves it folded: the edits take out and put back the line it
+    /// goes past, and what is on its own lines stays on them. Deleting it takes
+    /// the fold away.
     #[test]
     fn moving_and_deleting_a_folded_block_takes_all_of_it() {
         let (workers, _rx) = Workers::new();
@@ -8110,16 +8107,8 @@ delete::file(&a.join("one")).unwrap();
             "}\nfn a() {\n    one();\n    two();\n\nfn b() {\n    three();\n}\n",
             "the head was moved out of its own block"
         );
-        // Open, because the text it was pinned to was rewritten.
-        assert!(state.views[&tab].folds.is_empty());
-
-        // And deleting the row deletes the block it stands for. Folded again,
-        // where it landed.
+        // And deleting the row deletes the block it stands for.
         let head = at_line(&state, doc, 1);
-        state.apply(
-            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
-            &workers,
-        );
         assert_eq!(state.views[&tab].folds.heads(), vec![1]);
         state.views.get_mut(&tab).unwrap().set_cursor(head, false);
         state.apply(Action::Edit { tab, op: EditOp::DeleteLines }, &workers);
@@ -20635,6 +20624,68 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
         (state, w, tab)
+    }
+
+    /// Round and round, a selection is never grown into the match beside it.
+    #[test]
+    fn select_next_never_takes_part_of_what_is_selected() {
+        for (text, first, all) in [
+            ("    x", (0, 2), vec![(0, 2), (2, 4)]),
+            ("aaa b aaa", (0, 2), vec![(0, 2), (6, 8)]),
+            ("aaaa", (1, 3), vec![(1, 3)]),
+            ("\t\tx\n\t\t\ty\n\t\tz", (4, 6), vec![(0, 2), (4, 6), (9, 11)]),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: first.0, ..Caret::at(first.1) }]);
+            for _ in 0..6 {
+                state.apply(Action::SelectOccurrence { tab, mode: Occurrence::Next }, &w);
+            }
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, all, "{text:?}");
+        }
+    }
+
+    /// A folded block is one row to what moves past it, and stays folded, as
+    /// does one that is moved, and both through Undo and Redo.
+    #[test]
+    fn lines_move_past_a_folded_block_and_it_stays_folded() {
+        let block = |name: &str| format!("{name}\n  one\n  two\n");
+        let (a, b) = (block("a"), block("b"));
+        let up = EditOp::MoveLines { down: false };
+        let down = EditOp::MoveLines { down: true };
+        let swap = EditOp::Transpose(Transpose::Lines);
+        for ending in ["\n", "\r\n"] {
+            for (text, folded, caret_on, op, wanted, heads) in [
+                (format!("x\n{a}y"), vec![1], 0, &down, format!("{a}x\ny"), vec![0]),
+                (format!("x\n{a}y"), vec![1], 4, &up, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 4, &swap, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 1, &down, format!("x\ny\n{}", a.trim_end()), vec![2]),
+                (format!("x\n{a}y"), vec![1], 1, &up, format!("{a}x\ny"), vec![0]),
+                (format!("{a}{b}"), vec![0, 3], 0, &down, format!("{b}{a}"), vec![0, 3]),
+                (format!("{a}{b}z\n"), vec![0, 3], 3, &up, format!("{b}{a}z\n"), vec![0, 3]),
+                (format!("{a}{b}z\n"), vec![0], 3, &up, format!("b\n{a}  one\n  two\nz\n"), vec![1]),
+            ] {
+                let (text, wanted) = (text.replace('\n', ending), wanted.replace('\n', ending));
+                let (mut state, w, tab) = holding(&text);
+                let doc = state.views[&tab].doc;
+                for &line in &folded {
+                    let at = state.docs[doc].text.line_to_char(line);
+                    state.apply(Action::Fold { tab, at: Some(at), how: tab::FoldOp::Fold }, &w);
+                }
+                let at = state.docs[doc].text.line_to_char(caret_on);
+                state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(at)]);
+                let said = format!("{op:?} at line {caret_on} of {text:?}");
+                state.apply(Action::Edit { tab, op: op.clone() }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), wanted, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), heads, "{said}");
+                state.apply(Action::Undo { tab }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), text, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), folded, "undone: {said}");
+                state.apply(Action::Redo { tab }, &w);
+                assert_eq!(state.docs[doc].text.to_string(), wanted, "{said}");
+                assert_eq!(state.views[&tab].folds.heads(), heads, "redone: {said}");
+            }
+        }
     }
 
     /// A file of ours that is kept elsewhere goes by the name it has here.

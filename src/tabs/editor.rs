@@ -1527,6 +1527,22 @@ fn draw(
     actions
 }
 
+/// The columns scrolled off with the caret at `col` in view: as they are where it
+/// is, and the fewest that show it but where it came to the left at a leap. Then
+/// the start of its line is shown too, if both fit.
+fn across_to(col: f32, scroll_x: f32, view_cols: f32) -> f32 {
+    let right = view_cols - 3.0;
+    if col < scroll_x && col <= right {
+        0.0
+    } else if col < scroll_x + 2.0 {
+        (col - 2.0).max(0.0)
+    } else if col > scroll_x + right {
+        col - right
+    } else {
+        scroll_x
+    }
+}
+
 /// How many headers may be pinned once the line under them is dragged to
 /// `wanted` of them. `from` is how many there were and how many there might
 /// have been: back where it began is that again, and past what the text has to
@@ -2764,6 +2780,8 @@ impl Page<'_> {
                     }
                 });
             }
+            // Whether this press left a caret of its own for a drag to stretch.
+            let placed = response.id.with("placed");
             let mut resolve = |button: crate::keymap::Button, count: u8| {
                 if let Some(command) = state.keymaps.get(crate::keymap::Layer::Main).click(modifiers, button, count) {
                     if *command == crate::keymap::command::Command::PasteSelection {
@@ -2781,6 +2799,12 @@ impl Page<'_> {
                     // character ones.
                     let command = if on_text { command.clone() } else { gutter(command) };
                     if let Some(action) = command.to_action_for(state, &clicked) {
+                        let places = match action {
+                            Action::AddCaret { pos, .. } => self.view.taken_away(pos).is_none(),
+                            Action::PlaceCursor { .. } | Action::SelectWord { .. } | Action::SelectLine { .. } | Action::ExtendCursorLines { .. } => true,
+                            _ => false,
+                        };
+                        ui.data_mut(|d| d.insert_temp(placed, places));
                         actions.push(action);
                     }
                 }
@@ -2839,6 +2863,7 @@ impl Page<'_> {
                 // down is still a selection of characters.
                 ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
                 ui.data_mut(|d| d.insert_temp(line_drag, !on_text));
+                ui.data_mut(|d| d.remove::<bool>(placed));
                 count
             });
             // A repeat click is resolved on the way down and not again on the
@@ -2966,6 +2991,7 @@ impl Page<'_> {
             // the menu used to select the text it passed over.
             if response.dragged_by(egui::PointerButton::Primary)
                 && !response.drag_started_by(egui::PointerButton::Primary)
+                && ui.data(|d| d.get_temp::<bool>(placed)) == Some(true)
             {
                 let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
                 let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
@@ -3021,15 +3047,7 @@ impl Page<'_> {
     // and be yanked straight back; anything stricter and a caret in the first
     // two columns, which no scroll can clear, would never re-arm at all.
     let across = |caret_x: f32| {
-        let col = caret_col(caret_x);
-        let x = if col < view.scroll_x + 2.0 {
-            (col - 2.0).max(0.0)
-        } else if col > view.scroll_x + view_cols - 3.0 {
-            col - view_cols + 3.0
-        } else {
-            view.scroll_x
-        };
-        x == view.scroll_x
+        across_to(caret_col(caret_x), view.scroll_x, view_cols) == view.scroll_x
     };
     let visible = |(index, caret_x): (usize, f32)| {
         on_screen(index as f32 - frac) && (wraps || across(caret_x))
@@ -3099,12 +3117,7 @@ impl Page<'_> {
         if wraps {
             x = 0.0;
         } else if let Some((_, caret_x)) = here {
-            let col = caret_col(caret_x);
-            if col < view.scroll_x + 2.0 {
-                x = (col - 2.0).max(0.0);
-            } else if col > view.scroll_x + view_cols - 3.0 {
-                x = col - view_cols + 3.0;
-            }
+            x = across_to(caret_col(caret_x), view.scroll_x, view_cols);
         }
 
         // Arriving is answered once, so a centre asks even when it changes
@@ -6931,6 +6944,83 @@ mod tests {
         assert_eq!(state.views[&tab].prefs.sticky_header_lines, Some(depth - 2));
         assert_eq!(state.settings().sticky_header_lines, settings);
         assert_eq!((state.views[&tab].cursor(), state.views[&tab].has_selection()), (caret, false));
+    }
+
+    /// A match near the start of its line is shown with it, however far to the
+    /// right the last one was; the arrows go a column at a time.
+    #[test]
+    fn coming_back_from_the_right_shows_the_start_of_the_line() {
+        for (col, scroll_x, wanted) in [
+            (40.0, 100.0, 0.0),
+            (120.0, 200.0, 118.0),
+            (101.0, 100.0, 99.0),
+            (102.0, 100.0, 100.0),
+            (150.0, 100.0, 100.0),
+            (180.0, 100.0, 103.0),
+            (0.0, 0.0, 0.0),
+        ] {
+            assert_eq!(across_to(col, scroll_x, 80.0), wanted, "{col} from {scroll_x}");
+        }
+    }
+
+    /// A drag stretches what its press put down: nothing, after a click that takes
+    /// a selection away or one that means nothing.
+    #[test]
+    fn a_drag_stretches_only_what_its_press_put_down() {
+        let add = egui::Modifiers { ctrl: cfg!(not(target_os = "macos")), mac_cmd: cfg!(target_os = "macos"), command: true, ..Default::default() };
+        let unbound = egui::Modifiers { alt: true, shift: true, ..Default::default() };
+        for (modifiers, second, wanted) in [
+            (add, (8, 13), vec![(0, 3)]),
+            (add, (14, 18), vec![(0, 3), (9, 12), (14, 18)]),
+            (egui::Modifiers::NONE, (14, 18), vec![(9, 12)]),
+            (unbound, (14, 18), vec![(0, 3), (14, 18)]),
+        ] {
+            let (workers, _rx) = crate::workers::Workers::new();
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str("one two three four five\n");
+            let place = |(anchor, cursor)| Caret { anchor, ..Caret::at(cursor) };
+            state.views.get_mut(&tab).unwrap().set_carets(vec![place((0, 3)), place(second)]);
+            let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+                out
+            };
+            for _ in 0..2 {
+                frame(&mut state, vec![]);
+            }
+            let out = frame(&mut state, vec![]);
+            let (text, row) = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().contains("one two") => Some((text.pos, text.galley.rect)),
+                    _ => None,
+                })
+                .expect("the line");
+            let column = row.width() / 23.0;
+            let at = |col: f32| text + egui::vec2(col * column, row.height() / 2.0);
+            let button = |col, pressed| egui::Event::PointerButton { pos: at(col), button: egui::PointerButton::Primary, pressed, modifiers };
+            frame(&mut state, vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(at(9.0))]);
+            frame(&mut state, vec![button(9.0, true)]);
+            for col in [10.0, 11.0, 12.0] {
+                frame(&mut state, vec![egui::Event::PointerMoved(at(col))]);
+            }
+            frame(&mut state, vec![button(12.0, false)]);
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, wanted);
+        }
     }
 
     /// One gap everywhere, whichever of the three columns are on: the air at

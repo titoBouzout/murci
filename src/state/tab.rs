@@ -541,16 +541,18 @@ impl EditorView {
         self.follow_cursor = true;
     }
 
+    /// The caret a modified click here takes away.
+    pub fn taken_away(&self, pos: usize) -> Option<usize> {
+        let touched = |c: &Caret| (c.range().0..=c.range().1).contains(&pos);
+        self.carets.iter().position(touched).filter(|_| self.carets.len() > 1)
+    }
+
     /// Add a caret, or take away the one that is already there: a modified
     /// click on an existing caret — or anywhere inside its selection — removes
     /// it, which is how every editor spells "not that one". Never the last one,
     /// which would leave nowhere to type.
     pub fn toggle_caret(&mut self, pos: usize) {
-        if self.carets.len() > 1
-            && let Some(index) = self.carets.iter().position(|c| {
-                let (start, end) = c.range();
-                (start..=end).contains(&pos)
-            }) {
+        if let Some(index) = self.taken_away(pos) {
                 self.carets.remove(index);
                 if !self.carets.iter().any(|c| c.primary) {
                     let last = self.carets.len() - 1;

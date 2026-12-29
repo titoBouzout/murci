@@ -7904,15 +7904,18 @@ fn occurrences(
         );
     }
 
-    // The ones already selected: an occurrence sitting under one of them is not
-    // a new one, whichever gesture ran into it.
+    // The ones already selected: an occurrence sitting under one of them, or
+    // partly, is not a new one, whichever gesture ran into it.
     let kept: Vec<Caret> = match mode {
         // Skipping drops the last one found — the primary — and takes the next
         // instead, so it is the only caret not carried over.
         Occurrence::Skip => grown.iter().filter(|c| !c.primary).copied().collect(),
         _ => grown.clone(),
     };
-    let taken: HashSet<usize> = kept.iter().map(|c| c.range().0).collect();
+    let under = |at: usize| {
+        let after = kept.partition_point(|c| c.range().0 < at + width);
+        after.checked_sub(1).map(|last| kept[last].range().1).filter(|&end| end > at)
+    };
 
     // Forward from the end of the last one found, wrapping. At most one attempt
     // per caret already placed: past that every occurrence is spoken for, and
@@ -7923,11 +7926,13 @@ fn occurrences(
         let Some(at) = needle.next(text, from) else {
             break;
         };
-        if !taken.contains(&at) {
-            next = Some(at);
-            break;
+        match under(at) {
+            Some(end) => from = end,
+            None => {
+                next = Some(at);
+                break;
+            }
         }
-        from = at + 1;
     }
     let Some(at) = next else { return Some(grown) };
     let mut carets: Vec<Caret> = kept
@@ -8223,6 +8228,32 @@ pub fn pin_key(path: Option<&Path>) -> Option<String> {
         }
         _ => Some(name.to_ascii_lowercase()),
     }
+}
+
+/// Two runs of lines, one under the other from `at` on, change places: the edits,
+/// and how far down the upper one goes. Only the one passed over is taken out and
+/// put back, `lower` or not, so that what is on the other stays on it. Each has
+/// the other's terminator then, and the file ends as it did.
+fn swapped(upper: &str, below: &str, at: usize, lower: bool) -> (Vec<Edit>, usize) {
+    let ((upper_core, upper_term), (core, term)) = (split_terminator(upper), split_terminator(below));
+    let chars = |text: &str| text.chars().count();
+    let shift = chars(core) + chars(upper_term);
+    // They read the same: only the caret goes.
+    if format!("{core}{upper_term}{upper_core}{term}") == format!("{upper}{below}") {
+        return (Vec::new(), shift);
+    }
+    let edit = |start, removed: String, inserted: String| Edit { start, removed, inserted };
+    let edits = match lower {
+        true => vec![
+            edit(at + chars(upper_core), format!("{upper_term}{core}"), String::new()),
+            edit(at, String::new(), format!("{core}{upper_term}")),
+        ],
+        false => vec![
+            edit(at + chars(upper) + chars(core), String::new(), format!("{upper_term}{upper_core}")),
+            edit(at, upper.to_string(), String::new()),
+        ],
+    };
+    (edits, shift)
 }
 
 fn split_terminator(text: &str) -> (&str, &str) {
@@ -9027,7 +9058,7 @@ fn apply_at_carets(
     // The whole file's, or that of the lines selected, so it is made once and
     // every caret keeps its place.
     if let (EditOp::ConvertIndent { .. }, Some(first)) = (op, targets.first()) {
-        let (mut edits, _) = build_edits(doc, first, op, prefs)?;
+        let (mut edits, _) = build_edits(doc, folds, first, op, prefs)?;
         let selected: Vec<_> = targets
             .iter()
             .filter(|caret| caret.has_selection())
@@ -9060,7 +9091,7 @@ fn apply_at_carets(
     if matches!(op, EditOp::Backspace | EditOp::Delete | EditOp::DeleteWord { .. } | EditOp::DeleteToLine { .. }) {
         let mut taken: Vec<std::ops::Range<usize>> = targets
             .iter()
-            .filter_map(|caret| build_edits(doc, caret, op, prefs))
+            .filter_map(|caret| build_edits(doc, folds, caret, op, prefs))
             .flat_map(|(edits, _)| edits)
             .map(|edit| edit.start..edit.start + edit.removed.chars().count())
             .collect();
@@ -9152,7 +9183,7 @@ fn apply_at_carets(
             && prefs.auto.pairs
             && matches!(op, EditOp::Insert(s) if single_char(s).and_then(closer_of).is_some());
         let Some((built, cursor)) =
-            build_edits(doc, &caret, op, prefs)
+            build_edits(doc, folds, &caret, op, prefs)
         else {
             // Nothing to do at this caret — the others still act.
             after.extend(held);
@@ -9463,6 +9494,7 @@ fn pair_on_type(text: &Rope, start: usize, end: usize, typed: &str, place: brack
 /// stay valid as they are applied.
 fn build_edits(
     doc: &Document,
+    folds: &fold::Folds,
     caret: &Caret,
     op: &EditOp,
     prefs: &EditPrefs<'_>,
@@ -9594,7 +9626,7 @@ fn build_edits(
             // Over a selection it is the text that takes its place.
             if !copied.lines || has_sel {
                 let op = if *indented { EditOp::PasteIndented(text) } else { EditOp::Paste(text) };
-                return build_edits(doc, caret, &op, prefs);
+                return build_edits(doc, folds, caret, &op, prefs);
             }
             let line = doc.text.char_to_line(cursor_before);
             let inserted = match rules.as_deref().filter(|_| *indented && auto.reindent_paste) {
@@ -10089,51 +10121,23 @@ fn build_edits(
                     )
                 }
 
-                EditOp::MoveLines { down } => {
-                    // Swap the block with its neighbour as one splice: the
-                    // neighbour's own terminator is reused so the file keeps
-                    // ending exactly as it did.
-                    let (region_start, region_end, inserted, shift) = if *down {
-                        if last + 1 >= text.len_lines() || end >= len {
-                            return None;
-                        }
-                        let (_, next_end) = full(last + 1);
-                        let next = slice(end, next_end);
-                        let (body_core, body_term) = split_terminator(&body);
-                        let (next_core, next_term) = split_terminator(&next);
-                        let inserted = format!("{next_core}{body_term}{body_core}{next_term}");
-                        let shift = next_core.chars().count() + body_term.chars().count();
-                        (start, next_end, inserted, shift as isize)
-                    } else {
-                        if first == 0 {
-                            return None;
-                        }
-                        let (prev_start, _) = full(first - 1);
-                        let prev = slice(prev_start, start);
-                        let (body_core, body_term) = split_terminator(&body);
-                        let (prev_core, prev_term) = split_terminator(&prev);
-                        let inserted = format!("{body_core}{prev_term}{prev_core}{body_term}");
-                        let shift = -((start - prev_start) as isize);
-                        (prev_start, end, inserted, shift)
-                    };
-                    let removed = slice(region_start, region_end);
-                    // The neighbour reads the same as the block — two
-                    // identical lines, or a run of blank ones. The text does
-                    // not change, but the caret still moved a line, and
-                    // stopping here is what left it stuck: every further press
-                    // asked to swap the same two identical lines again. No
-                    // edit, and the caret goes where the move put it.
-                    if removed == inserted {
-                        return Some((Vec::new(), cursor_before.saturating_add_signed(shift)));
+                // Past a neighbour as the screen has it: a folded block is one row.
+                EditOp::MoveLines { down: true } => {
+                    if last + 1 >= text.len_lines() || end >= len {
+                        return None;
                     }
-                    (
-                        vec![Edit {
-                            start: region_start,
-                            removed,
-                            inserted,
-                        }],
-                        cursor_before.saturating_add_signed(shift),
-                    )
+                    let (_, next_end) = full(folds.fold_at(last + 1).unwrap_or(last + 1));
+                    let (edits, shift) = swapped(&body, &slice(end, next_end), start, true);
+                    (edits, cursor_before + shift)
+                }
+
+                EditOp::MoveLines { down: false } => {
+                    if first == 0 {
+                        return None;
+                    }
+                    let (above, _) = full(folds.to_doc(folds.to_visible(first - 1)));
+                    let (edits, _) = swapped(&slice(above, start), &body, above, false);
+                    (edits, cursor_before - (start - above))
                 }
 
                 _ => unreachable!(),
@@ -10451,21 +10455,10 @@ fn build_edits(
             if first == 0 {
                 return None;
             }
-            let above = text.line_to_char(first - 1);
+            let above = text.line_to_char(folds.to_doc(folds.to_visible(first - 1)));
             let start = text.line_to_char(first);
             let end = if last + 1 < text.len_lines() { text.line_to_char(last + 1) } else { len };
-            let upper = slice(above, start);
-            let block = slice(start, end);
-            let (upper_core, upper_term) = split_terminator(&upper);
-            let (block_core, block_term) = split_terminator(&block);
-            // Each keeps the other's terminator, so the file ends as it did.
-            let inserted = format!("{block_core}{upper_term}{upper_core}{block_term}");
-            let after = above + inserted.chars().count();
-            let removed = slice(above, end);
-            if removed == inserted {
-                return Some((Vec::new(), after));
-            }
-            (vec![Edit { start: above, removed, inserted }], after)
+            (swapped(&slice(above, start), &slice(start, end), above, false).0, end)
         }
 
         EditOp::JoinLines => {

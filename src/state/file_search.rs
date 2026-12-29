@@ -127,6 +127,10 @@ impl AppState {
                     break;
                 }
             }
+            // What was selected is still the question the row came up with.
+            if places.is_empty() && let Some(origin) = &origin {
+                places = origin.carets.iter().map(Caret::range).filter(|(start, end)| end > start).collect();
+            }
             if places.is_empty() {
                 self.set_status("nothing is selected to search in");
                 return;
@@ -1309,5 +1313,18 @@ mod tests {
         state.apply(Action::SetShelfQuery { view, text: "^".into() }, &w);
         let search = needle::Query { within: Some([(0, 9)].into()), ..state.buffer_query(view).unwrap() }.search("").unwrap();
         assert_eq!(search.every(&Rope::from_str("fig\npear\nplum\n"), usize::MAX, &|| true), [(0, 0), (4, 4)]);
+    }
+
+    /// Turned on before anything is typed: what is selected is the question too.
+    #[test]
+    fn a_selection_can_be_searched_before_there_is_a_question() {
+        let (mut state, w, view) = over("fafafa fa\n", vec![Caret { anchor: 0, ..Caret::at(6) }]);
+        state.apply(Action::ToggleInSelection { view }, &w);
+        assert_eq!(state.buffer_query(view).unwrap().within.as_deref(), Some(&[(0, 6)][..]));
+        // Another one, selected since.
+        state.apply(Action::ToggleInSelection { view }, &w);
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret { anchor: 5, ..Caret::at(9) }]);
+        state.apply(Action::ToggleInSelection { view }, &w);
+        assert_eq!(state.buffer_query(view).unwrap().within.as_deref(), Some(&[(5, 9)][..]));
     }
 }

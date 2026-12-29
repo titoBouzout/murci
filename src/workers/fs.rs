@@ -2256,6 +2256,12 @@ fn head_of(git_dir: &Path) -> Option<String> {
     }
 }
 
+/// What a name is put in order by: no capitals, and accents beside their letters.
+fn name_order(name: &str) -> (String, String) {
+    let name = name.to_lowercase();
+    (crate::state::haystack::order(&name).0.into_owned(), name)
+}
+
 /// One directory, everything in it. A plain `read_dir`, deliberately: the
 /// sidebar shows the filesystem, not a filtered view of it — no hidden-file
 /// rule, no `.gitignore`, no `.git` special case. Beyond being what the user
@@ -2299,10 +2305,7 @@ fn list_dir(dir: &Path) -> DirListing {
 
     // Directories first, then case-insensitive by name.
     // Cached, so a name is folded once and not once a comparison.
-    entries.sort_by_cached_key(|entry| {
-        let name = entry.name.to_lowercase();
-        (!entry.is_dir, crate::state::haystack::order(&name).0.into_owned(), name)
-    });
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, name_order(&entry.name)));
 
     DirListing {
         entries,
@@ -3205,6 +3208,8 @@ fn files_included(root: &Path, ignore: &[String], reach: Reach, included: Includ
         .require_git(parents)
         .hidden(!reach.hidden)
         .follow_links(reach.links)
+        // The disk lists them in an order that says nothing to anybody.
+        .sort_by_file_name(|a, b| name_order(&a.to_string_lossy()).cmp(&name_order(&b.to_string_lossy())))
         .filter_entry(move |entry| {
             let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
             !skip.skips(&entry.file_name().to_string_lossy()) && !(folder && entered.leaves_out(entry.path(), true))
@@ -4687,6 +4692,19 @@ mod tests {
         // Most of the filesystem is not a repository, and that is not news.
         assert_eq!(git_branch(&root.join("nowhere")), None);
         let _ = delete::dir_all(&root);
+    }
+
+    /// As the sidebar has them, not as the disk does.
+    #[test]
+    fn what_a_walk_finds_is_in_order() {
+        let root = crate::testing::temp_path("in-order");
+        std::fs::create_dir_all(root.join("mid")).unwrap();
+        let names = ["alpha", "Beta", "c", "émile", "mid/in", "q", "Zeta"];
+        for name in [4, 0, 6, 2, 5, 3, 1] {
+            std::fs::write(root.join(names[name]), "").unwrap();
+        }
+        let found: Vec<PathBuf> = files_under(&root, &[]).collect();
+        assert_eq!(found, names.map(|name| root.join(name)));
     }
 
     #[test]
