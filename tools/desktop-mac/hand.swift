@@ -219,7 +219,7 @@ func layout() -> String {
 
 /// What the system draws the pointer as, in this program or in any other.
 func pointer() -> String {
-    guard let now = NSCursor.currentSystemCursor else { return "none" }
+    guard let now = NSCursor.currentSystem else { return "none" }
     let looks = { (one: NSCursor) in "\(one.hotSpot) \(one.image.size)" }
     let known: [(String, NSCursor)] = [("text", .iBeam), ("arrow", .arrow), ("sides", .resizeLeftRight), ("hand", .pointingHand)]
     return known.first { looks($0.1) == looks(now) }?.0 ?? looks(now)
