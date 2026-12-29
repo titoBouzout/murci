@@ -118,7 +118,11 @@ fn replacements() -> Vec<(String, String)> {
         .iter()
         .filter_map(|entry| {
             let entry = entry.downcast_ref::<NSDictionary>()?;
-            let is_off = entry.objectForKey(ns_string!("on")).and_then(|on| Some(!on.downcast_ref::<NSNumber>()?.as_bool())).unwrap_or(false);
+            // A number as the system writes it, and text where `defaults write` did.
+            let is_off = entry.objectForKey(ns_string!("on")).is_some_and(|on| match on.downcast_ref::<NSNumber>() {
+                Some(on) => !on.as_bool(),
+                None => on.downcast_ref::<NSString>().is_some_and(|on| on.to_string() == "0"),
+            });
             let pair = (said(entry, ns_string!("replace"))?, said(entry, ns_string!("with"))?);
             (!is_off).then_some(pair)
         })
@@ -279,20 +283,24 @@ mod tests {
     /// Whatever the machine has, it can be read, and what is given is.
     #[test]
     fn the_systems_replacements_are_read() {
-        let entry = |on: bool, replace: &str, with: &str| {
-            let on = NSNumber::new_bool(on);
+        let entry = |on: &objc2::runtime::AnyObject, replace: &str, with: &str| {
             let (replace, with) = (NSString::from_str(replace), NSString::from_str(with));
             NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
                 &[ns_string!("on"), ns_string!("replace"), ns_string!("with")],
-                &[(*on).as_ref(), (*replace).as_ref(), (*with).as_ref()],
+                &[on, (*replace).as_ref(), (*with).as_ref()],
             )
         };
-        let entries = objc2_foundation::NSArray::from_retained_slice(&[entry(true, "omw", "On my way!"), entry(false, "brb", "no")]);
+        let (on, off) = (NSNumber::new_bool(true), NSNumber::new_bool(false));
+        let entries = objc2_foundation::NSArray::from_retained_slice(&[
+            entry((*on).as_ref(), "omw", "On my way!"),
+            entry((*off).as_ref(), "brb", "no"),
+            entry(ns_string!("0").as_ref(), "afk", "no"),
+        ]);
         let ours = NSDictionary::from_slices(&[ns_string!("NSUserDictionaryReplacementItems")], &[(*entries).as_ref()]);
         // SAFETY: an array of dictionaries is a value a preference may have.
         unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&ours) };
         let read = replacements();
         // What the user has of their own is before what is registered.
-        assert!(!read.is_empty() && !read.contains(&("brb".into(), "no".into())), "{read:?}");
+        assert!(!read.is_empty() && read.iter().all(|(_, with)| with != "no"), "{read:?}");
     }
 }

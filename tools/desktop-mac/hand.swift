@@ -318,6 +318,7 @@ case "stroll":
     _ = NSApplication.shared
     say(stroll(CGPoint(x: Double(asked[1])!, y: Double(asked[2])!), Int(asked[3])!))
 case "quit": quit(pid_t(asked[1])!, because: asked[2])
+case "dragged": say((NSPasteboard(name: .drag).types ?? []).map(\.rawValue))
 case "screen": say(NSScreen.screens.map { box($0.frame) })
 default: fail("asked for nothing known")
 }

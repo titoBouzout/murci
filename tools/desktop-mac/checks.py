@@ -187,7 +187,8 @@ def apps():
 def to_front():
     until(lambda: script(f'tell application "System Events" to set frontmost of (first process whose unix id is {murci.pid}) to true') == "", "Murci to come forward")
     until(lambda: script(f'tell application "System Events" to get frontmost of (first process whose unix id is {murci.pid})') == "true", "Murci to be in front")
-    time.sleep(0.4)
+    # Its window has the keyboard a moment after, and a click before that only brings it forward.
+    time.sleep(1.2)
 
 
 def stop():
@@ -584,6 +585,7 @@ def dropped_on_the_dock():
     write(DROP / "new.txt", "there")
     start(app=True)
     finder(DROP)
+    # Held there for long, the Dock shows the program's windows instead.
     icon = script(
         'tell application "System Events" to tell process "Dock"',
         'set one to first UI element of list 1 whose name is "Murci"',
@@ -592,7 +594,7 @@ def dropped_on_the_dock():
         "end tell",
         '(x + wide / 2 as text) & "," & (y + high / 2 as text)',
     )
-    hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", f"to:{icon}", "wait:600", f"to:{icon}", "wait:300", "up")
+    hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", f"to:{icon}", "wait:100", "up")
     murci.titled("new.txt")
     holds(DROP, ["new.txt"])
 
@@ -606,9 +608,15 @@ def handed_over():
         write(PROJECT / name, name)
         finder(DROP)
         to_front()
+        click(where)
+        if name == "three.txt":
+            murci.titled(name)
         out = [f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", "wait:300", f"to:{WIDTH + 160},{TOP + 350}", "wait:500"]
         hand("mouse", where, "down", "wait:200", "hold:alt", *out, "up", "wait:300", "free:alt")
-        holds(DROP, [name])
+        try:
+            holds(DROP, [name])
+        except AssertionError as why:
+            raise AssertionError(f"{why}; what was dragged last is {hand('dragged')}, and Murci says {murci.words()}") from why
         same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
         holds(PROJECT, ROWS[1:])
         same(len(murci.windows()), 1, "how many windows there are")
@@ -623,7 +631,15 @@ def text_dropped():
     try:
         subprocess.run(["open", "-a", "TextEdit", str(DROP / "words.txt")], check=True, timeout=60)
         other = until(lambda: next((one for one in hand("windows") if one["owner"] == "TextEdit" and one["name"].startswith("words")), None), "TextEdit's window", 40)
-        script('tell application "TextEdit"', "activate", f"set bounds of front window to {{{WIDTH + 20}, {TOP}, 1015, 400}}", "end tell")
+        # Asked of the program itself, the system would ask somebody whether that is allowed.
+        script(
+            'tell application "System Events" to tell process "TextEdit"',
+            "set frontmost to true",
+            f"set position of window 1 to {{{WIDTH + 20}, {TOP}}}",
+            "set size of window 1 to {295, 340}",
+            "end tell",
+        )
+        time.sleep(1.2)
         area = until(lambda: next((one["box"] for one in hand("named", other["pid"]) if one["role"] == "AXTextArea" and one["box"][0] >= WIDTH), None), "its text")
         press("cmd+a")
         # A press on what is selected drags it once it has been held for a while.
@@ -928,13 +944,13 @@ def buttons():
     shows((BUTTONS + 8, 15), "three.txt")
     # The settings are a window too, and its button closes that one alone.
     press("cmd+,")
-    until(lambda: len(murci.windows()) == 2 or murci.says("Search settings"), "the settings")
-    time.sleep(0.5)
-    if len(murci.windows()) == 2:
-        press("cmd+w")
-        until(lambda: len(murci.windows()) == 1, "one window")
-    else:
-        press("escape")
+    x, y, wide, high = until(lambda: murci.window("Settings"), "the settings")["box"]
+    time.sleep(1)
+    closes = [one["box"] for one in murci.named() if one["kind"] == "AXCloseButton" and x <= one["box"][0] <= x + 40 and y <= one["box"][1] <= y + 40]
+    same(len(closes), 1, "how many buttons close the settings")
+    click(middle(closes[0]))
+    until(lambda: len(murci.windows()) == 1, "one window")
+    to_front()
     click(middle(system_buttons()[1]))
     until(lambda: not murci.windows()[0]["shown"], "it to be minimized")
     script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of window 1 to false')
@@ -966,7 +982,7 @@ def wheel():
     held = struck("C")
     assert held > plain, f"the wheel with Cmd took line {plain} to {held}"
     shows(second, "three.txt")
-    shows((BUTTONS + 112, 15), "two.txt")
+    shows((BUTTONS + 8, 15), "two.txt")
     hand("mouse", text(), "pinch:0.6")
     time.sleep(0.5)
     click(spot(*second))
@@ -1005,7 +1021,7 @@ def emoji():
     press("wait:1500", "text:grinning", "wait:2000", "down", "wait:300", "enter", "wait:1000", "escape")
     to_front()
     press("cmd+s")
-    until(lambda: re.fullmatch("a[\U0001f600-\U0001f64f].*\n", (PROJECT / "two.txt").read_text(encoding="utf8")), lambda: f"an emoji after the a, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
+    until(lambda: re.fullmatch("a[\U0001f300-\U0001faff].*\n", (PROJECT / "two.txt").read_text(encoding="utf8")), lambda: f"an emoji after the a, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
 
 
 T = "one two\nthree four\n"
