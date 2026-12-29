@@ -884,6 +884,10 @@ mod tests {
         ] {
             assert!(backend.contains("HoveredText(") && backend.contains("DroppedText("), "vendor/winit takes no text dragged from another program on {system}");
         }
+        assert!(
+            include_str!("../../vendor/winit/src/platform_impl/windows/window.rs").contains("drop_handler::take_dropped_files("),
+            "vendor/winit takes no files dropped into an administrator's Murci"
+        );
         assert!(typing.contains("#[method(mouseDownCanMoveWindow)]"), "vendor/winit moves a Mac's window with the tab dragged");
         let shape = include_str!("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
         assert!(

@@ -5,14 +5,21 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::core::{IUnknown, GUID, HRESULT};
-use windows_sys::Win32::Foundation::{DV_E_FORMATETC, HWND, POINT, POINTL, S_OK};
+use windows_sys::Win32::Foundation::{CloseHandle, DV_E_FORMATETC, HWND, POINT, POINTL, S_OK};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevationType, TokenElevationTypeFull, TOKEN_QUERY,
+};
 use windows_sys::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Ole::{
     ReleaseStgMedium, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
-use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES,
+};
 
 use tracing::debug;
 
@@ -233,6 +240,51 @@ impl FileDropHandler {
             debug!("Unexpected error occurred while processing dropped/hovered item.");
             None
         }
+    }
+}
+
+/// MURCI PATCH: whether this process was given an administrator's rights that
+/// the user's other programs, Explorer among them, do not have.
+pub fn is_raised() -> bool {
+    let mut token = 0;
+    let mut kind = 0i32;
+    let mut size = std::mem::size_of::<i32>() as u32;
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let kind_ptr = (&mut kind as *mut i32).cast();
+        let known = GetTokenInformation(token, TokenElevationType, kind_ptr, size, &mut size);
+        CloseHandle(token);
+        known != 0 && kind == TokenElevationTypeFull
+    }
+}
+
+/// MURCI PATCH: have files dropped here told by `WM_DROPFILES`. Windows keeps an
+/// ordinary program's `IDropTarget` calls from a raised one, and lets through the
+/// messages that are named.
+pub fn take_dropped_files(window: HWND) {
+    // What carries the names over, which windows-sys has no name for.
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    for message in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+        unsafe { ChangeWindowMessageFilterEx(window, message, MSGFLT_ALLOW, ptr::null_mut()) };
+    }
+    unsafe { DragAcceptFiles(window, 1) };
+}
+
+/// The files of a `WM_DROPFILES`, which are then let go of.
+pub fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
+    unsafe {
+        let count = DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0);
+        let files = (0..count)
+            .map(|n| {
+                let mut name = vec![0; DragQueryFileW(drop, n, ptr::null_mut(), 0) as usize + 1];
+                let long = DragQueryFileW(drop, n, name.as_mut_ptr(), name.len() as u32) as usize;
+                OsString::from_wide(&name[..long]).into()
+            })
+            .collect();
+        DragFinish(drop);
+        files
     }
 }
 

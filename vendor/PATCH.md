@@ -266,6 +266,13 @@ paste where it was let go of out of the second, as of a middle click, which ever
 field of egui takes. On Windows `IDropTarget` is declared as it is called: the
 place comes by value, and upstream, which never reads it, has a pointer.
 
+## Files dropped into an administrator's Murci
+
+Windows keeps an ordinary program, Explorer among them, from calling the
+`IDropTarget` of one with an administrator's rights. Such a process takes files
+by `WM_DROPFILES` instead (`take_dropped_files` in `platform_impl/windows/drop_handler.rs`),
+which is let through: with no word of them before they are let go of, and no text.
+
 ## The first click on a Mac
 
 A click on a window that is not in front brings it there and does nothing else,

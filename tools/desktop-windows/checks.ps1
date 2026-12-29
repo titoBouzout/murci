@@ -193,12 +193,13 @@ $form = New-Object Windows.Forms.Form -Property @{ Text = 'text to drag'; StartP
 $form.Add_MouseDown({ [void]$form.DoDragDrop('dragged', 'Copy') })
 [void]$form.ShowDialog()
 '@
-    $other = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))) -WindowStyle Hidden -PassThru
+    $other = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))) -NoNewWindow -PassThru
     try {
       $form = Until { [Desk]::Windows($other.Id) | Where-Object { [Desk]::Title($_) -eq 'text to drag' } } 'the window to drag from' 20
       foreach ($taken in $true, $false) {
+        Stop-Murci; [IO.File]::WriteAllText("$project\two.txt", "one`n")
         Start-Murci -editor "{ `"drag_text`": $("$taken".ToLower()) }"
-        $box = [Desk]::Seen($form); $before = [IO.File]::ReadAllText("$project\two.txt")
+        $box = [Desk]::Seen($form)
         Drag $form (($box.Left + 100), ($box.Top + 150)) @((Spot 400 300), (Text))
         Click $window (Text); Press $window 'ctrl+s'; Start-Sleep -Milliseconds 700
         Same ([IO.File]::ReadAllText("$project\two.txt") -match 'dragged') $taken "whether text was dropped, asked for being $taken"
@@ -416,7 +417,8 @@ $form.Add_MouseDown({ [void]$form.DoDragDrop('dragged', 'Copy') })
     Same ([IO.File]::ReadAllText($file)) '' 'the file'
     Press $window 'ctrl+s'
     Answer 'Save as Administrator'
-    Until { [IO.File]::ReadAllText($file) -ceq "x`n" } 'the text' 15 | Out-Null
+    # Who writes it has it alone meanwhile.
+    Until { try { [IO.File]::ReadAllText($file) -ceq "x`n" } catch [IO.IOException] { $false } } 'the text' 15 | Out-Null
     Same ((Get-Acl $file).Sddl) $access 'who may do what with it'
     # Saved, so there is nothing more to save, and it closes unasked.
     Until { -not (Says 'Save as Administrator') } 'the question to be gone' | Out-Null
@@ -446,6 +448,27 @@ $form.Add_MouseDown({ [void]$form.DoDragDrop('dragged', 'Copy') })
       Until { [Desk]::Title(([Desk]::Windows($first.Id))[0]).StartsWith('two.txt ') } 'the file in the one of an administrator' | Out-Null
       Start-Sleep -Milliseconds 1000
       Same @(Get-Process murci | Where-Object SessionId -eq $here).Count 1 'the number of Murcis, the first an administrator''s,'
+    } finally {
+      Start-Process taskkill.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/F /PID $($first.Id)"
+    }
+  }
+  'drop a file into the one of an administrator' = {
+    Set-Content "$drop\new.txt" there
+    Stop-Murci
+    Start-Process cmd.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "/c set `"MURCI_USER_DIR=$user`"&& set `"MURCI_IPC_DIR=$place\run`"&& start `"`" `"$place\bin\murci.exe`" `"$project\three.txt`""
+    $first = Until { Get-Process murci -EA 0 | Where-Object { $_.SessionId -eq $here -and $_.MainWindowTitle -like '* Murci' } } 'the one of an administrator' 40
+    try {
+      $raised = ([Desk]::Windows($first.Id))[0]
+      $before = [Desk]::Title($raised)
+      Explorer $drop
+      $item = Until { $explorer.Document.Folder.ParseName('new.txt') } 'the file in Explorer'
+      $explorer.Document.SelectItem($item, 29)
+      $list = [Windows.Automation.AutomationElement]::FromHandle($beside)
+      # Its only one, by whatever name it is shown.
+      $row = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty, 'UIItem')
+      $box = (Until { $list.FindFirst('Descendants', $row) } 'the row of the file').Current.BoundingRectangle
+      Drag $beside ([int]($box.X + 20), [int]($box.Y + $box.Height / 2)) @((Spot 400 300), (Spot 300 350))
+      Until { [Desk]::Title($raised).StartsWith('new.txt ') } "the file dropped, in a window that said '$before' and says '$([Desk]::Title($raised))'" | Out-Null
     } finally {
       Start-Process taskkill.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList "/F /PID $($first.Id)"
     }
@@ -660,6 +683,8 @@ foreach ($name in $checks.Keys) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
   try {
     Close-Explorers
+    # One that failed may have left files that nobody may write.
+    if (Test-Path $project) { icacls $project /reset /T /Q | Out-Null }
     foreach ($folder in $project, $drop) { Remove-Item -Recurse -Force $folder -EA 0; New-Item -ItemType Directory $folder | Out-Null }
     New-Item -ItemType Directory "$project\inside" | Out-Null
     foreach ($file in $rows[2..4]) { [IO.File]::WriteAllText("$project\$file", '') }

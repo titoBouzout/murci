@@ -1164,7 +1164,12 @@ impl InitData<'_> {
     }
 
     unsafe fn create_window_data(&self, win: &Window) -> event_loop::WindowData {
-        let file_drop_handler = if self.attributes.platform_specific.drag_and_drop {
+        // MURCI PATCH: an ordinary program may only drop here the old way.
+        let is_raised = super::drop_handler::is_raised();
+        if is_raised && self.attributes.platform_specific.drag_and_drop {
+            super::drop_handler::take_dropped_files(win.window);
+        }
+        let file_drop_handler = if self.attributes.platform_specific.drag_and_drop && !is_raised {
             let ole_init_result = unsafe { OleInitialize(ptr::null_mut()) };
             // It is ok if the initialize result is `S_FALSE` because it might happen that
             // multiple windows are created on the same thread.
