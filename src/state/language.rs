@@ -2720,7 +2720,9 @@ impl AppState {
             true => caret - word_at(&text, caret, &separators).0,
             false => 0,
         };
-        let letters = letters >= self.lsp_settings.complete_after_chars.max(1);
+        // A number is nobody's name, and Enter after one is a line break.
+        let is_number = text.slice(caret - letters..caret).chars().all(|c| c.is_ascii_digit());
+        let letters = !is_number && letters >= self.lsp_settings.complete_after_chars.max(1);
         let ours = typed.is_some_and(|c| self.lsp_settings.complete_triggers.iter().any(|t| t.characters.contains(c)));
         let selective = letters && !self.lsp_settings.complete_selector.trim().is_empty();
         if trigger || (letters && !selective) {

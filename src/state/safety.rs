@@ -321,6 +321,17 @@ fn unsaved_work_is_journaled_once_typing_pauses() {
     assert!(matches!(state.journal_due(), Err(None)), "written once");
 }
 
+/// The tabs opened and closed since the start are not only written on leaving.
+#[test]
+fn the_tabs_there_are_go_in_the_journal() {
+    let (mut state, w, _rx, _paths) = opened(&[("one", b"1\n"), ("two", b"2\n")]);
+    assert!(matches!(state.journal_due(), Err(None)), "what the start read is on disk already");
+    let was = state.win().tabs.len();
+    state.apply(Action::CloseTab(0), &w);
+    assert_eq!(state.win().tabs.len(), was - 1);
+    assert!(matches!(state.journal_due(), Err(Some(_))), "written once it has been still");
+}
+
 /// A launch that names its own files still brings back text that is only in
 /// the session it did not ask for: the next exit writes over that session.
 #[test]
@@ -406,6 +417,26 @@ fn a_syntax_and_an_indent_chosen_by_hand_come_back() {
     until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&paths[0]).is_some());
     let doc = &state.docs[state.doc_by_path(&paths[0]).unwrap()];
     assert_eq!((doc.syntax_choice.as_deref(), doc.chosen.indent.tabs), (Some("Python"), Some(true)));
+}
+
+/// Turned into UTF-8 while the editor was closed, unless somebody said how it is
+/// to be read.
+#[test]
+fn a_file_turned_into_utf8_meanwhile_is_read_as_utf8() {
+    for (is_chosen, text, name) in [(false, "café olé\n", None), (true, "cafÃ© olÃ©\n", Some("windows-1252"))] {
+        let (mut state, _w, _rx, paths) = opened(&[("latin", b"caf\xe9\n")]);
+        let doc = state.doc_by_path(&paths[0]).unwrap();
+        assert_eq!(state.docs[doc].encoding.map(|enc| enc.name()), Some("windows-1252"));
+        state.docs[doc].chosen.encoding = is_chosen;
+        let session = state.session();
+        std::fs::write(&paths[0], "café olé\n").unwrap();
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::RestoreSession(Box::new(session)), &w);
+        until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&paths[0]).is_some());
+        let doc = &state.docs[state.doc_by_path(&paths[0]).unwrap()];
+        assert_eq!((doc.text.to_string().as_str(), doc.encoding.map(|enc| enc.name()), doc.chosen.encoding), (text, name, is_chosen));
+    }
 }
 
 #[test]

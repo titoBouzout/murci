@@ -21,7 +21,9 @@ pub fn split(query: &str) -> (&str, Rest) {
     }
     let is_on_a_drive = matches!(query.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
     let drive = if is_on_a_drive { 2 } else { 0 };
-    let Some(at) = query[drive..].find([':', '@', '#']).map(|at| at + drive) else {
+    // What follows a folder is a name still: `node_modules/@types`.
+    let starts = |at: usize| !query[..at].ends_with(['/', '\\']);
+    let Some(at) = query[drive..].match_indices([':', '@', '#']).map(|(at, _)| at + drive).find(|&at| starts(at)) else {
         return (query.trim(), Rest::None);
     };
     let (name, rest) = (query[..at].trim(), &query[at + 1..]);
@@ -53,6 +55,7 @@ mod tests {
         assert_eq!(split("@"), ("", Rest::Symbol(String::new())));
         assert_eq!(split("#a b"), ("", Rest::Text("a b".into())));
         assert_eq!(split("main.rs:"), ("main.rs", Rest::None));
+        assert_eq!(split("lib/@fruit/plum.ts@peel"), ("lib/@fruit/plum.ts", Rest::Symbol("peel".into())));
         assert_eq!(split("./src/plum.rs:7"), ("src/plum.rs", Rest::Line(7, None)));
         assert_eq!(split(r"C:\fruit\plum.rs:7"), (r"C:\fruit\plum.rs", Rest::Line(7, None)));
     }

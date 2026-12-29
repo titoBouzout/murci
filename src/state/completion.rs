@@ -229,6 +229,10 @@ pub fn score(prefix: &str, name: &str) -> Option<i32> {
             break;
         }
     }
+    // Typed whole, it is the one meant, whatever the server's order says.
+    if chars.peek().is_none() && name.chars().count() == prefix.chars().count() {
+        score += 32;
+    }
     // Between two names matched the same way, the shorter one is the closer
     // fit — and a leading underscore is a name asking not to be picked.
     Some(score - name.chars().count() as i32 / 8 - i32::from(name.starts_with('_')) * 4)
@@ -462,6 +466,14 @@ mod tests {
         assert_eq!(score("", "anything"), Some(0));
         // A name asking not to be picked is not picked over one that is not.
         assert!(of("new", "new") > of("new", "_new"));
+    }
+
+    /// The name typed whole is worth more than one that only begins with it.
+    #[test]
+    fn the_whole_name_comes_before_a_longer_one() {
+        assert!(score("for", "for") > score("for", "form"));
+        assert!(score("For", "For") > score("For", "Form"));
+        assert!(score("for", "FOR") > score("for", "form"));
     }
 
     /// A snippet is flattened to its shape, with the first stop selected.

@@ -50,6 +50,22 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
     let row_height = m.completion_row_height;
     let pitch = row_height + ui.spacing().item_spacing.y;
     let view_h = (shown as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
+    let base = Id::unique(("completion", state.win().id.0));
+
+    // Where it stands: under the word, or above it when the word is near the
+    // bottom of the screen. The list must never cover the line being typed, so
+    // where neither side has room for all of it, it is cut to the wider one.
+    let screen = ui.ctx().content_rect();
+    let around = m.completion_padding.vertical() * 2.0 + m.border * 2.0;
+    let under = screen.bottom() - m.popup_margin - anchor.y;
+    let over = anchor.y - row_h - screen.top() - m.popup_margin;
+    // Kept to its side as typing narrows it, or it would jump over the line.
+    let side = base.with("side");
+    let word = (view, session.start());
+    let was_above = ui.ctx().data(|d| d.get_temp::<((TabId, usize), bool)>(side)).is_some_and(|(of, above)| above && of == word);
+    let above = view_h + around > under.min(over) && over > under || was_above && view_h + around <= over;
+    ui.ctx().data_mut(|d| d.insert_temp(side, (word, above)));
+    let view_h = view_h.min(if above { over } else { under } - around).max(row_height);
     let content_h = (session.shown.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
 
     // The mark of what kind of thing a row is costs a column; a list read as a
@@ -67,7 +83,6 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
     // what the keyboard just did, while the stored offset is last frame's —
     // and the wheel leads on every other frame, so scrolling to a name wider
     // than the box widens the box instead of painting the name past its edge.
-    let base = Id::unique(("completion", state.win().id.0));
     let at = base.with("scroll");
     let drawn_for = base.with("pick");
     let pick = (session.selected, session.shown.len());
@@ -149,18 +164,8 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
         false => room,
     };
 
-    // Where it stands. Under the word by default, and above it when the word
-    // is near the bottom of the screen — the list must never cover the line
-    // being typed, which is the one line the user is looking at.
-    let screen = ui.ctx().content_rect();
-    let height = view_h + m.completion_padding.vertical() * 2.0 + m.border * 2.0;
-    let below = anchor.y + height <= screen.bottom() - m.popup_margin;
-    let y = match below {
-        true => anchor.y,
-        // Above the character: the anchor is under it, so back over the row
-        // it is on and then the height of the box.
-        false => (anchor.y - row_h - height).max(screen.top() + m.popup_margin),
-    };
+    let height = view_h + around;
+    let y = if above { anchor.y - row_h - height } else { anchor.y };
     let x = anchor
         .x
         .min(screen.right() - width - m.popup_margin)
@@ -312,7 +317,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
         actions.extend(ask_about(session, ui, view, base));
         if let Some(page) = session.page() {
             let list = egui::Rect::from_min_size(Pos2::new(x, y), Vec2::new(width + m.border * 2.0, height));
-            actions.extend(about(state, ui, base, list, !below, page));
+            actions.extend(about(state, ui, base, list, above, page));
         }
     }
     actions

@@ -91,7 +91,7 @@ pub enum FsRequest {
     /// to see is never turned into a `String` at all.
     /// `config` is whether its project's `.editorconfig` has a say in what
     /// bytes that could be anything are read as.
-    ReadFile { path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool },
+    ReadFile { path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool },
     /// What the `.editorconfig` files above it say of a file.
     ReadConfig(PathBuf),
     /// Re-read a file that is already open, for a revert or an outside change.
@@ -335,8 +335,8 @@ impl FsHandle {
     pub fn folders_in(&self, root: PathBuf) {
         let _ = self.tree.send(FsRequest::FoldersIn(root));
     }
-    pub fn read_file(&self, path: PathBuf, binary: bool, encoding: Option<crate::state::encoding::Enc>, config: bool) {
-        let _ = self.io.send(FsRequest::ReadFile { path, binary, encoding, config });
+    pub fn read_file(&self, path: PathBuf, binary: bool, wanted: Option<crate::state::encoding::Wanted>, config: bool) {
+        let _ = self.io.send(FsRequest::ReadFile { path, binary, wanted, config });
     }
     pub fn read_configs(&self, paths: Vec<PathBuf>) {
         for path in paths {
@@ -1471,7 +1471,14 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     let config = crate::user::editor_config::EditorConfig::of(&path);
                     let _ = actions.send(Action::ConfigRead { path, config });
                 }
-                FsRequest::ReadFile { path, binary, encoding, config: is_followed } => match read_file(&path, binary, encoding) {
+                FsRequest::ReadFile { path, binary, wanted, config: is_followed } => {
+                    // What was guessed of it before says nothing of what it is now.
+                    let converted = wanted.is_some_and(|wanted| !wanted.is_chosen) && holds_utf8(&path);
+                    let encoding = wanted.filter(|_| !converted).map(|wanted| wanted.encoding);
+                    if converted {
+                        let _ = actions.send(Action::EncodingFound { path: path.clone(), encoding: None });
+                    }
+                    match read_file(&path, binary, encoding) {
                     Ok(Some(mut file)) => {
                         let config = crate::user::editor_config::EditorConfig::of(&path);
                         if let Some(charset) = config.charset.filter(|_| is_followed && encoding.is_none()) {
@@ -1494,7 +1501,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                         load.failed(error.clone());
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
-                },
+                    }
+                }
                 FsRequest::ReloadFile { path, binary, encoding, was, known, asked } => {
                     let converted = matches!((encoding, &was), (Some(enc), Some(was)) if now_utf8(&path, enc, was));
                     let encoding = encoding.filter(|_| !converted);
@@ -2455,9 +2463,12 @@ fn tell_encoding(actions: &Sender<Action>, path: &Path, found: Option<crate::sta
 /// what it held before was not UTF-8 as well: then the bytes say nothing, and
 /// what somebody chose stands.
 fn now_utf8(path: &Path, enc: crate::state::encoding::Enc, was: &Rope) -> bool {
-    let utf8 = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok();
-    std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && utf8(&bytes))
-        && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| !utf8(&bytes))
+    holds_utf8(path) && crate::state::encoding::encode(&was.to_string(), enc).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
+}
+
+/// Whether what is in a file can only be UTF-8, by what is not ASCII in it.
+fn holds_utf8(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| !bytes.is_ascii() && std::str::from_utf8(&bytes).is_ok())
 }
 
 /// A file as it was this long ago is taken to be all there.
@@ -4441,7 +4452,7 @@ mod tests {
             known: None,
         }));
         // Opening a file is not a re-read of it: its answer *is* the tab.
-        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, encoding: None, config: false }));
+        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false, wanted: None, config: false }));
         assert!(!follows(FsRequest::WriteFile { save: 1, path: path.clone(), text: Rope::from_str("x"), encoding: None }));
         assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
         assert!(!follows(FsRequest::Remove {

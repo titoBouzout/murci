@@ -429,6 +429,11 @@ impl AppState {
                 (id, doc.version, &doc.path).hash(&mut hasher);
             }
         }
+        // And which tabs there are: a computer that stops brings back the ones
+        // that were open, not the ones it started with.
+        for win in &self.windows {
+            win.tabs.iter().for_each(|tab| tab.id.hash(&mut hasher));
+        }
         let now = hasher.finish();
         if self.journal.seen != Some(now) {
             // The first look is what the start read, which is on disk already.
@@ -941,7 +946,7 @@ impl AppState {
         let Some(document) = self.docs.get(doc) else { return };
         let tx = w.actions.clone();
         let start = self.cwd();
-        let suggested = document.title();
+        let suggested = document.file_name();
         ask_the_desktop(&w.actions, move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
             // Made here rather than where it was chosen: the scratch folder is
@@ -1174,8 +1179,8 @@ impl AppState {
                             }
                         }
                         None => {
-                            let encoding = self.encodings_wanted.get(&path).copied();
-                            w.fs.read_file(path, self.reads_binaries(), encoding, self.settings().editorconfig)
+                            let wanted = self.encodings_wanted.get(&path).copied();
+                            w.fs.read_file(path, self.reads_binaries(), wanted, self.settings().editorconfig)
                         }
                     }
                     return;
@@ -1258,13 +1263,16 @@ impl AppState {
                 // One file, one rope. A read that raced another way of opening
                 // the same path is dropped onto the document that already
                 // exists rather than becoming a second one.
-                let encoding = self.encodings_wanted.remove(&path);
+                let wanted = self.encodings_wanted.remove(&path);
                 let doc = match self.doc_by_path(&path) {
                     Some(doc) => doc,
                     None => {
                         let mut document = Document::ending_in(Some(path.clone()), text, self.settings().new_line_ending);
                         document.disk = disk;
-                        document.encoding = encoding;
+                        if let Some(wanted) = wanted {
+                            document.encoding = Some(wanted.encoding);
+                            document.chosen.encoding = wanted.is_chosen;
+                        }
                         if let Some((syntax, indent)) = self.choices_wanted.remove(&path) {
                             document.choose(syntax.as_deref(), indent);
                         }
@@ -1292,7 +1300,7 @@ impl AppState {
                 // still has to be knowable, or the first thing to write it gets
                 // a modal question about a change nobody made.
                 if disk.is_none() {
-                    w.fs.mark_file(path.clone(), encoding);
+                    w.fs.mark_file(path.clone(), wanted.map(|wanted| wanted.encoding));
                 }
                 for window in asked {
                     self.window = window;
@@ -1887,9 +1895,10 @@ impl AppState {
                 match self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
                     Some(doc) => doc.encoding = encoding,
                     // Its text is right behind, and takes it from here.
-                    None => {
-                        self.encodings_wanted.extend(encoding.map(|encoding| (path, encoding)));
-                    }
+                    None => match encoding {
+                        Some(encoding) => _ = self.encodings_wanted.insert(path, encoding::Wanted { encoding, is_chosen: false }),
+                        None => _ = self.encodings_wanted.remove(&path),
+                    },
                 }
                 self.set_status(match encoding {
                     Some(encoding) => format!("read as {}", encoding.name()),

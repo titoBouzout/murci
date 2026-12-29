@@ -268,6 +268,9 @@ pub struct TabSession {
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// And whether somebody said so, or it was found out by reading it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_encoding_chosen: bool,
     /// The syntax and the indentation, when they were chosen by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub syntax: Option<String>,

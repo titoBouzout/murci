@@ -1155,11 +1155,10 @@ impl eframe::App for App {
 
         // Filling the screen is the window manager's to do; all the editor
         // can do is ask, and only from here.
-        if let Some((id, on)) = state.should_fullscreen.take() {
-            ctx.send_viewport_cmd_to(
-                viewport_of(state, id),
-                egui::ViewportCommand::Fullscreen(on),
-            );
+        if let Some(id) = state.should_fullscreen.take() {
+            let viewport = viewport_of(state, id);
+            let now = ctx.input_for(viewport, |i| i.viewport().fullscreen).unwrap_or(false);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(!now));
         }
 
         // The other two things a window's corner does. Minimizing is a command

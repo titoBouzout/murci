@@ -184,6 +184,8 @@ pub struct EditorView {
     /// primary. `set_carets` is what enforces all four — nothing writes this
     /// field directly, which is why it is private.
     carets: Vec<Caret>,
+    /// Where Select Next left the carets, and whether it was taking whole words.
+    gathered: Option<(Vec<Caret>, bool)>,
     /// Which *line* the view starts at, counted in the lines the folds leave
     /// visible. Its fraction is what the top row is scrolled up by, in rows,
     /// which is how a smooth scroll lands between two of them.
@@ -375,6 +377,7 @@ impl EditorView {
             grown: Vec::new(),
             holding: None,
             renaming: None,
+            gathered: None,
             names: Names::default(),
         }
     }
@@ -527,6 +530,17 @@ impl EditorView {
         }
         self.carets = merged;
         self.follow_cursor = true;
+    }
+
+    /// The carets Select Next comes to.
+    pub fn gather(&mut self, carets: Vec<Caret>, whole_word: bool) {
+        self.set_carets(carets);
+        self.gathered = Some((self.carets.clone(), whole_word));
+    }
+
+    /// Whether whole words are being taken, while the carets are where that left them.
+    pub fn gathering(&self) -> Option<bool> {
+        self.gathered.as_ref().filter(|(carets, _)| *carets == self.carets).map(|(_, whole_word)| *whole_word)
     }
 
     /// Collapse to a single caret, the way a plain click or a jump does.

@@ -1527,6 +1527,9 @@ fn draw(
     actions
 }
 
+/// The rows a frame goes up by, at most, with a selection held above the page.
+const MOST_DRAGGED: f32 = 3.0;
+
 /// The columns scrolled off with the caret at `col` in view: as they are where it
 /// is, and the fewest that show it but where it came to the left at a leap. Then
 /// the start of its line is shown too, if both fit.
@@ -2995,6 +2998,12 @@ impl Page<'_> {
             {
                 let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
                 let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
+                // Held above the page: no row is laid out there to reach for, as
+                // there is below it, so the page comes down to the pointer.
+                let above = top - pos.y;
+                if above > 0.0 && (self.view.scroll_y > 0.0 || self.view.scroll_row > 0) {
+                    actions.push(Action::Scroll { tab, dx: 0.0, dy: -(above / row_h).ceil().clamp(1.0, MOST_DRAGGED) });
+                }
                 if by_line {
                     let pos = doc.line_range(layout.line_at(m, pos)).0;
                     actions.push(Action::ExtendCursorLines { tab, pos });
@@ -6944,6 +6953,51 @@ mod tests {
         assert_eq!(state.views[&tab].prefs.sticky_header_lines, Some(depth - 2));
         assert_eq!(state.settings().sticky_header_lines, settings);
         assert_eq!((state.views[&tab].cursor(), state.views[&tab].has_selection()), (caret, false));
+    }
+
+    /// Held past an edge with the pointer still, a selection goes on, up as down.
+    #[test]
+    fn a_selection_held_past_an_edge_scrolls_the_page() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        for (to, is_up) in [(-5.0, true), (640.0, false)] {
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str(&"a line\n".repeat(500));
+            let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+            };
+            for _ in 0..3 {
+                frame(&mut state, vec![]);
+            }
+            state.apply(Action::Scroll { tab, dx: 0.0, dy: 200.0 }, &workers);
+            for _ in 0..30 {
+                frame(&mut state, vec![]);
+            }
+            let start = Pos2::new(500.0, 300.0);
+            let pressed = egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+            for event in [egui::Event::PointerMoved(start), pressed, egui::Event::PointerMoved(Pos2::new(500.0, (300.0 + to) / 2.0)), egui::Event::PointerMoved(Pos2::new(500.0, to))] {
+                frame(&mut state, vec![event]);
+            }
+            let line = |state: &crate::state::AppState| state.docs[doc].text.char_to_line(state.views[&tab].cursor());
+            let (was, scrolled) = (line(&state), state.views[&tab].scroll_y);
+            for _ in 0..20 {
+                frame(&mut state, vec![]);
+            }
+            let (is, scrolls) = (line(&state), state.views[&tab].scroll_y);
+            assert!(if is_up { is < was && scrolls < scrolled } else { is > was && scrolls > scrolled }, "{was} to {is}, {scrolled} to {scrolls}");
+        }
     }
 
     /// A match near the start of its line is shown with it, however far to the

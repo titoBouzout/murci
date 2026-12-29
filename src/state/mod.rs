@@ -967,17 +967,15 @@ pub struct AppState {
     /// is how an undecorated window is resized, there being no frame around it
     /// to grab.
     pub should_resize: Option<(WindowId, egui::ResizeDirection)>,
-    /// A window whose fullscreen state has been asked to change, and what it
-    /// was asked for. Only the frame loop can tell the window manager.
-    pub should_fullscreen: Option<(WindowId, bool)>,
-    /// A window to send to the taskbar, and one to fill the screen or put back.
+    /// A window to fill the screen with, one to send to the taskbar, and one to
+    /// maximize, or to put back.
     ///
-    /// Neither carries the state it is toggling *to*, unlike the fullscreen
-    /// above: filling the screen is something the window manager also does on
-    /// its own — a double-clicked title bar, a keyboard shortcut, a tiling rule
-    /// — so a copy of "is it maximized" kept here would be wrong the moment the
-    /// user maximized it any other way. The frame loop reads the answer from
-    /// the viewport, which is the window manager's own, and flips that.
+    /// None carries the state it is toggling *to*: the window manager also does
+    /// this on its own — a double-clicked title bar, a keyboard shortcut, a
+    /// tiling rule — so a copy of it kept here would be wrong the moment the
+    /// user did it any other way. The frame loop reads the answer from the
+    /// viewport, which is the window manager's own, and flips that.
+    pub should_fullscreen: Option<WindowId>,
     pub should_minimize: Option<WindowId>,
     pub should_maximize: Option<WindowId>,
     /// A window that has just been promoted into the root viewport, and the
@@ -1060,7 +1058,7 @@ pub struct AppState {
     /// into. Bounded by the tabs one session had open.
     restoring: HashMap<PathBuf, Unsaved>,
     /// The encoding a session's file is to be read in, by path, until it is.
-    encodings_wanted: HashMap<PathBuf, encoding::Enc>,
+    encodings_wanted: HashMap<PathBuf, encoding::Wanted>,
     /// What a project says of a file on its way in, by path, until it is.
     configs_wanted: HashMap<PathBuf, crate::user::editor_config::EditorConfig>,
     /// And the syntax and indentation chosen for it by hand.
@@ -2740,13 +2738,10 @@ impl AppState {
             .map(|(id, _)| id)
     }
 
+    /// Where this window has a document: in front, or the first of its tabs.
     fn tab_of_doc(&self, doc: DocId) -> Option<usize> {
-        self.win().tabs.iter().position(|t| {
-            self.views
-                .get(&t.id)
-                .map(|v| v.doc == doc)
-                .unwrap_or(false)
-        })
+        let shows = |index: &usize| self.win().tabs.get(*index).and_then(|tab| self.views.get(&tab.id)).is_some_and(|view| view.doc == doc);
+        self.win().active_tab.filter(shows).or_else(|| (0..self.win().tabs.len()).find(shows))
     }
 
     /// The file a command about "this file's language server" means from a
@@ -3214,13 +3209,7 @@ impl AppState {
                     win.pending_keys = keys;
                 }
             }
-            Action::ToggleFullscreen(id) => {
-                if let Some(win) = self.win_by_mut(id) {
-                    win.fullscreen = !win.fullscreen;
-                    let now = win.fullscreen;
-                    self.should_fullscreen = Some((id, now));
-                }
-            }
+            Action::ToggleFullscreen(id) => self.should_fullscreen = Some(id),
             // This window's stack: a tab closed here comes back here, and a
             // window with nothing to undo says so rather than reaching into
             // the one next door.
@@ -3477,8 +3466,8 @@ impl AppState {
                     let doc = self.docs.get(view.doc)?;
                     occurrences(&doc.text, view, mode, &self.settings().word_separators)
                 });
-                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.set_carets(carets);
+                if let (Some((carets, whole_word)), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.gather(carets, whole_word);
                 }
             }
             Action::SelectLine { tab, pos, add } => self.select_line(tab, pos, add),
@@ -7843,7 +7832,7 @@ fn occurrences(
     view: &EditorView,
     mode: Occurrence,
     separators: &str,
-) -> Option<Vec<Caret>> {
+) -> Option<(Vec<Caret>, bool)> {
     // Nothing selected anywhere: this press is the one that takes the word
     // under each caret. There is nothing to search for yet.
     let grown: Vec<Caret> = if view.has_selection() {
@@ -7865,19 +7854,22 @@ fn occurrences(
     let picked = grown.iter().find(|c| c.primary).copied()?;
     let (start, end) = picked.range();
     if end <= start {
-        return Some(grown);
+        return Some((grown, false));
     }
     let width = end - start;
     // What is looked for is exactly what is selected, capitals and all: this
     // gesture is about the text under the caret, and folding it would put a
     // caret on a word somebody can see is spelled differently.
-    let whole_word = word_bounded(text, start, end, separators)
-        && text.slice(start..end).chars().all(|c| is_word_char(c, separators));
+    // Begun on part of a word, it goes on taking parts when it lands on a whole one.
+    let whole_word = match view.gathering() {
+        Some(whole_word) => whole_word,
+        None => word_bounded(text, start, end, separators) && text.slice(start..end).chars().all(|c| is_word_char(c, separators)),
+    };
     let needle = needle::Needle::of(text, start, end, true, whole_word, separators);
     // A word just grown under a bare caret is the whole gesture for "next":
     // the word itself is the first occurrence.
     if mode == Occurrence::Next && !view.has_selection() {
-        return Some(grown);
+        return Some((grown, whole_word));
     }
 
     // Its caret at the end the selected one has it, so that they grow alike.
@@ -7890,18 +7882,12 @@ fn occurrences(
     if mode == Occurrence::All {
         let found = needle.find_in(text, 0, text.len_chars(), usize::MAX);
         if found.is_empty() {
-            return Some(grown);
+            return Some((grown, whole_word));
         }
         // The caret the view follows stays where the user was reading, so
         // selecting a hundred occurrences does not scroll them somewhere else.
         let lead = found.iter().position(|at| *at == start).unwrap_or(0);
-        return Some(
-            found
-                .iter()
-                .enumerate()
-                .map(|(index, at)| caret_at(*at, index == lead))
-                .collect(),
-        );
+        return Some((found.iter().enumerate().map(|(index, at)| caret_at(*at, index == lead)).collect(), whole_word));
     }
 
     // The ones already selected: an occurrence sitting under one of them, or
@@ -7934,7 +7920,7 @@ fn occurrences(
             }
         }
     }
-    let Some(at) = next else { return Some(grown) };
+    let Some(at) = next else { return Some((grown, whole_word)) };
     let mut carets: Vec<Caret> = kept
         .iter()
         .map(|c| Caret {
@@ -7943,7 +7929,7 @@ fn occurrences(
         })
         .collect();
     carets.push(caret_at(at, true));
-    Some(carets)
+    Some((carets, whole_word))
 }
 
 fn resolve_motion(
@@ -9317,13 +9303,18 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
         | EditOp::SwapQuotes
         | EditOp::JoinLines
         | EditOp::Transpose(Transpose::Lines) => true,
-        EditOp::Indent => {
-            let len = doc.len_chars();
-            let (start, end) = caret.range();
-            doc.text.char_to_line(start.min(len)) != doc.text.char_to_line(end.min(len))
-        }
+        EditOp::Indent => shifts_lines(doc, caret),
         _ => false,
     }
+}
+
+/// Whether Tab moves the lines of what is selected rather than taking its place:
+/// where it reaches several, or is all there is on one.
+fn shifts_lines(doc: &Document, caret: &Caret) -> bool {
+    let len = doc.len_chars();
+    let (start, end) = (caret.range().0.min(len), caret.range().1.min(len));
+    let line = doc.text.char_to_line(start);
+    line != doc.text.char_to_line(end) || start < end && doc.line_range(line) == (start, end)
 }
 
 /// Fuse line-scoped carets that share a line into one caret spanning the block
@@ -9919,7 +9910,7 @@ fn build_edits(
         EditOp::Indent => {
             let first = text.char_to_line(sel_start);
             let last = last_line_of(text, sel_start, sel_end);
-            if !has_sel || first == text.char_to_line(sel_end) {
+            if !shifts_lines(doc, caret) {
                 // Tab to the next tab stop — or one tab, in a file that
                 // indents with tabs.
                 let col = crate::tabs::editor::column_at(doc, tab_width, first, sel_start - text.line_to_char(first));
@@ -9969,18 +9960,11 @@ fn build_edits(
             let mut removed_at_cursor = 0;
             for line in (first..=last).rev() {
                 let (start, end) = doc.line_range(line);
-                // One tab is one level; spaces are a tab stop's worth. Taking
-                // `tab_width` characters off a tab-indented line would strip
-                // four levels at once.
-                let n = if text.slice(start..end).chars().next() == Some('\t') {
-                    1
-                } else {
-                    text.slice(start..end)
-                        .chars()
-                        .take(tab_width)
-                        .take_while(|c| *c == ' ')
-                        .count()
-                };
+                // What reaches the first tab stop: spaces, and a tab that ends
+                // the level, by itself or after some of them.
+                let blanks = text.slice(start..end).chars().take(tab_width).take_while(|c| *c == ' ').count();
+                let ends_in_tab = blanks < tab_width && text.get_char(start + blanks) == Some('\t');
+                let n = blanks + usize::from(ends_in_tab);
                 if n == 0 {
                     continue;
                 }

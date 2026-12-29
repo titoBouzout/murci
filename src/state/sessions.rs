@@ -183,6 +183,7 @@ impl AppState {
                     session::TabSession {
                         path: doc.path.clone(),
                         encoding: doc.encoding.map(|e| e.name().to_string()),
+                        is_encoding_chosen: doc.chosen.encoding,
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
                         indent: doc.chosen.indent,
                         sender: doc.path.as_deref().and_then(|path| self.sender_of(path)),
@@ -224,6 +225,7 @@ impl AppState {
                     session::TabSession {
                         path: document.path.clone(),
                         encoding: document.encoding.map(|e| e.name().to_string()),
+                        is_encoding_chosen: document.chosen.encoding,
                         syntax: None,
                         indent: Default::default(),
                         sender: document.path.as_deref().and_then(|path| self.sender_of(path)),
@@ -245,7 +247,8 @@ impl AppState {
                 usize::MAX,
                 session::TabSession {
                     path: Some(path.clone()),
-                    encoding: self.encodings_wanted.get(path).map(|e| e.name().to_string()),
+                    encoding: self.encodings_wanted.get(path).map(|wanted| wanted.encoding.name().to_string()),
+                    is_encoding_chosen: self.encodings_wanted.get(path).is_some_and(|wanted| wanted.is_chosen),
                     syntax,
                     indent,
                     sender: self.sender_of(path),
@@ -615,7 +618,7 @@ impl AppState {
                 // wait on.
                 if let Some(path) = tab.path.clone() {
                     if let Some(encoding) = tab.encoding.as_deref().and_then(encoding::named) {
-                        self.encodings_wanted.insert(path.clone(), encoding);
+                        self.encodings_wanted.insert(path.clone(), encoding::Wanted { encoding, is_chosen: tab.is_encoding_chosen });
                     }
                     if tab.syntax.is_some() || !tab.indent.is_empty() {
                         self.choices_wanted.insert(path.clone(), (tab.syntax.clone(), tab.indent));

@@ -165,6 +165,20 @@ fn members(text: &str) -> Option<(Vec<Member>, usize)> {
 ///
 /// `text` has to have parsed as an object already; anything else is `None`.
 pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<String> {
+    with_its_breaks(text, |text| put_entry(text, name, value, doc))
+}
+
+/// Change a file whose lines all end as Windows ends them, and end those that
+/// are new in the same way.
+fn with_its_breaks(text: &str, change: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+    let plain = text.replace("\r\n", "\n");
+    match text.len() - plain.len() {
+        breaks if breaks > 0 && breaks == plain.matches('\n').count() => change(&plain).map(|out| out.replace('\n', "\r\n")),
+        _ => change(text),
+    }
+}
+
+fn put_entry(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<String> {
     let (members, close) = members(text)?;
     let mut out = text.to_string();
     // The last of two of one name, which is the one a reader goes by.
@@ -194,7 +208,7 @@ pub fn put(text: &str, name: &str, value: Option<&str>, doc: &str) -> Option<Str
             }
             out.replace_range(from..to, "");
             // And the one before it of the same name, which would answer now.
-            return put(&out, name, None, doc);
+            return put_entry(&out, name, None, doc);
         }
         (None, Some(value)) => {
             let at = text[..close].trim_end().len();
@@ -241,6 +255,10 @@ fn line_done(text: &str, at: usize) -> Option<usize> {
 /// what is new goes in after what comes before it in `wanted`, and every other
 /// byte is the user's own. `None` when it could not be done that way.
 pub fn put_list(text: &str, wanted: &[String]) -> Option<String> {
+    with_its_breaks(text, |text| put_items(text, wanted))
+}
+
+fn put_items(text: &str, wanted: &[String]) -> Option<String> {
     let mut out = text.to_string();
     let mut seen = std::collections::HashSet::new();
     let (held, _, close) = items(text)?;
@@ -311,6 +329,18 @@ pub fn from_str<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serde_j
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is written into a file of Windows ends its lines as the rest does.
+    #[test]
+    fn a_file_keeps_how_its_lines_end() {
+        let windows = |text: &str| text.replace('\n', "\r\n");
+        let text = "{\n  // mine\n  \"a\": 1\n}\n";
+        for (name, value) in [("b", Some("[\n    2\n  ]")), ("a", Some("2")), ("a", None)] {
+            assert_eq!(super::put(&windows(text), name, value, "says"), super::put(text, name, value, "says").as_deref().map(windows));
+        }
+        let (list, wanted) = ("[\n  \"b\", // why\n  \"c\"\n]\n", ["a", "b", "d"].map(String::from));
+        assert_eq!(super::put_list(&windows(list), &wanted), super::put_list(list, &wanted).as_deref().map(windows));
+    }
 
     #[test]
     fn comments_go_and_offsets_stay() {

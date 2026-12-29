@@ -72,7 +72,11 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     .color(theme.text),
             );
             ui.add_space(metrics.dialog_gap);
-            crate::ui::words::label(ui, egui::RichText::new(&dialog.message).color(theme.text_dim));
+            // A server may say any amount: the buttons stay in the window.
+            let tallest = ui.ctx().content_rect().height() * 0.4;
+            egui::ScrollArea::vertical().id_salt("message").max_height(tallest).min_scrolled_height(tallest).show(ui, |ui| {
+                crate::ui::words::label(ui, egui::RichText::new(&dialog.message).color(theme.text_dim));
+            });
 
             // The paths the question is about: one label each, so they are a
             // list to read down rather than a paragraph to pick apart. A size
@@ -223,6 +227,8 @@ mod tests {
         let listed = after(vec![dialog("Sure?", 200)]);
         assert!(tall > short + 50.0 && listed > short + 50.0, "{short} {tall} {listed}");
         assert_eq!(after(vec![dialog(&long, 0), dialog("Sure?", 0)]), short);
+        // However much there is to say, what answers it is in the window.
+        assert!(after(vec![dialog(&long.repeat(20), 200)]) < 700.0);
         assert_eq!(after(vec![dialog("Sure?", 0), dialog("Sure?", 200)]), listed);
     }
 }

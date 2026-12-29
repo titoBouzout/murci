@@ -10511,6 +10511,67 @@ na
         state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
     }
 
+    /// However low the window, the list leaves the line being typed in sight, and
+    /// stays on its side of it as typing leaves fewer names.
+    #[test]
+    fn a_list_never_covers_the_line_it_is_typed_in() {
+        for height in [120.0, 150.0, 200.0, 260.0, 400.0, 800.0] {
+            for line in [0, 3, 8, 14] {
+                let ctx = egui::Context::default();
+                let (mut state, w, tab) = with_a_file();
+                let doc = state.views[&tab].doc;
+                state.docs[doc].text = Rope::from_str(&"pr\n".repeat(16));
+                state.docs[doc].version += 1;
+                let draw = |state: &mut AppState| {
+                    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height)));
+                    let mut actions = Vec::new();
+                    let raw = egui::RawInput { screen_rect, ..Default::default() };
+                    let out = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                    for action in actions {
+                        state.apply(action, &w);
+                    }
+                    out.platform_output.ime.map(|ime| ime.cursor_rect)
+                };
+                draw(&mut state);
+                draw(&mut state);
+                let at = line * 3 + 2;
+                state.views.get_mut(&tab).unwrap().set_cursor(at, false);
+                draw(&mut state);
+                let request = complete(&mut state, tab, at);
+                let names = (0..30).map(|n| if n < 2 { format!("print{n}") } else { format!("pro{n}") });
+                let items = names.map(|name| completion(&name, &name)).collect();
+                state.apply(Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }, &w);
+                let id = egui::Id::unique(("completion", state.win().id.0));
+                let mut sides = Vec::new();
+                for typed in ["", "i"] {
+                    if !typed.is_empty() {
+                        state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+                    }
+                    let caret = (0..3).filter_map(|_| draw(&mut state)).last().expect("the caret is on screen");
+                    let (top, bottom) = (caret.top(), caret.bottom());
+                    let list = ctx.memory(|m| m.area_rect(id)).expect("a list is up");
+                    assert!(list.bottom() <= top + 1.0 || list.top() >= bottom - 1.0, "{height} {line} {typed:?}: {list:?} over {top}..{bottom}");
+                    sides.push(list.top() >= bottom - 1.0);
+                }
+                assert!(sides.windows(2).all(|pair| pair[0] == pair[1]), "{height} {line}: it changed sides");
+            }
+        }
+    }
+
+    /// A number is not the beginning of a name.
+    #[test]
+    fn a_number_opens_no_list() {
+        let (mut state, w, tab, doc) = able_file(Default::default());
+        for (before, typed, is_asked) in [("width: 1", "0", false), ("a1", "0", true), ("pri", "n", true)] {
+            state.docs[doc].text = Rope::from_str(before);
+            state.docs[doc].version += 1;
+            state.views.get_mut(&tab).unwrap().set_cursor(before.chars().count(), false);
+            state.asks.clear();
+            state.apply(Action::Edit { tab, op: EditOp::Insert(typed.into()) }, &w);
+            assert_eq!(asked(&state, Ask::Complete).is_some(), is_asked, "{before}{typed}");
+        }
+    }
+
     /// What is waited for is said until it is there, and no longer.
     #[test]
     fn the_status_line_waits_no_longer_than_the_answer() {
@@ -17764,7 +17825,7 @@ fn main(el: DOMElement)
         );
         let seps = crate::user::settings::DEFAULT_WORD_SEPARATORS;
         let found = occurrences(&rope, &view, mode, seps).unwrap();
-        view.set_carets(found);
+        view.gather(found.0, found.1);
         view.carets().iter().map(|c| c.range()).collect()
     }
 
@@ -20624,6 +20685,109 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
         (state, w, tab)
+    }
+
+    /// What it began on part of a word stays parts, also past one that is whole,
+    /// and the other way round.
+    #[test]
+    fn select_next_goes_on_as_it_began() {
+        for (text, mode, all) in [
+            ("foobar foo xfoo foo", Occurrence::Next, vec![(0, 3), (7, 10), (12, 15), (16, 19)]),
+            ("foo foobar foo", Occurrence::Next, vec![(0, 3), (11, 14)]),
+            ("foobar foo xfoo foo", Occurrence::Skip, vec![(16, 19)]),
+        ] {
+            let (mut state, w, tab) = holding(text);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(3) }]);
+            for _ in 0..3 {
+                state.apply(Action::SelectOccurrence { tab, mode }, &w);
+            }
+            let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
+            assert_eq!(carets, all, "{text:?} {mode:?}");
+        }
+    }
+
+    /// A line selected whole is indented also where it has no break to select
+    /// with it, and part of one gives way to the tab.
+    #[test]
+    fn tab_indents_a_line_selected_whole() {
+        for (from, to, wanted) in [(8, 11, "a\n    b\n    end"), (2, 7, "a\n        b\nend"), (9, 11, "a\n    b\ne   ")] {
+            let (mut state, w, tab) = holding("a\n    b\nend");
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: from, ..Caret::at(to) }]);
+            state.apply(Action::Edit { tab, op: EditOp::Indent }, &w);
+            assert_eq!(state.doc_of(tab).unwrap().text.to_string(), wanted);
+        }
+    }
+
+    /// Lines coming and going above what another view of the file shows leave it
+    /// showing the same ones, a folded block among them and an undo too.
+    #[test]
+    fn another_view_keeps_its_page_as_lines_come_and_go_above() {
+        for is_folded in [false, true] {
+            let text: String = (0..300).map(|n| format!("{}line {n}\n", if (11..15).contains(&n) { "  " } else { "" })).collect();
+            let (mut state, w, tab) = holding(&text);
+            state.apply(Action::CloneTab(0), &w);
+            let other = state.active_tab_id().unwrap();
+            let view = state.views.get_mut(&other).unwrap();
+            (view.rows, view.scroll_y) = (10, 100.5);
+            if is_folded {
+                state.apply(Action::Fold { tab: other, at: Some(text.find("line 10").unwrap()), how: tab::FoldOp::Fold }, &w);
+            }
+            let shown = |state: &AppState| {
+                let view = &state.views[&other];
+                (state.docs[view.doc].text.line(view.folds.to_doc(view.scroll_y as usize)).to_string(), view.scroll_y.fract())
+            };
+            let was = shown(&state);
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0), Caret { primary: false, ..Caret::at(20) }]);
+            for op in [EditOp::Paste("new\n".repeat(7)), EditOp::Newline, EditOp::DeleteLines, EditOp::Insert("x".into())] {
+                state.apply(Action::Edit { tab, op }, &w);
+                assert_eq!(shown(&state), was, "folded: {is_folded}");
+            }
+            for _ in 0..4 {
+                state.apply(Action::Undo { tab }, &w);
+                assert_eq!(shown(&state), was, "undone, folded: {is_folded}");
+            }
+            // Right above the page, and what it starts with taken away.
+            let top = state.docs[state.views[&other].doc].text.to_string().find(&was.0).unwrap();
+            state.views.get_mut(&tab).unwrap().set_cursor(top, false);
+            state.apply(Action::Edit { tab, op: EditOp::Paste("new\n".into()) }, &w);
+            assert_eq!(shown(&state), was);
+        }
+    }
+
+    /// Going to a place in a file goes there in the view of it in front, not in
+    /// the first of its tabs.
+    #[test]
+    fn a_place_is_gone_to_in_the_view_in_front() {
+        let (mut state, w, first) = with_a_file();
+        let path = state.doc_of(first).unwrap().path.clone().unwrap();
+        state.apply(Action::CloneTab(state.win().active_tab.unwrap()), &w);
+        let second = state.active_tab_id().unwrap();
+        assert_ne!(first, second);
+        let was = state.views[&first].cursor();
+        state.apply(Action::RevealLocation { path: path.clone(), line: 0, col: 3, utf16: false, from: None }, &w);
+        assert_eq!((state.active_tab_id(), state.views[&second].cursor(), state.views[&first].cursor()), (Some(second), 3, was));
+        state.apply(Action::OpenPath(path), &w);
+        assert_eq!(state.active_tab_id(), Some(second));
+    }
+
+    /// One step out is one tab stop, whatever mix of blanks makes it.
+    #[test]
+    fn outdent_takes_a_whole_level() {
+        for (text, wanted) in [(" \tx", "x"), ("\t\tx", "\tx"), ("  \t  x", "  x"), ("    \tx", "\tx"), ("x", "x")] {
+            let (mut state, w, tab) = holding(text);
+            state.apply(Action::Edit { tab, op: EditOp::Outdent }, &w);
+            assert_eq!(state.doc_of(tab).unwrap().text.to_string(), wanted, "{text:?}");
+        }
+    }
+
+    /// What a tab is called may be no name for a file.
+    #[test]
+    fn a_name_to_save_under_is_one_a_disk_takes() {
+        for (label, name) in [("Find: a/b*", "Find a b"), ("two\nlines\u{1b}", "two lines"), (".", "untitled"), ("notes", "notes")] {
+            let mut doc = Document::new(None, Rope::new());
+            doc.label = Some(label.into());
+            assert_eq!(doc.file_name(), name);
+        }
     }
 
     /// Round and round, a selection is never grown into the match beside it.
