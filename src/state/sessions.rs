@@ -182,6 +182,7 @@ impl AppState {
                     index,
                     session::TabSession {
                         path: doc.path.clone(),
+                        is_held: doc.is_held,
                         encoding: doc.encoding.map(|e| e.name().to_string()),
                         is_encoding_chosen: doc.chosen.encoding,
                         syntax: doc.syntax_choice.as_ref().filter(|_| doc.chosen.syntax).map(|s| s.to_string()),
@@ -216,7 +217,7 @@ impl AppState {
             for (doc, hidden) in self.session_unsaved(results) {
                 let Some(document) = self.docs.get(doc) else { continue };
                 let text = document.text.clone();
-                if document.path.is_none() || text.len_bytes() > session::MAX_UNSAVED {
+                if text.len_bytes() > session::MAX_UNSAVED {
                     continue;
                 }
                 written.push((
@@ -253,6 +254,7 @@ impl AppState {
                     disk: self.restoring.get(path).and_then(|unsaved| unsaved.disk),
                     view: self.reopening.get(&(win.id, path.clone())).map(|reopening| reopening.view.clone()).unwrap_or_default(),
                     is_pinned: self.reopening.get(&(win.id, path.clone())).is_some_and(|reopening| reopening.is_pinned),
+                    is_held: self.reopening.get(&(win.id, path.clone())).is_some_and(|reopening| reopening.is_held),
                     ..session::TabSession::default()
                 },
             ));
@@ -629,7 +631,7 @@ impl AppState {
                         self.senders.insert(path.clone(), sender);
                     }
                     // Two tabs of one window onto one file come back as one, the first.
-                    self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None, is_pinned: tab.is_pinned });
+                    self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None, is_pinned: tab.is_pinned, is_held: tab.is_held });
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
                 match tab.text {
@@ -761,6 +763,7 @@ impl AppState {
             asked: std::sync::Arc::default(),
             resume: None,
             then_replace: false,
+            unsaved: Vec::new(),
         };
         // No grab, for the reason a find-files tab takes none.
         let shelf = self.find_shelf(&find, search.query.clone(), search.replacement, false, false);

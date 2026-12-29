@@ -401,6 +401,7 @@ impl AppState {
             asked: std::sync::Arc::default(),
             resume: None,
             then_replace: false,
+            unsaved: Vec::new(),
         };
         // Ctrl+F on the tab that is already asking this is the caret going
         // back into the field, not a second tab: the chord is pressed far more
@@ -463,8 +464,8 @@ impl AppState {
         running: bool,
     ) -> shelf::Shelf {
         let message = match running {
-            true => format!("looking through {}…", self.scope_words(&find.roots)),
-            false => format!("in {}", self.scope_words(&find.roots)),
+            true => format!("looking through {}…", self.searched_words(find)),
+            false => format!("in {}", self.searched_words(find)),
         };
         // Case, then the search, then the thing that rewrites files — on the
         // replacement's own row, and never the answer the keyboard starts on:
@@ -520,6 +521,34 @@ impl AppState {
             busy: running,
             history: None,
         }
+    }
+
+    /// Where a search in files looks, as words.
+    fn searched_words(&self, find: &shelf::Find) -> String {
+        match find.reach.tabs {
+            true => "the open tabs".to_string(),
+            false => self.scope_words(&find.roots),
+        }
+    }
+
+    /// What the tabs of every window show that can be searched, and what each is
+    /// called: its path, or a name nothing else here has.
+    fn open_in_tabs(&self) -> Vec<(PathBuf, DocId)> {
+        let mut found: Vec<(PathBuf, DocId)> = Vec::new();
+        for tab in self.windows.iter().flat_map(|win| &win.tabs) {
+            let Some(id) = self.views.get(&tab.id).map(|view| view.doc) else { continue };
+            let Some(doc) = self.docs.get(id).filter(|doc| doc.path.is_some() || doc.is_untitled()) else { continue };
+            if found.iter().any(|(_, known)| *known == id) {
+                continue;
+            }
+            let called = doc.title();
+            let names = std::iter::once(called.clone()).chain((2..).map(|n| format!("{called} ({n})"))).map(PathBuf::from);
+            let is_free = |name: &PathBuf| !found.iter().any(|(known, _)| known == name);
+            if let Some(name) = doc.path.clone().or_else(|| names.into_iter().find(is_free)) {
+                found.push((name, id));
+            }
+        }
+        found
     }
 
     /// Say the row again from what the shelf now holds, keeping what is typed
@@ -595,7 +624,7 @@ impl AppState {
             self.set_status(format!("which files: {error}"));
             return;
         }
-        if roots.is_empty() {
+        if roots.is_empty() && !find.reach.tabs {
             // Nowhere to look is a question, not a refusal — the same answer
             // find-files gives: ask which folder, and search it when it lands.
             self.apply(Action::AskForFolder(Box::new(Action::RunShelf { view })), w);
@@ -603,6 +632,7 @@ impl AppState {
         }
         self.search_generation += 1;
         let generation = self.search_generation;
+        let tabs = if find.reach.tabs { self.open_in_tabs() } else { Vec::new() };
         // A channel per run: replacing the last one's sender wakes a walk that
         // was waiting to be told whether to go on, and it ends.
         let (resume, resumed) = crossbeam_channel::unbounded();
@@ -612,6 +642,7 @@ impl AppState {
             files: 0,
             resume: Some(resume),
             then_replace: false,
+            unsaved: tabs.iter().filter(|(name, _)| name.is_relative()).cloned().collect(),
             ..find
         };
         // Asking supersedes: the walk still out there is told to stop rather
@@ -632,8 +663,8 @@ impl AppState {
         let surfaced = last.map_or(0, |last| self.drop_links(*last, true, w));
         self.empty_answer_tab(view, find_title(&query));
         let scope = match find.include.trim() {
-            "" => self.scope_words(&find.roots),
-            include => format!("{}, files {include}", self.scope_words(&find.roots)),
+            "" => self.searched_words(&find),
+            include => format!("{}, files {include}", self.searched_words(&find)),
         };
         // Names of files are a plain list, as Find Files Named gives: there is
         // no line of theirs to show.
@@ -665,6 +696,7 @@ impl AppState {
             .docs
             .values()
             .filter_map(|doc| Some((doc.path.clone()?, doc.text.clone())))
+            .chain(find.unsaved.iter().filter_map(|(name, doc)| Some((name.clone(), self.docs.get(*doc)?.text.clone()))))
             .collect();
         w.fs.search(crate::workers::fs::Search {
             roots,
@@ -677,6 +709,7 @@ impl AppState {
             ignore: if find.reach.skip_list { self.find_settings.ignore.clone() } else { Vec::new() },
             reach: find.reach,
             include: find.include.clone(),
+            only: find.reach.tabs.then(|| tabs.into_iter().map(|(name, _)| name).collect()),
             open,
             generation,
             asked: std::sync::Arc::downgrade(&find.asked),
@@ -737,9 +770,11 @@ impl AppState {
             self.follow_views(None, doc_id, &[head]);
         }
         // A file that is open is already the buffer its lines are in.
+        let unsaved = self.shelves.get(&view).and_then(|s| s.find()).map(|find| find.unsaved.clone()).unwrap_or_default();
         for file in &files {
-            if let Some(doc) = self.doc_by_path(&file.path) {
-                self.link_doc(doc);
+            let is_it = |(name, _): &&(PathBuf, DocId)| *name == file.path;
+            if let Some(doc) = self.doc_by_path(&file.path).or_else(|| unsaved.iter().find(is_it).map(|(_, doc)| *doc)) {
+                self.link_doc_as(doc, &file.path);
             }
         }
         let then_replace = match self.shelves.get_mut(&view).map(|s| &mut s.kind) {
@@ -1115,5 +1150,52 @@ mod tests {
             assert_ne!(next, view);
             assert_eq!(ticked(&state, next), now, "{choice:?}");
         }
+    }
+
+    /// With Open tabs ticked what is in a tab is searched, saved or never, and no
+    /// folder; what is typed in the results lands in the buffer it is from.
+    #[test]
+    fn the_open_tabs_are_searched_alone() {
+        let root = crate::testing::temp_path("open-tabs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("closed.txt"), "needle on the disk\n").unwrap();
+        let (mut state, w, rx, view) = searching(&[], "needle");
+        for text in ["a needle\n", "x\nthe needle\n", "nothing\n"] {
+            state.apply(Action::NewFile, &w);
+            let tab = state.active_tab_id().unwrap();
+            state.apply(Action::Edit { tab, op: EditOp::Paste(text.into()) }, &w);
+        }
+        state.apply(Action::FileLoaded { path: root.join("open.rs"), text: "needle in a file\n".into(), disk: None }, &w);
+        let index = state.win().tabs.iter().position(|tab| tab.id == view).unwrap();
+        state.apply(Action::SelectTab(index), &w);
+        state.apply(Action::ToggleChoice { view, choice: shelf::Choice::Tabs }, &w);
+        settle(&mut state, &w, &rx, view);
+        let results = state.views[&view].doc;
+        let said = |state: &AppState| state.docs[results].text.to_string();
+        let text = said(&state);
+        assert!(text.starts_with("3 matches in 3 files\n") && !text.contains("disk"), "{text}");
+        assert!(state.shelves[&view].message.contains("the open tabs"));
+
+        // Typed in the results of the second one.
+        let at = text[..text.find("the needle").unwrap()].chars().count();
+        state.views.get_mut(&view).unwrap().set_carets(vec![Caret::at(at)]);
+        state.apply(Action::Edit { tab: view, op: EditOp::Insert("Z".into()) }, &w);
+        assert!(said(&state).contains("Zthe needle"), "{}", said(&state));
+        let holds = |state: &AppState, text: &str| state.win().tabs.iter().filter(|tab| tab.id != view).any(|tab| state.doc_of(tab.id).is_some_and(|doc| doc.text == text));
+        assert!(holds(&state, "x\nZthe needle\n"));
+
+        // And gone to, in its tab.
+        state.open_found(view, &w);
+        let front = state.active_tab_id().unwrap();
+        assert_ne!(front, view);
+        assert_eq!(state.doc_of(front).unwrap().text.to_string(), "x\nZthe needle\n");
+        assert_eq!(state.views[&front].cursor(), 3);
+
+        // Only the files asked for.
+        state.apply(Action::SetShelfInclude { view, text: "*.rs".into() }, &w);
+        state.apply(Action::RunShelf { view }, &w);
+        settle(&mut state, &w, &rx, view);
+        assert!(said(&state).starts_with("1 match in 1 file\n"), "{}", said(&state));
+        crate::workers::delete::dir_all(&root).unwrap();
     }
 }

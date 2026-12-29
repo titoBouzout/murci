@@ -14,6 +14,7 @@
 //! and it never asks the state for anything but that one lookup.
 
 use crate::keymap::command::{Command, Target};
+use crate::state::needle::Matching;
 use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::shelf::Row;
@@ -255,8 +256,11 @@ fn field(
     // A field is a line of text typed onto the scheme's page, in its colours,
     // so a pattern's colours read on any scheme.
     let page = state.scheme().globals();
+    // What a replacement says of the groups of the pattern beside it.
+    let how = shelf.find().map(|f| f.how).or(shelf.buffer().map(|b| b.how)).filter(|how| how.regex && which == Which::Replacement);
     let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
         let mut job = match regex {
+            _ if how.is_some_and(|_| text.as_str().contains(['$', '\\'])) => replacement(state, ui, how.unwrap_or_default(), shelf.query(), text.as_str(), size),
             true => pattern(state, text.as_str(), size),
             false => {
                 let mut job = egui::text::LayoutJob::default();
@@ -440,6 +444,37 @@ fn pattern(state: &AppState, text: &str, size: f32) -> egui::text::LayoutJob {
         };
         put(&run, color);
     }
+    job
+}
+
+/// A replacement with its groups and its escapes in the colours they have in the
+/// pattern. A group the pattern has not is left as text.
+fn replacement(state: &AppState, ui: &egui::Ui, how: Matching, query: &str, text: &str, size: f32) -> egui::text::LayoutJob {
+    type Marks = Vec<(std::ops::Range<usize>, bool)>;
+    let colors = state.scheme();
+    let literal = colors.globals().foreground;
+    let escape = colors.of_named("constant").unwrap_or(literal);
+    let group = colors.of_named("keyword").unwrap_or(state.theme().accent);
+    // Asked every frame, and the pattern is compiled to answer it.
+    let key = egui::Id::unique(("replacement marks", ui.ctx().viewport_id()));
+    let asked = (how, query.to_string(), text.to_string());
+    let known = ui.data(|d| d.get_temp::<((Matching, String, String), Marks)>(key)).filter(|(of, _)| *of == asked);
+    let marks = known.map(|(_, marks)| marks).unwrap_or_else(|| {
+        let pattern = crate::state::needle::Pattern::new(query, how, &state.settings().word_separators);
+        let marks = pattern.map(|pattern| pattern.replacement_marks(text)).unwrap_or_default();
+        ui.data_mut(|d| d.insert_temp(key, (asked, marks.clone())));
+        marks
+    });
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(size);
+    let mut put = |run: &str, color| job.append(run, 0.0, egui::TextFormat::simple(font.clone(), color));
+    let mut at = 0;
+    for (mark, is_group) in marks {
+        put(&text[at..mark.start], literal);
+        put(&text[mark.clone()], if is_group { group } else { escape });
+        at = mark.end;
+    }
+    put(&text[at..], literal);
     job
 }
 

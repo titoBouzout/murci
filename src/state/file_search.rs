@@ -902,6 +902,7 @@ pub(super) fn chosen(choice: shelf::Choice, how: &needle::Matching, looks: Optio
         shelf::Choice::Hidden => reach.hidden,
         shelf::Choice::Minified => reach.minified.unwrap_or(search_minified),
         shelf::Choice::Links => reach.links,
+        shelf::Choice::Tabs => reach.tabs,
     }
 }
 
@@ -951,6 +952,7 @@ impl AppState {
             shelf::Choice::Hidden => reach.hidden = !reach.hidden,
             shelf::Choice::Minified => reach.minified = Some(!reach.minified.unwrap_or(preferred)),
             shelf::Choice::Links => reach.links = !reach.links,
+            shelf::Choice::Tabs => reach.tabs = !reach.tabs,
             shelf::Choice::Lines | shelf::Choice::AnyAccent => {}
         }
         self.search_without = find.without;

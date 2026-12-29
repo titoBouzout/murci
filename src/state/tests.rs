@@ -21333,3 +21333,59 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         assert!(pump(&mut state, &w, &rx, |state| names(state) == ["a.txt", "b.rs", "c.rs"]), "{:?}", names(&state));
         let _ = crate::workers::delete::dir_all(&root);
     }
+
+/// Told of a write to a file that is not followed, the text stays, until it is
+/// asked for or followed again; and the session says so.
+#[test]
+fn a_file_that_is_not_followed_stays_as_it_is() {
+    let root = crate::testing::temp_path("not-followed");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = ["held.log", "other.txt"].map(|name| root.join(name));
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    for path in &paths {
+        std::fs::write(path, "one\n").unwrap();
+        state.apply(Action::OpenPath(path.clone()), &w);
+    }
+    let text = |state: &AppState, path: &Path| state.doc_by_path(path).map(|doc| state.docs[doc].text.to_string()).unwrap_or_default();
+    assert!(pump(&mut state, &w, &rx, |state| paths.iter().all(|path| text(state, path) == "one\n")));
+    let index = state.windows()[0].tabs.iter().position(|tab| state.doc_of(tab.id).unwrap().path.as_ref() == Some(&paths[0])).unwrap();
+    let command = Command::ToggleFollowFile;
+    let target = Target::Tab(index);
+    assert_eq!(command.caption_for(&state, &target).as_deref(), Some("Stop Following Changes on Disk"));
+    state.apply(command.to_action_for(&state, &target).unwrap(), &w);
+    let written = |state: &mut AppState, said: &str| {
+        paths.iter().for_each(|path| std::fs::write(path, said).unwrap());
+        state.apply(Action::FsChanged(paths.iter().map(|path| (path.clone(), crate::workers::lsp::Touch::Changed)).collect()), &w);
+    };
+    written(&mut state, "two\n");
+    assert!(pump(&mut state, &w, &rx, |state| text(state, &paths[1]) == "two\n"));
+    assert_eq!(text(&state, &paths[0]), "one\n");
+    let session = state.session();
+    assert_eq!(session.tabs.iter().map(|tab| tab.is_held).collect::<Vec<_>>(), [0, 1].map(|at| at == index));
+    // Asked for, it is read.
+    state.apply(Action::ReloadTab(index), &w);
+    assert!(pump(&mut state, &w, &rx, |state| text(state, &paths[0]) == "two\n"));
+    written(&mut state, "three\n");
+    state.apply(command.to_action_for(&state, &target).unwrap(), &w);
+    assert!(pump(&mut state, &w, &rx, |state| paths.iter().all(|path| text(state, path) == "three\n")));
+
+    let (w, rx) = Workers::new();
+    let mut again = AppState::default();
+    again.apply(Action::RestoreSession(Box::new(session)), &w);
+    assert!(pump(&mut again, &w, &rx, |state| state.windows()[0].tabs.len() == 2));
+    assert!(again.docs[again.doc_by_path(&paths[0]).unwrap()].is_held);
+    assert!(!again.docs[again.doc_by_path(&paths[1]).unwrap()].is_held);
+    let _ = crate::workers::delete::dir_all(&root);
+}
+
+#[test]
+fn everything_is_drawn_at_the_zoom_of_the_size_the_desktop_has_text() {
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    assert_eq!(state.zoom(), 1.0);
+    state.apply(Action::SystemTextScale(1.25), &w);
+    assert_eq!((state.zoom(), state.settings().zoom), (1.25, 1.0), "and nothing of it goes to the settings");
+    state.apply(Action::SetZoom(2.0), &w);
+    assert_eq!(state.zoom(), 2.5);
+}

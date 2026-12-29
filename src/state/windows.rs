@@ -34,6 +34,10 @@ impl AppState {
             let reopening = self.reopening.remove(&(self.window, path));
             was_at = reopening.as_ref().and_then(|reopening| reopening.at);
             is_pinned = reopening.as_ref().is_some_and(|reopening| reopening.is_pinned);
+            let is_held = reopening.as_ref().is_some_and(|reopening| reopening.is_held);
+            if let Some(doc) = self.docs.get_mut(doc).filter(|_| is_held) {
+                doc.is_held = true;
+            }
             if let Some(session) = reopening.map(|reopening| reopening.view).or(remembered)
                 && let Some(document) = self.docs.get(doc)
             {

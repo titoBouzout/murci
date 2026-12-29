@@ -627,6 +627,8 @@ pub enum Command {
     IgnoreRule,
     /// Stop checking the prose in this file, or start again.
     ToggleFileChecked,
+    /// Read what other programs write to this file, or leave the text as it is.
+    ToggleFollowFile,
     /// Stop checking every file coloured by this one's syntax, or start
     /// again: the entry in `syntaxes` in `language-tool.json`, which is what
     /// says a language is worth reading the prose of at all.
@@ -768,6 +770,9 @@ pub enum Command {
     /// A file of its own because it is the half a person tunes while they are
     /// working, and the other half is about the window around it.
     OpenEditorSettings,
+    /// The two again, of this system alone.
+    OpenOsSettings,
+    OpenOsEditorSettings,
     /// Open `theme.json`: every padding and margin in the interface.
     OpenTheme,
     /// Open `colors.json`: what the interface is drawn in, every colour of it
@@ -1166,6 +1171,7 @@ impl Command {
             ("Ignore Word".into(), Command::IgnoreWord),
             ("Ignore Rule".into(), Command::IgnoreRule),
             ("Check This File".into(), Command::ToggleFileChecked),
+            ("Follow This File When It Changes on Disk".into(), Command::ToggleFollowFile),
             ("Check This Syntax".into(), Command::ToggleSyntaxChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Go To Line…".into(), Command::GotoLinePrompt),
@@ -1392,6 +1398,8 @@ impl Command {
             ("Settings…".into(), Command::Settings),
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
+            (format!("Edit Settings ({})…", crate::user::OS_NAME), Command::OpenOsSettings),
+            (format!("Edit Editor Settings ({})…", crate::user::OS_NAME), Command::OpenOsEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
             ("Edit Window Colors…".into(), Command::OpenColors),
             ("Edit Window Colors (Light)…".into(), Command::OpenColorsLight),
@@ -1503,6 +1511,10 @@ impl Command {
                 _ => vec![state.win().active_tab_id()?],
             };
             return Some(if state.are_pinned(&tabs) { "Unpin" } else { "Pin" }.into());
+        }
+        if *self == Command::ToggleFollowFile {
+            let Some(Action::ToggleFollowFile(doc)) = self.to_action_for(state, target) else { return None };
+            return Some(if state.docs.get(doc)?.is_held { "Follow Changes on Disk" } else { "Stop Following Changes on Disk" }.into());
         }
         let view = match target {
             // The view that was clicked, which is not always the one that had
@@ -1997,6 +2009,7 @@ impl Command {
             "ignore_word" => Command::IgnoreWord,
             "ignore_rule" => Command::IgnoreRule,
             "toggle_file_checked" | "skip_file" => Command::ToggleFileChecked,
+            "toggle_follow_file" => Command::ToggleFollowFile,
             "toggle_syntax_checked" | "skip_syntax" => Command::ToggleSyntaxChecked,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "indent_using_tabs" => Command::SetIndent { tabs: true },
@@ -2135,6 +2148,8 @@ impl Command {
             "acknowledgements" => Command::Acknowledgements,
             "open_settings" => Command::OpenSettings,
             "open_editor_settings" => Command::OpenEditorSettings,
+            "open_os_settings" => Command::OpenOsSettings,
+            "open_os_editor_settings" => Command::OpenOsEditorSettings,
             "open_theme" => Command::OpenTheme,
             "open_colors" | "open_colours" => Command::OpenColors,
             "open_colors_light" | "open_colours_light" => Command::OpenColorsLight,
@@ -3095,6 +3110,7 @@ impl Command {
                 Action::IgnoreRule { view, at }
             }
             Command::ToggleFileChecked => Action::ToggleFileChecked { view: view? },
+            Command::ToggleFollowFile => Action::ToggleFollowFile(state.views.get(&view?).map(|view| view.doc).filter(|doc| state.docs.get(*doc).is_some_and(|doc| doc.path.is_some()))?),
             Command::ToggleSyntaxChecked => Action::ToggleSyntaxChecked { view: view? },
             Command::SkipScope => {
                 let view = view?;
@@ -3292,6 +3308,8 @@ impl Command {
             Command::Settings => Action::OpenSettings,
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
             Command::OpenEditorSettings => Action::OpenUserFile(crate::user::EDITOR),
+            Command::OpenOsSettings => Action::OpenUserFile(crate::user::SETTINGS_OS),
+            Command::OpenOsEditorSettings => Action::OpenUserFile(crate::user::EDITOR_OS),
             Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
             Command::OpenColors => Action::OpenUserFile(crate::user::COLORS),
             Command::OpenColorsLight => Action::OpenUserFile(crate::user::COLORS_LIGHT),

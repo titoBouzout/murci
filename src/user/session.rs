@@ -274,6 +274,9 @@ pub struct TabSession {
     pub path: Option<PathBuf>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_pinned: bool,
+    /// Its file is not followed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_held: bool,
     /// What the file is read and written in, when it is not UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
@@ -803,7 +806,7 @@ mod tests {
             query: r"a\nb".into(),
             how: Matching { case: true, whole_word: true, regex: true, lines: true, any_accent: true },
             without: true,
-            reach: Reach { gitignore: false, skip_list: false, hidden: false, minified: Some(true), links: true },
+            reach: Reach { gitignore: false, skip_list: false, hidden: false, minified: Some(true), links: true, tabs: true },
             ..Default::default()
         };
         let written = serde_json::to_string(&search).unwrap();

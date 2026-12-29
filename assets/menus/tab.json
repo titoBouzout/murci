@@ -23,5 +23,6 @@
   { "caption": "Compare With Saved", "command": "compare_with_disk" },
   { "caption": "-" },
   { "caption": "Git Revert", "command": "git_revert" },
-  { "caption": "Revert", "command": "revert" }
+  { "caption": "Revert", "command": "revert" },
+  { "caption": "{action}", "command": "toggle_follow_file" }
 ]

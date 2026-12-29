@@ -1,0 +1,9 @@
+[
+  // The wheel with ⌘ scrolls, as everywhere on a Mac.
+  { "keys": "primary+wheelup", "command": "none" },
+  { "keys": "primary+wheeldown", "command": "none" },
+
+  // Two fingers on the trackpad.
+  { "keys": "pinchout", "command": "adjust_zoom", "args": { "delta": 0.1 } },
+  { "keys": "pinchin", "command": "adjust_zoom", "args": { "delta": -0.1 } }
+]

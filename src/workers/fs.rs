@@ -3065,6 +3065,9 @@ pub struct Search {
     pub reach: Reach,
     /// Which files are looked in: [`Included`].
     pub include: String,
+    /// These and no others, in this order: what is open in tabs, by the names
+    /// `open` has them under.
+    pub only: Option<Vec<PathBuf>>,
     /// The open documents under the roots, by path. Searched in place of their
     /// files, so the answer is the text the user has, saved or not — and the
     /// lines written back land where they were found.
@@ -3089,6 +3092,7 @@ fn search(search: Search, actions: Sender<Action>) {
         ignore,
         reach,
         include,
+        only,
         open,
         generation,
         asked,
@@ -3132,8 +3136,19 @@ fn search(search: Search, actions: Sender<Action>) {
         let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
         let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
         scope.spawn({
-            let (roots, ignore, include, current) = (&roots, &ignore, &include, &current);
+            let (roots, ignore, include, only, current) = (&roots, &ignore, &include, &only, &current);
             move || {
+                if let Some(only) = only {
+                    // A glob is of the folder searched that a file is in, or of its own.
+                    let folder = |path: &'_ PathBuf| roots.iter().find(|root| path.starts_with(root)).cloned().or_else(|| path.parent().map(Path::to_path_buf));
+                    let is_included = |path: &&PathBuf| Included::new(include, &folder(path).unwrap_or_default()).is_ok_and(|included| included.has(path));
+                    for file in only.iter().filter(is_included).cloned().enumerate() {
+                        if !current() || named.send(file).is_err() {
+                            return;
+                        }
+                    }
+                    return;
+                }
                 // Canonical, as the editor names an open file: a hit is linked
                 // to the buffer of that name.
                 let files = roots.iter().flat_map(|root| {
@@ -5275,6 +5290,7 @@ mod tests {
             ignore: vec!["skipped".into()],
             reach: Reach::default(),
             include: String::new(),
+            only: None,
             open,
             generation: 1,
             asked: Arc::downgrade(&asked),
@@ -5584,6 +5600,7 @@ mod resolve_tests {
             limits: crate::user::find::Find::default().limits(None),
                     ignore: ignore.clone(),
                     include: String::new(),
+                    only: None,
                     open: Default::default(),
                     generation: 1,
                     asked: Arc::downgrade(&asked),

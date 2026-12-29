@@ -77,13 +77,19 @@ impl AppState {
     /// found lines in it: every tab of results showing those lines links them
     /// to it, and holds it open in a view of its own.
     pub(super) fn link_doc(&mut self, doc: DocId) {
-        let Some((path, text)) = self.docs.get(doc).and_then(|d| Some((d.path.clone()?, d.text.clone()))) else {
-            return;
-        };
-        for id in self.results_where(|linked| linked.waits_for(&path)) {
+        if let Some(path) = self.docs.get(doc).and_then(|doc| doc.path.clone()) {
+            self.link_doc_as(doc, &path);
+        }
+    }
+
+    /// The same for what a search called `path`: a buffer without a file has
+    /// only the name the search gave it.
+    pub(super) fn link_doc_as(&mut self, doc: DocId, path: &Path) {
+        let Some(text) = self.docs.get(doc).map(|doc| doc.text.clone()) else { return };
+        for id in self.results_where(|linked| linked.waits_for(path)) {
             let Some(mut linked) = self.docs.get_mut(id).and_then(|d| d.linked.take()) else { continue };
             let tab = self.docs[id].text.clone();
-            let edits = linked.link(doc, &path, &text, &tab);
+            let edits = linked.link(doc, path, &text, &tab);
             if let std::collections::hash_map::Entry::Vacant(slot) = linked.views.entry(doc) {
                 let view = self.next_tab();
                 self.views.insert(view, self.new_view(doc));
@@ -114,7 +120,8 @@ impl AppState {
     /// Open files a tab of results needs, in views no tab shows. Each is
     /// claimed and read like any file; `FileLoaded` links it.
     pub(super) fn open_for_links(&mut self, results: DocId, paths: Vec<PathBuf>, w: &Workers) {
-        for path in paths {
+        // One without a file was in a buffer that is gone.
+        for path in paths.into_iter().filter(|path| path.is_absolute()) {
             if let Some(linked) = self.docs.get_mut(results).and_then(|d| d.linked.as_mut()) {
                 linked.requested.insert(path.clone());
             }
@@ -802,11 +809,34 @@ impl AppState {
             self.set_status("not on a line of a file");
             return;
         }
+        let unsaved = self.shelves.get(&view).and_then(|s| s.find()).map(|find| find.unsaved.clone()).unwrap_or_default();
         for (path, line, col) in places {
+            if path.is_relative() {
+                let doc = unsaved.iter().find(|(name, _)| *name == path).map(|(_, doc)| *doc);
+                self.show_unsaved(doc, (line, col), w);
+                continue;
+            }
             self.apply(
                 Action::RevealLocation { path, line, col, utf16: false, from: None },
                 w,
             );
         }
+    }
+
+    /// Go to a place in a buffer without a file, in the tab it is in.
+    fn show_unsaved(&mut self, doc: Option<DocId>, (line, col): (usize, usize), w: &Workers) {
+        let shows = |tab: &Tab| doc.is_some() && self.views.get(&tab.id).map(|view| view.doc) == doc;
+        let found = self.windows.iter().find_map(|win| Some((win.id, win.tabs.iter().position(shows)?)));
+        let Some((window, index)) = found else { return self.set_status("that one is closed, and was never saved") };
+        if window != self.window {
+            self.window = window;
+            self.should_raise = Some(window);
+        }
+        self.select_tab(index, w);
+        let Some(tab) = self.active_tab_id() else { return };
+        let Some(text) = self.doc_of(tab).map(|doc| &doc.text) else { return };
+        let start = text.line_to_char(line.min(text.len_lines().saturating_sub(1)));
+        let pos = (start + col).min(text.len_chars());
+        self.apply(Action::PlaceCursor { tab, pos, extend: false }, w);
     }
 }

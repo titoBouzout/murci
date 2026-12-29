@@ -408,7 +408,8 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
 
 - `settings/`: `settings.json` (the application: zoom, sidebar side, pointer,
   window) and `editor.json` (the code: font, font size, wrap, minimap, caret,
-  color scheme) — one struct, two files; plus `lsp.json`, `language-tool.json`
+  color scheme) — one struct, two files, each followed by the one of this system
+  (`settings-linux.json`, `editor-macos.json`, …), where what it names is written back; plus `lsp.json`, `language-tool.json`
   with `language-tool-ignore.json` (the words it accepts), `git.json` (argv per Git-menu operation), `find.json` (what find-in-files
   skips and shows), `format.json` (formatters, then the language server), `external.json` (where every server and tool is downloaded from).
 - `theme/`: `theme.json` (every gap and size), `colors.json` (every

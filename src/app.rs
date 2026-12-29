@@ -159,6 +159,8 @@ impl App {
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
             o.quit_shortcuts.clear();
+            // Nor a wheel: one nothing is bound to scrolls, whatever is held.
+            o.input_options.zoom_modifier = egui::Modifiers::NONE;
         });
 
         let mut app = App {
@@ -181,6 +183,10 @@ impl App {
             away: None,
         };
 
+        #[cfg(windows)]
+        if let Some(scale) = on_windows::text_scale() {
+            app.state.apply(Action::SystemTextScale(scale), &app.workers);
+        }
         // The user's maps, layered over the built-in ones.
         app.state.load_settings(settings, &app.workers);
 
@@ -558,11 +564,6 @@ fn scrolling(ctx: &egui::Context, state: &AppState) {
             let egui::Event::MouseWheel { unit, delta: d, modifiers, .. } = event else {
                 continue;
             };
-            // With the zoom modifier down this is not a scroll at all, and
-            // egui hands it to the zoom instead. Leave it there.
-            if modifiers.command {
-                continue;
-            }
             let mut d = match unit {
                 egui::MouseWheelUnit::Point => *d,
                 egui::MouseWheelUnit::Line => *d * per_line,
@@ -824,9 +825,9 @@ impl eframe::App for App {
 
         // Which look to wear, before anything is dressed in one.
         #[cfg(target_os = "linux")]
-        if state.follows_system() && !*is_listening {
+        if (state.follows_system() || wayland) && !*is_listening {
             *is_listening = true;
-            crate::workers::appearance::follow(workers.actions.clone());
+            crate::workers::appearance::follow(workers.actions.clone(), wayland);
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1126,9 +1127,9 @@ impl eframe::App for App {
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).
-        if state.settings().zoom != *applied_zoom {
-            *applied_zoom = state.settings().zoom;
-            ctx.set_zoom_factor(state.settings().zoom);
+        if state.zoom() != *applied_zoom {
+            *applied_zoom = state.zoom();
+            ctx.set_zoom_factor(state.zoom());
         }
 
         // And the font, for exactly the same reason: naming one rebuilds the

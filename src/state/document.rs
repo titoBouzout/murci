@@ -966,6 +966,9 @@ pub struct Chosen {
 
 pub struct Document {
     pub path: Option<PathBuf>,
+    /// What another program writes to its file is not read, until it is asked
+    /// for or followed again.
+    pub is_held: bool,
     /// What to call it when there is no file to name it after.
     pub label: Option<String>,
     pub text: Rope,
@@ -1208,6 +1211,7 @@ impl Document {
             .map(Language::from_path)
             .unwrap_or(Language::PlainText);
         Document {
+            is_held: false,
             path,
             label: None,
             text,

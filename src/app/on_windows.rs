@@ -19,6 +19,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_PAINT, WS_CAPTION,
 };
 
+/// How much larger than usual text is asked to be, in the settings of Windows
+/// for seeing better: apart from the scale of a screen, which a window is told.
+pub fn text_scale() -> Option<f32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(r"Software\Microsoft\Accessibility"), wide("TextScaleFactor"));
+    let (mut percent, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: both names end in a nought, and `size` is that of what is written to.
+    let error = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut percent).cast(), &mut size)
+    };
+    (error == 0 && percent > 0).then_some(percent as f32 / 100.0)
+}
+
 /// This thread's windows with a frame: not the ones only messages go to, nor
 /// a tab in the air.
 fn windows() -> Vec<HWND> {

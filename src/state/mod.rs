@@ -622,6 +622,7 @@ struct Reopening {
     view: session::ViewSession,
     at: Option<usize>,
     is_pinned: bool,
+    is_held: bool,
 }
 
 /// Text a session kept for a file, and the mark of what that file held then.
@@ -1167,6 +1168,8 @@ pub struct AppState {
     desktop_shown: Option<session::Desktop>,
     /// What the desktop last said of its own light mode.
     system_is_light: Option<bool>,
+    /// How much larger than usual the desktop has text drawn.
+    system_text_scale: f32,
     /// The application's icon and the plate colour it was drawn on; `None`
     /// until the first one is drawn (`sync_icon`).
     icon: Option<(egui::Color32, std::sync::Arc<egui::IconData>)>,
@@ -1484,6 +1487,7 @@ impl Default for AppState {
             colors_touched: Default::default(),
             desktop_shown: None,
             system_is_light: None,
+            system_text_scale: 1.0,
             icon: None,
             icon_drawing: false,
             conflicts: HashSet::new(),
@@ -3269,7 +3273,7 @@ impl AppState {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
-                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at), is_pinned: false });
+                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at), is_pinned: false, is_held: false });
                     self.open_path(path, w);
                 }
                 // Neither a path nor a command: nothing is ever pushed like
@@ -3980,6 +3984,9 @@ impl AppState {
             }
             Action::IgnoreWord { view, at } => self.ignore_word(view, at, w),
             Action::ToggleFileChecked { view } => self.toggle_file_checked(view, w),
+            Action::ToggleFollowFile(doc) => self.toggle_follow_file(doc, w),
+            #[cfg(any(test, not(target_os = "macos")))]
+            Action::SystemTextScale(scale) => self.system_text_scale = scale.clamp(0.5, 3.0),
             Action::ToggleSyntaxChecked { view } => self.toggle_syntax_checked(view, w),
             Action::IgnoreRule { view, at } => self.ignore_rule(view, at, w),
             // Which scope, exactly, is a question for the colourer: the

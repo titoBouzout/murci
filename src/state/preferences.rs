@@ -596,6 +596,12 @@ impl AppState {
         self.system_is_light
     }
 
+    /// The scale everything is drawn at: what was chosen here, of the size the
+    /// desktop has text.
+    pub fn zoom(&self) -> f32 {
+        self.settings.zoom * self.system_text_scale
+    }
+
     /// Wear the look the settings ask for. Once a frame, before anything is
     /// drawn, so every way it can change is covered. A desktop that says
     /// nothing is a dark one.

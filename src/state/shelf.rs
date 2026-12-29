@@ -38,6 +38,7 @@
 //! Cost is the shelf: one row and the words on it. Nothing here walks tabs,
 //! documents or matches.
 
+use super::document::DocId;
 use serde::{Deserialize, Serialize};
 
 use super::needle::Matching;
@@ -207,6 +208,8 @@ pub struct Find {
     /// Replace All was pressed before there were hits for this question, so it
     /// is asked again when the walk is done.
     pub then_replace: bool,
+    /// What this run calls the buffers that have no file yet.
+    pub unsaved: Vec<(std::path::PathBuf, DocId)>,
 }
 
 impl Find {
@@ -321,11 +324,13 @@ pub struct Reach {
     pub minified: Option<bool>,
     /// Symbolic links are followed.
     pub links: bool,
+    /// Only what is open in a tab is looked in, saved or not, and no folder.
+    pub tabs: bool,
 }
 
 impl Default for Reach {
     fn default() -> Reach {
-        Reach { gitignore: true, skip_list: true, hidden: true, minified: None, links: false }
+        Reach { gitignore: true, skip_list: true, hidden: true, minified: None, links: false, tabs: false }
     }
 }
 
@@ -341,11 +346,12 @@ pub enum Choice {
     Hidden,
     Minified,
     Links,
+    Tabs,
 }
 
 impl Choice {
     /// In the order they are drawn: what a match is, then which files.
-    pub const ALL: [Choice; 8] = [
+    pub const ALL: [Choice; 9] = [
         Choice::Lines,
         Choice::AnyAccent,
         Choice::Without,
@@ -354,6 +360,7 @@ impl Choice {
         Choice::Hidden,
         Choice::Minified,
         Choice::Links,
+        Choice::Tabs,
     ];
 
     /// Those about what a match is, which a search in one file has too.
@@ -369,6 +376,7 @@ impl Choice {
             Choice::Hidden => "Hidden",
             Choice::Minified => "Minified",
             Choice::Links => "Links",
+            Choice::Tabs => "Open tabs",
         }
     }
 
@@ -383,6 +391,7 @@ impl Choice {
             Choice::Hidden => "Find in Files: Hidden Files",
             Choice::Minified => "Find in Files: Minified Files",
             Choice::Links => "Find in Files: Follow Links",
+            Choice::Tabs => "Find in Files: Only Open Tabs",
         }
     }
 
@@ -396,6 +405,7 @@ impl Choice {
             Choice::Hidden => "look in files and folders whose name starts with a dot",
             Choice::Minified => "look in minified files and very long lines; each match shows its whole line",
             Choice::Links => "follow symbolic links to files and folders",
+            Choice::Tabs => "look only in what is open in a tab, in any window: also what was never saved, and what is in no folder here",
         }
     }
 
@@ -409,6 +419,7 @@ impl Choice {
             Choice::Hidden => "hidden",
             Choice::Minified => "minified",
             Choice::Links => "links",
+            Choice::Tabs => "tabs",
         }
     }
 

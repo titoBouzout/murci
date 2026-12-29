@@ -99,6 +99,9 @@ pub enum Trigger {
     WheelDown,
     WheelLeft,
     WheelRight,
+    /// Two fingers brought together, or apart.
+    PinchIn,
+    PinchOut,
     /// `count` is 1 for a click, 2 for a double, 3 for a triple.
     Click { button: Button, count: u8 },
 }
@@ -119,7 +122,7 @@ pub(crate) const PRIMARY: Modifiers = if MAC { CMD } else { CONTROL };
 
 impl Trigger {
     fn is_wheel(self) -> bool {
-        matches!(self, Trigger::WheelUp | Trigger::WheelDown | Trigger::WheelLeft | Trigger::WheelRight)
+        matches!(self, Trigger::WheelUp | Trigger::WheelDown | Trigger::WheelLeft | Trigger::WheelRight | Trigger::PinchIn | Trigger::PinchOut)
     }
 }
 
@@ -366,7 +369,7 @@ impl Layer {
                 (user::KEYMAP, user::DEFAULT_KEYMAP),
                 (user::MOUSEMAP, user::DEFAULT_MOUSEMAP),
                 (user::KEYMAP_OS, user::DEFAULT_KEYMAP_OS),
-                (user::MOUSEMAP_OS, NO_OVERLAY),
+                (user::MOUSEMAP_OS, user::DEFAULT_MOUSEMAP_OS),
             ],
             Layer::Tree => &[
                 (user::KEYMAP_TREE, user::DEFAULT_KEYMAP_TREE),
@@ -821,22 +824,23 @@ impl Keymap {
             let events = std::mem::take(&mut input.events);
             let mut kept = Vec::with_capacity(events.len());
             for event in events {
-                if let egui::Event::MouseWheel {
-                    unit,
-                    delta,
-                    modifiers,
-                    ..
-                } = &event
-                {
-                    let matched = wheel_trigger(*delta).and_then(|trigger| {
-                        self.bindings.iter().rev().find(|b| {
-                            b.trigger == trigger && *modifiers == b.modifiers
-                        })
-                    });
+                let turned = match &event {
+                    egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                        wheel_trigger(*delta).map(|trigger| (trigger, wheel_steps(*unit, *delta), *modifiers))
+                    }
+                    // A tenth larger is one step, as a notch is.
+                    egui::Event::Zoom(by) if *by != 1.0 => {
+                        let trigger = if *by > 1.0 { Trigger::PinchOut } else { Trigger::PinchIn };
+                        Some((trigger, ((by - 1.0).abs() * 10.0).min(3.0), input.modifiers))
+                    }
+                    _ => None,
+                };
+                if let Some((trigger, steps, modifiers)) = turned {
+                    let matched = self.bindings.iter().rev().find(|b| b.trigger == trigger && modifiers == b.modifiers);
                     // A mouse sends one fat notch per turn; a trackpad sends a
                     // stream of small ones. Scale so both feel the same instead
                     // of the trackpad zooming off the scale.
-                    let command = matched.map(|b| b.command.scaled(wheel_steps(*unit, *delta)));
+                    let command = matched.map(|b| b.command.scaled(steps));
                     if let Some(command) = command
                         && command.to_action_for(state, target).is_some_and(|a| wanted(&a))
                     {
@@ -1169,6 +1173,8 @@ fn parse_trigger(name: &str) -> Result<Trigger, String> {
         }
         "wheelleft" | "wheel_left" => return Ok(Trigger::WheelLeft),
         "wheelright" | "wheel_right" => return Ok(Trigger::WheelRight),
+        "pinchin" | "pinch_in" => return Ok(Trigger::PinchIn),
+        "pinchout" | "pinch_out" => return Ok(Trigger::PinchOut),
         _ => {}
     }
     if let Some(trigger) = click_trigger(name) {
@@ -1555,6 +1561,22 @@ mod tests {
         assert_eq!(hit.command, Command::Quit);
     }
 
+    /// Two fingers on a trackpad are bound like the wheel, a tenth larger to a step.
+    #[test]
+    fn a_pinch_is_a_trigger() {
+        let mut keymap = Keymap::built_in(Layer::Main);
+        assert!(keymap.extend_from_json(include_str!("../../assets/shortcuts/mousemap-macos.json"), "mousemap-macos.json"));
+        assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+        for (by, wanted) in [(1.05, 0.05), (0.98, -0.02)] {
+            let input = egui::RawInput { events: vec![egui::Event::Zoom(by)], ..Default::default() };
+            let mut actions = Vec::new();
+            let _ = crate::testing::frame(&ctx, input, |ui| actions = keymap.dispatch_for(&state, ui.ctx(), &command::Target::None));
+            assert!(matches!(actions.as_slice(), [Action::AdjustZoom(d)] if (d - wanted).abs() < 1e-4), "{by}");
+        }
+    }
+
     /// Ctrl+wheel end to end: it zooms, and the event is eaten so the editor
     /// under the pointer does not also scroll.
     #[test]
@@ -1583,8 +1605,10 @@ mod tests {
                 i.events.iter().filter(|e| matches!(e, egui::Event::MouseWheel { .. })).count()
             });
         });
-        assert!(matches!(actions.as_slice(), [Action::AdjustZoom(d)] if *d > 0.0));
-        assert_eq!(leftover, 0, "the wheel event should have been consumed");
+        // On a Mac it scrolls.
+        let zooms = cfg!(not(target_os = "macos"));
+        assert_eq!(matches!(actions.as_slice(), [Action::AdjustZoom(d)] if *d > 0.0), zooms);
+        assert_eq!(leftover, usize::from(!zooms), "consumed when it zooms");
 
         // Unmodified scrolling is left alone for the editor to handle.
         let mut input = egui::RawInput::default();

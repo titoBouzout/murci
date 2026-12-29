@@ -780,16 +780,54 @@ impl Pattern {
     /// letters, `\u` and `\l` are for the next one, and `$$`, `\$` and `\\` the sign itself. Text
     /// is only text.
     pub fn replacement(&self, typed: &str, preserve: bool) -> Replacement {
-        let Pattern::Regex { regex, is_text: false, .. } = self else {
-            return Replacement { pieces: vec![Piece::Text(typed.to_string())], preserve };
-        };
-        // The names of the groups, by number; only some replacements ask.
-        let names = std::cell::LazyCell::new(|| {
-            let compiled = ferroni::Regex::builder(regex.regex_str()).capture_group(true).build();
-            compiled.map_or_else(|_| Vec::new(), |r| r.capture_names().map(|n| n.map(str::to_string)).collect::<Vec<_>>())
-        });
         let mut pieces = Vec::new();
         let mut text = String::new();
+        for (_, piece) in self.replacement_parts(typed) {
+            match piece {
+                Piece::Text(more) => text.push_str(&more),
+                piece => {
+                    if !text.is_empty() {
+                        pieces.push(Piece::Text(std::mem::take(&mut text)));
+                    }
+                    pieces.push(piece);
+                }
+            }
+        }
+        if !text.is_empty() {
+            pieces.push(Piece::Text(text));
+        }
+        Replacement { pieces, preserve }
+    }
+
+    /// What of a replacement is not only text, in bytes of it: `true` for a group
+    /// the pattern has.
+    pub fn replacement_marks(&self, typed: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+        let count = std::cell::LazyCell::new(|| self.group_names().len());
+        self.replacement_parts(typed)
+            .into_iter()
+            .filter_map(|(at, piece)| match piece {
+                Piece::Group(groups) => groups.iter().any(|group| *group < *count).then_some((at, true)),
+                Piece::Letters(_) => Some((at, false)),
+                Piece::Text(text) => (text != typed[at.clone()]).then_some((at, false)),
+            })
+            .collect()
+    }
+
+    /// The names of the groups, by number, the whole match first.
+    fn group_names(&self) -> Vec<Option<String>> {
+        let Pattern::Regex { regex, is_text: false, .. } = self else { return Vec::new() };
+        let compiled = ferroni::Regex::builder(regex.regex_str()).capture_group(true).build();
+        compiled.map_or_else(|_| Vec::new(), |r| r.capture_names().map(|n| n.map(str::to_string)).collect())
+    }
+
+    /// A replacement in its parts, each with where it was typed.
+    fn replacement_parts(&self, typed: &str) -> Vec<(std::ops::Range<usize>, Piece)> {
+        let Pattern::Regex { is_text: false, .. } = self else {
+            return vec![(0..typed.len(), Piece::Text(typed.to_string()))];
+        };
+        // Only some replacements ask.
+        let names = std::cell::LazyCell::new(|| self.group_names());
+        let mut parts = Vec::new();
         let mut rest = typed;
         while let Some(c) = rest.chars().next() {
             let after = &rest[c.len_utf8()..];
@@ -815,14 +853,6 @@ impl Pattern {
                 }),
                 _ => None,
             };
-            if let Some((groups, after)) = groups {
-                if !text.is_empty() {
-                    pieces.push(Piece::Text(std::mem::take(&mut text)));
-                }
-                pieces.push(Piece::Group(groups));
-                rest = after;
-                continue;
-            }
             let letters = match (c, next) {
                 ('\\', Some('U')) => Some(Letters::Capitals),
                 ('\\', Some('L')) => Some(Letters::Small),
@@ -831,29 +861,25 @@ impl Pattern {
                 ('\\', Some('l')) => Some(Letters::OneSmall),
                 _ => None,
             };
-            if let Some(letters) = letters {
-                if !text.is_empty() {
-                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+            let (piece, left) = match (groups, letters) {
+                (Some((groups, left)), _) => (Piece::Group(groups), left),
+                (None, Some(letters)) => (Piece::Letters(letters), &after[1..]),
+                (None, None) => {
+                    let (put, taken) = match (c, next) {
+                        // Both halves of a break are one: the text says which it uses.
+                        ('\\', Some('r')) if after.starts_with("r\\n") => ('\n', 3),
+                        ('\\', Some('n')) => ('\n', 1),
+                        ('\\', Some('t')) => ('\t', 1),
+                        ('\\', Some(sign @ ('\\' | '$'))) | ('$', Some(sign @ '$')) => (sign, 1),
+                        _ => (c, 0),
+                    };
+                    (Piece::Text(put.to_string()), &after[taken..])
                 }
-                pieces.push(Piece::Letters(letters));
-                rest = &after[1..];
-                continue;
-            }
-            let (put, taken) = match (c, next) {
-                // Both halves of a break are one: the text says which it uses.
-                ('\\', Some('r')) if after.starts_with("r\\n") => ('\n', 3),
-                ('\\', Some('n')) => ('\n', 1),
-                ('\\', Some('t')) => ('\t', 1),
-                ('\\', Some(sign @ ('\\' | '$'))) | ('$', Some(sign @ '$')) => (sign, 1),
-                _ => (c, 0),
             };
-            text.push(put);
-            rest = &after[taken..];
+            parts.push((typed.len() - rest.len()..typed.len() - left.len(), piece));
+            rest = left;
         }
-        if !text.is_empty() {
-            pieces.push(Piece::Text(text));
-        }
-        Replacement { pieces, preserve }
+        parts
     }
 }
 
@@ -1912,5 +1938,19 @@ mod tests {
         for text in ["a*", "^a?", "x|^", r"\s*$", "[]^]", "(?:^x)", r"\^", "(a)", "", "()", "a{0}", r"^\K", "{"] {
             assert!(!is_of_places(text), "{text}");
         }
+    }
+
+    /// Where in a replacement its groups and escapes are, but no group the
+    /// pattern has not.
+    #[test]
+    fn a_replacement_says_what_in_it_is_not_text() {
+        let marks = |query: &str, regex: bool, typed: &str| -> Vec<(String, bool)> {
+            pattern(query, regex).replacement_marks(typed).into_iter().map(|(at, is_group)| (typed[at].to_string(), is_group)).collect()
+        };
+        let said = |marks: &[(&str, bool)]| marks.iter().map(|(text, is_group)| (text.to_string(), *is_group)).collect::<Vec<_>>();
+        assert_eq!(marks("(a)(?<x>b)", true, r"\u$1 é ${x}\n$0 $$ \2"), said(&[(r"\u", false), ("$1", true), ("${x}", true), (r"\n", false), ("$0", true), ("$$", false), (r"\2", true)]));
+        let named = marks("(?<k>a)", true, "$1${k}${other}$9");
+        assert_eq!(named, said(&[("$1", true), ("${k}", true)]));
+        assert_eq!(marks("(a)", false, r"$1\n"), []);
     }
 }

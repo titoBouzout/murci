@@ -1093,17 +1093,17 @@ impl Settings {
         self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(1, 16)
     }
 
+    /// How the folders of the sidebar are listed.
+    pub fn order(&self) -> crate::state::filetree::Order {
+        crate::state::filetree::Order { by: self.tree_order, is_mixed: !self.tree_folders_first, is_by_digit: !self.tree_natural_numbers }
+    }
+
     /// Which automatic edits a keystroke or a save in this document may make.
     ///
     /// Two answers in one place, so nothing downstream has to remember there
     /// are two: the switch itself, and the languages it has been turned off in
     /// (`auto_edits_off`). Resolved once per edit from the name the colourer
     /// reported, which is the same name the status bar and the map's keys use.
-    /// How the folders of the sidebar are listed.
-    pub fn order(&self) -> crate::state::filetree::Order {
-        crate::state::filetree::Order { by: self.tree_order, is_mixed: !self.tree_folders_first, is_by_digit: !self.tree_natural_numbers }
-    }
-
     pub fn auto_edits(&self, syntax: Option<&str>) -> AutoEdits {
         let off = syntax.and_then(|syntax| self.auto_edits_off.get(syntax));
         let on = |name: &str, global: bool| {
@@ -1157,7 +1157,8 @@ impl Settings {
             Some((path, text))
         };
         Settings::from_files(
-            [read(super::settings_path()), read(super::editor_path())]
+            [super::SETTINGS, super::SETTINGS_OS, super::EDITOR, super::EDITOR_OS]
+                .map(|name| read(super::path_for(name)))
                 .into_iter()
                 .flatten(),
             last,
@@ -1200,7 +1201,8 @@ impl Settings {
                 Err(why) => {
                     errors.push(format!("{name}: {why}"));
                     unreadable.push(path);
-                    let docs = if super::file_name(super::EDITOR) == name { EDITOR_DOCS } else { APP_DOCS };
+                    let is_editor = [super::EDITOR, super::EDITOR_OS].into_iter().any(|of| super::file_name(of) == name);
+                    let docs = if is_editor { EDITOR_DOCS } else { APP_DOCS };
                     let held = docs.iter().filter_map(|(field, _)| Some((field.to_string(), last.get(*field)?.clone())));
                     base.extend(held);
                     continue;
@@ -1250,24 +1252,41 @@ impl Settings {
     /// preference moves is the noise the status line is not for.
     pub fn save(&self, keep: &[std::path::PathBuf]) -> Result<Vec<(std::path::PathBuf, String)>, String> {
         let mut wrote = Vec::new();
+        for (name, of_system, docs) in [(super::SETTINGS, super::SETTINGS_OS, APP_DOCS), (super::EDITOR, super::EDITOR_OS, EDITOR_DOCS)] {
+            let path = super::path_for(name).ok_or("no config directory")?;
+            let over = super::path_for(of_system).ok_or("no config directory")?;
+            if !keep.contains(&path) && !keep.contains(&over) {
+                wrote.extend(self.save_in((name, path), (of_system, over), docs)?);
+            }
+        }
+        Ok(wrote)
+    }
+
+    /// The answers of one file and the one of this system read over it. What
+    /// that one says is changed there, and stays said there whatever it becomes.
+    fn save_in(
+        &self,
+        (name, path): (&str, std::path::PathBuf),
+        (of_system, over): (&str, std::path::PathBuf),
+        docs: &[(&str, &str)],
+    ) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+        let mut wrote = Vec::new();
         let defaults = Settings::default();
-        for (name, path, docs) in [
-            (super::SETTINGS, super::settings_path(), APP_DOCS),
-            (super::EDITOR, super::editor_path(), EDITOR_DOCS),
-        ] {
-            let path = path.ok_or("no config directory")?;
-            if keep.contains(&path) {
-                continue;
+        let said = std::fs::read_to_string(&over).ok().filter(|text| !super::jsonc::strip(text).trim().is_empty());
+        let mut docs = docs.to_vec();
+        if let Some(said) = said {
+            let entries: serde_json::Map<String, serde_json::Value> = super::jsonc::from_str(&said).map_err(|err| format!("{of_system}: {err}"))?;
+            let here: Vec<_> = docs.extract_if(.., |(field, _)| entries.contains_key(*field)).collect();
+            let held = Settings::from_files([(over.clone(), Ok(said.clone()))], &defaults).settings;
+            let text = super::changed_answers(&said, self, &held, None, &here).map_err(|err| format!("{of_system}: not written: {err}"))?;
+            if text != said {
+                wrote.push((over.clone(), super::write_user(Some(over), &text)?));
             }
-            // Nothing to say and no file to say it in: the exit path writes
-            // whatever happened, and a file of nothing is not worth making.
-            if !path.exists()
-                && super::overrides(name, self, &defaults, docs)?
-                    == super::overrides(name, &defaults, &defaults, docs)?
-            {
-                continue;
-            }
-            let text = super::save_answers(name, Some(path.clone()), self, &defaults, docs, |text| {
+        }
+        // Nothing to say and no file to say it in: the exit path writes
+        // whatever happened, and a file of nothing is not worth making.
+        if path.exists() || super::overrides(name, self, &defaults, &docs)? != super::overrides(name, &defaults, &defaults, &docs)? {
+            let text = super::save_answers(name, Some(path.clone()), self, &defaults, &docs, |text| {
                 Settings::from_files([(path.clone(), Ok(text.to_string()))], &defaults).settings
             })?;
             wrote.push((path, text));
@@ -1896,6 +1915,36 @@ mod tests {
         let settings = settings.clamped();
         assert_eq!(settings.zoom, 4.0);
         assert_eq!(settings.font_size, 6.0);
+    }
+
+    /// What the file of one system says counts over the shared one, is changed
+    /// where it is said, and the rest stays in the shared one.
+    #[test]
+    fn a_system_has_answers_of_its_own() {
+        let dir = crate::testing::temp_path("of-one-system");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shared, own) = (dir.join("settings.json"), dir.join("settings-here.json"));
+        std::fs::write(&shared, "{ \"zoom\": 1.5, \"tree_animation\": true }").unwrap();
+        std::fs::write(&own, "{ // on this one\n  \"zoom\": 2 }").unwrap();
+        let read = || {
+            let text = |path: &std::path::Path| (path.to_path_buf(), Ok(std::fs::read_to_string(path).unwrap()));
+            Settings::from_files([text(&shared), text(&own)], &Settings::default())
+        };
+        let mut settings = read().settings;
+        assert_eq!((settings.zoom, settings.tree_animation), (2.0, true));
+        let save = |settings: &Settings| settings.save_in(("settings.json", shared.clone()), ("settings-here.json", own.clone()), APP_DOCS).unwrap();
+
+        // Back at the default, which the shared one would answer over.
+        settings.zoom = Settings::default().zoom;
+        settings.sidebar_visible = !settings.sidebar_visible;
+        save(&settings);
+        assert_eq!(read().settings, settings);
+        let text = std::fs::read_to_string(&own).unwrap();
+        assert!(text.contains("on this one") && text.contains("zoom") && !text.contains("sidebar_visible"), "{text}");
+        assert!(std::fs::read_to_string(&shared).unwrap().contains("1.5"), "what the others have stays");
+        // Saved again with nothing changed, the one of this system is not written.
+        assert_eq!(save(&settings).iter().map(|(path, _)| path).collect::<Vec<_>>(), [&shared]);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 }
 

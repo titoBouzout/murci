@@ -82,6 +82,10 @@ pub const DEFAULT_KEYMAP_PALETTE: &str = include_str!("../../assets/shortcuts/ke
 pub const DEFAULT_KEYMAP_FIELD: &str = include_str!("../../assets/shortcuts/keymap-field.json");
 /// What this platform's keys mean that the others' do not, read over the
 /// shared map: ⌘ moves by lines on a Mac, and Option types.
+#[cfg(target_os = "macos")]
+pub const DEFAULT_MOUSEMAP_OS: &str = include_str!("../../assets/shortcuts/mousemap-macos.json");
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_MOUSEMAP_OS: &str = crate::keymap::NO_OVERLAY;
 pub const DEFAULT_KEYMAP_OS: &str = include_str!(concat!("../../assets/shortcuts/keymap-", os!(), ".json"));
 /// And in the file tree, where only a Mac's differ.
 #[cfg(target_os = "macos")]
@@ -105,6 +109,9 @@ pub const DEFAULT_KEYMAP_PALETTE_OS: &str = crate::keymap::NO_OVERLAY;
 /// nothing in the program has to know which file an answer came from.
 pub const SETTINGS: &str = "settings/settings.json";
 pub const EDITOR: &str = "settings/editor.json";
+/// The same two for one system, read after them.
+pub const SETTINGS_OS: &str = concat!("settings/settings-", os!(), ".json");
+pub const EDITOR_OS: &str = concat!("settings/editor-", os!(), ".json");
 /// What it looks like: the geometry in one file, the colours of the interface
 /// in the other. One folder, because a look is the two of them together — you
 /// tune the gaps and you pick the colours in the same sitting.
@@ -203,6 +210,8 @@ impl BuiltIn {
     }
 }
 
+/// A file that is only for what the user says in it.
+const NO_ANSWERS: &str = "{\n}\n";
 const OBJECT: Start = Start::Over("{\n}");
 const LIST: Start = Start::Over("[\n]");
 
@@ -211,6 +220,8 @@ const LIST: Start = Start::Over("[\n]");
 pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: SETTINGS, text: settings::DEFAULT_SETTINGS, caption: "Settings", start: OBJECT },
     BuiltIn { name: EDITOR, text: settings::DEFAULT_EDITOR, caption: "Editor Settings", start: OBJECT },
+    BuiltIn { name: SETTINGS_OS, text: NO_ANSWERS, caption: concat!("Settings (", os!(name), ")"), start: OBJECT },
+    BuiltIn { name: EDITOR_OS, text: NO_ANSWERS, caption: concat!("Editor Settings (", os!(name), ")"), start: OBJECT },
     BuiltIn { name: THEME, text: theme::DEFAULT_THEME, caption: "Theme", start: OBJECT },
     BuiltIn { name: COLORS, text: colors::DEFAULT_COLORS, caption: "Window Colors", start: OBJECT },
     BuiltIn { name: COLORS_LIGHT, text: colors::DEFAULT_COLORS_LIGHT, caption: "Window Colors (Light)", start: OBJECT },
@@ -227,6 +238,8 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: KEYMAP_PALETTE, text: DEFAULT_KEYMAP_PALETTE, caption: "Palette Keymap", start: LIST },
     BuiltIn { name: KEYMAP_FIELD, text: DEFAULT_KEYMAP_FIELD, caption: "Find Field Keymap", start: LIST },
     BuiltIn { name: KEYMAP_OS, text: DEFAULT_KEYMAP_OS, caption: concat!("Keymap (", os!(name), ")"), start: LIST },
+    #[cfg(target_os = "macos")]
+    BuiltIn { name: MOUSEMAP_OS, text: DEFAULT_MOUSEMAP_OS, caption: concat!("Mousemap (", os!(name), ")"), start: LIST },
     #[cfg(target_os = "macos")]
     BuiltIn { name: KEYMAP_TREE_OS, text: DEFAULT_KEYMAP_TREE_OS, caption: concat!("File Tree Keymap (", os!(name), ")"), start: LIST },
     #[cfg(target_os = "macos")]
@@ -421,7 +434,7 @@ pub fn save_answers<T: serde::Serialize>(
     let path = path.ok_or("no config directory")?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) if !jsonc::strip(&text).trim().is_empty() => {
-            changed_answers(&text, value, &read(&text), defaults, docs)
+            changed_answers(&text, value, &read(&text), Some(defaults), docs)
                 .map_err(|err| format!("{}: not written: {err}", file_name(name)))?
         }
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -432,16 +445,17 @@ pub fn save_answers<T: serde::Serialize>(
     write_user(Some(path), &text)
 }
 
-/// `text` with the entries in which `value` differs from `held` changed.
+/// `text` with the entries in which `value` differs from `held` changed. One
+/// back at its default is taken out, where there are `defaults`.
 fn changed_answers<T: serde::Serialize>(
     text: &str,
     value: &T,
     held: &T,
-    defaults: &T,
+    defaults: Option<&T>,
     docs: &[(&str, &str)],
 ) -> Result<String, String> {
     jsonc::from_str::<serde_json::Map<String, serde_json::Value>>(text).map_err(|e| e.to_string())?;
-    let (value, held, defaults) = (object(value)?, object(held)?, object(defaults)?);
+    let (value, held, defaults) = (object(value)?, object(held)?, defaults.map(object).transpose()?.unwrap_or_default());
     let mut out = text.to_string();
     for (field, doc) in docs {
         let answer = value.get(*field).ok_or_else(|| format!("no entry `{field}`"))?;
@@ -778,14 +792,6 @@ fn found_in(dir: &Path, name: &str) -> PathBuf {
     everything_in(&dir.join(folder)).into_iter().find(is_it).unwrap_or(usual)
 }
 
-pub fn settings_path() -> Option<PathBuf> {
-    path_for(SETTINGS)
-}
-
-pub fn editor_path() -> Option<PathBuf> {
-    path_for(EDITOR)
-}
-
 pub fn theme_path() -> Option<PathBuf> {
     path_for(THEME)
 }
@@ -1015,7 +1021,7 @@ fn user_file_in(dir: &Path, path: &Path) -> Option<UserFile> {
         let (folder, file) = name.split_once('/').unwrap_or(("", name));
         within == Path::new(name) || folder != SESSION_DIR && within.starts_with(folder) && within.file_name().is_some_and(|name| name == file)
     };
-    if is(SETTINGS) || is(EDITOR) {
+    if [SETTINGS, EDITOR, SETTINGS_OS, EDITOR_OS].into_iter().any(is) {
         return Some(UserFile::Settings);
     }
     if is(THEME) {

@@ -1929,6 +1929,20 @@ impl AppState {
                 });
     }
 
+    /// Followed again, the file is read as if it had just changed.
+    pub(super) fn toggle_follow_file(&mut self, id: DocId, w: &Workers) {
+        let Some(doc) = self.docs.get_mut(id) else { return };
+        doc.is_held ^= true;
+        let (is_held, path) = (doc.is_held, doc.path.clone());
+        self.set_status(match is_held {
+            true => "left as it is when its file changes",
+            false => "follows its file",
+        });
+        if let Some(path) = path.filter(|_| !is_held) {
+            self.fs_changed(vec![(path, crate::workers::lsp::Touch::Changed)], w);
+        }
+    }
+
     pub(super) fn fs_changed(&mut self, touched: Vec<(PathBuf, crate::workers::lsp::Touch)>, w: &Workers) {
                 // The servers hear about it too. A branch switched in a
                 // terminal or a dependency installed changes files nobody has
@@ -2009,7 +2023,7 @@ impl AppState {
                     // about to open it anyway. A file that has gone answers
                     // with silence, because `known` says this read came from a
                     // notification rather than from somebody asking.
-                    if self.is_saving(path) {
+                    if self.is_saving(path) || doc.is_some_and(|(_, doc)| doc.is_held) {
                         continue;
                     }
                     // What we last agreed this file held — the buffer's, or,
