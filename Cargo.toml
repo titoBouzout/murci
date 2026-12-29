@@ -262,7 +262,7 @@ libc = "0.2.191"
 # and arboard; `winit` must stay on the version eframe resolves.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSText", "NSTextView", "NSView", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSText", "NSTextView", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSString", "NSThread", "NSURL", "NSUserDefaults", "NSValue"] }
 dispatch2 = "0.3.1"
 winit = { version = "0.30.13", default-features = false }

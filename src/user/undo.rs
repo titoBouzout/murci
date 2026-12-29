@@ -271,11 +271,7 @@ impl Store {
             .order
             .iter()
             .rev()
-            // A path that is not UTF-8 is left out rather than written
-            // lossily: a mangled key could never match its file again, and
-            // could match a different one.
-            .filter(|path| path.to_str().is_some())
-            .filter_map(|path| Some((path, self.at.get(path)?)));
+            .filter_map(|path| Some((super::name_bytes(path)?, self.at.get(path)?)));
 
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(MAGIC);
@@ -285,7 +281,7 @@ impl Store {
         let mut count = 0u32;
         for (path, entry) in entries.take(MAX_DOCS) {
             let at = out.len();
-            encode_one(&mut out, path.to_str().unwrap_or_default(), entry);
+            encode_one(&mut out, path, entry);
             if out.len() > MAX_BYTES {
                 out.truncate(at);
                 break;
@@ -298,8 +294,8 @@ impl Store {
 }
 
 /// One entry: the path, the stamp, then the two stacks.
-fn encode_one(out: &mut Vec<u8>, path: &str, entry: &Entry) {
-    put_bytes(out, path.as_bytes());
+fn encode_one(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
+    put_bytes(out, path);
     put(out, entry.stamp.chars);
     out.push(u8::from(entry.stamp.dirty));
     put(out, entry.stamp.mark);
@@ -427,7 +423,7 @@ pub fn decode(bytes: &[u8]) -> Store {
 }
 
 fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Entry)> {
-    let path = std::str::from_utf8(r.bytes_of()?).ok()?;
+    let path = super::named(r.bytes_of()?)?;
     let stamp = Stamp {
         chars: r.varint()?,
         dirty: r.u8()? != 0,
@@ -435,7 +431,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Entry)> {
     };
     let undo = decode_stack(r)?;
     let redo = decode_stack(r)?;
-    Some((PathBuf::from(path), Entry { stamp, undo, redo }))
+    Some((path, Entry { stamp, undo, redo }))
 }
 
 fn decode_stack(r: &mut Reader<'_>) -> Option<Vec<Transaction>> {
@@ -610,6 +606,15 @@ mod tests {
         assert_eq!(got.undo[0].carets.after()[0].goal_col, Some(4));
         assert!(got.undo[0].carets.after()[0].primary);
         assert_eq!(got.redo.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_text_keeps_its_history() {
+        let name: PathBuf = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/tmp/caf\xe9.txt").into();
+        let mut store = Store::default();
+        store.insert(name.clone(), entry(vec![tx(0, "", "hello")]));
+        assert_eq!(decode(&store.encode()).get(&name).unwrap().undo.len(), 1);
     }
 
     /// The ceiling drops the *bottom* of a stack: undo is walked from the top,

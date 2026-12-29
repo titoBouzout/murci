@@ -214,6 +214,10 @@ impl AppState {
         window.tree.set_anchor(None);
         window.tree.set_cursor(None);
         window.tree.ask_done();
+        // A Mac puts one it is told nothing about right over the last.
+        if cfg!(target_os = "macos") {
+            window.placed = self.win().geometry.beside();
+        }
         self.windows.push(window);
         id
     }
@@ -353,6 +357,7 @@ impl AppState {
         );
         if let Some(win) = self.win_by_mut(id) {
             win.settings = Some(page);
+            win.placed = None;
             // It is not a place you are working: no folders, no project, no
             // sidebar. `open_window` copies both because the common case is a
             // second window onto the same work, and this is the case that is

@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 /// of it. A window remembered at the size of the screen is a window that
 /// un-maximizes to the size of the screen, which is a shape nobody chose.
 ///
-/// In the same logical pixels a `ViewportBuilder` is given, which is what the
-/// window manager deals in: not the editor's zoom, or a restart at a different
+/// In logical pixels, which is what the window manager deals in: not the
+/// editor's zoom, or a restart at a different
 /// zoom would come back a different size.
 ///
 /// Wayland answers neither question — it tells nobody where their windows are
@@ -101,6 +101,13 @@ impl Geometry {
     pub fn size(&self) -> Option<[f32; 2]> {
         (self.w.is_finite() && self.h.is_finite() && self.w >= 1.0 && self.h >= 1.0)
             .then_some([self.w, self.h])
+    }
+
+    /// Where a window opened from this one goes: its size, a step down and to
+    /// the right. None when nobody said where this one is.
+    pub fn beside(self) -> Option<Geometry> {
+        const STEP: f32 = 28.0;
+        self.pos().map(|[x, y]| Geometry { x: x + STEP, y: y + STEP, maximized: false, desktop: None, ..self })
     }
 
     /// And the position, on the same terms. Negative is ordinary — a window
@@ -775,6 +782,15 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_opened_from_another_is_not_right_over_it() {
+        let from = Geometry { x: -900.0, y: 40.0, w: 800.0, h: 600.0, maximized: true, desktop: None };
+        let new = from.beside().unwrap();
+        assert!(new.x > from.x && new.y > from.y && !new.maximized);
+        assert_eq!(new.size(), from.size());
+        assert_eq!(Geometry::default().beside(), None);
+    }
 
     /// A search comes back asking what it asked, every box of it.
     #[test]

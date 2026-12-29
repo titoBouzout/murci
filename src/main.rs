@@ -63,6 +63,7 @@ fn main() -> eframe::Result<()> {
     {
         app::on_macos::refuse_the_unwanted();
         app::on_macos::open_many_files();
+        app::on_macos::refuse_system_tabs();
     }
 
     // Handed on whole, complaints included: the running editor has a status
