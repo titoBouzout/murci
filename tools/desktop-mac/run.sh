@@ -10,6 +10,7 @@ if [ -z "$GITHUB_ACTIONS" ]; then
 	exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-hand=$(mktemp -d)/hand
-swiftc -suppress-warnings -o "$hand" "$here/hand.swift" || exit 1
-exec python3 "$here/checks.py" "$hand" "$@"
+built=$(mktemp -d)
+swiftc -suppress-warnings -o "$built/hand" "$here/hand.swift" || exit 1
+clang -w -fobjc-arc -undefined dynamic_lookup -framework Cocoa -o "$built/screen" "$here/screen.m" || exit 1
+exec python3 "$here/checks.py" "$built/hand" "$@"

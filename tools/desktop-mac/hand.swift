@@ -215,6 +215,28 @@ func layout() -> String {
     return Unmanaged<CFString>.fromOpaque(name).takeUnretainedValue() as String
 }
 
+// MARK: the pointer
+
+/// What the system draws the pointer as, in this program or in any other.
+func pointer() -> String {
+    guard let now = NSCursor.currentSystemCursor else { return "none" }
+    let looks = { (one: NSCursor) in "\(one.hotSpot) \(one.image.size)" }
+    let known: [(String, NSCursor)] = [("text", .iBeam), ("arrow", .arrow), ("sides", .resizeLeftRight), ("hand", .pointingHand)]
+    return known.first { looks($0.1) == looks(now) }?.0 ?? looks(now)
+}
+
+/// Go there a little at a time, and say what the pointer was at each stop.
+func stroll(_ to: CGPoint, _ stops: Int) -> [String] {
+    let from = at
+    return (1...stops).map { n in
+        let part = CGFloat(n) / CGFloat(stops)
+        at = CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part)
+        point(.mouseMoved)
+        usleep(45_000)
+        return pointer()
+    }
+}
+
 // MARK: something in front
 
 /// A window over that place, which takes neither the keyboard nor the front, as
@@ -257,6 +279,9 @@ case "keys": asked.dropFirst().forEach(key)
 case "mouse": asked.dropFirst().forEach(mouse)
 case "cover": cover(asked[1...4].map { Double($0)! }, Double(asked[5])!)
 case "layout": if asked.count > 1 { take(asked[1]) } else { say(layout()) }
+case "stroll":
+    _ = NSApplication.shared
+    say(stroll(CGPoint(x: Double(asked[1])!, y: Double(asked[2])!), Int(asked[3])!))
 case "quit": quit(pid_t(asked[1])!, because: asked[2])
 case "screen": say(NSScreen.screens.map { box($0.frame) })
 default: fail("asked for nothing known")

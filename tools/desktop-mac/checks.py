@@ -794,6 +794,59 @@ def shapes():
     saved("full\n")
 
 
+@check("the pointer is the one of text over the text, and does not flicker")
+def pointer():
+    start(geometry={"x": LEFT + 100, "y": TOP, "w": WIDTH, "h": HEIGHT, "maximized": False})
+    left, top, *_ = murci.windows()[0]["box"]
+    hand("mouse", f"to:{left - 60},{top + 400}")
+    # Slowly over the edge, where the pointer is that of the edge.
+    came = hand("stroll", left + 140, top + 400, 50)
+    same(set(came[-15:]), {"text"}, f"the pointer in the text, which was {came} on the way")
+    same(set(hand("stroll", left + 300, top + 300, 40)), {"text"}, "the pointer in the text")
+    press("text:typed")
+    same(set(hand("stroll", left + 200, top + 400, 30)[5:]), {"text"}, "the pointer after typing")
+
+
+@check("on a second screen of another scale it is as it was, and comes back when that is gone")
+def second_screen():
+    lines = [f"line {n:02}" for n in range(40)]
+    write(PROJECT / "two.txt", "\n".join(lines) + "\n")
+    start()
+
+    def struck(mark):
+        """The line a click at one place lands on, by what is typed there."""
+        click(text())
+        press("home", f"text:{mark}")
+        press("cmd+s")
+        file = PROJECT / "two.txt"
+        until(lambda: mark in file.read_text(), f"{mark} to be saved")
+        return next(n for n, line in enumerate(file.read_text().splitlines()) if mark in line)
+
+    def move(x, y):
+        script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set position of window 1 to {{{int(x)}, {int(y)}}}')
+
+    first = struck("A")
+    wide, high = murci.windows()[0]["box"][2:]
+    for dense in (2, 1):
+        with subprocess.Popen([str(Path(HAND).with_name("screen")), "1280", "800", str(dense)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as screen:
+            made = json.loads(screen.stdout.readline() or "null")
+            print("     ", made)
+            assert made, "no second screen was made"
+            same(made["dense"], dense, "how many pixels a point has")
+            x, y, *_ = made["box"]
+            move(x + 60, y + 60)
+            until(lambda: murci.windows()[0]["box"] == [x + 60, y + 60, wide, high], lambda: f"it on {made}, and it is {murci.windows()[0]['box']}")
+            time.sleep(0.5)
+            same(struck(f"B{dense}"), first, "the line under the hand on the second screen")
+            screen.stdin.close()
+            screen.wait(10)
+        until(lambda: murci.windows()[0]["box"][0] < hand("screen")[0][2], lambda: f"it to come back, and it is {murci.windows()[0]['box']}")
+        move(LEFT, TOP)
+        until(lambda: murci.windows()[0]["box"] == [LEFT, TOP, wide, high], lambda: f"it to be as it was, and it is {murci.windows()[0]['box']}")
+        time.sleep(0.5)
+        same(struck(f"C{dense}"), first, "the line under the hand, back on the first")
+
+
 @check("minimized and hidden, it comes back")
 def away():
     def is_shown():
