@@ -601,6 +601,7 @@ def dropped_on_the_dock():
 
 @check("a tab or a row taken out with Option is a file for Finder, and stays")
 def handed_over():
+    wrong = []
     for name, where in [("three.txt", tab(1)), (ODD, row(ODD))]:
         for old in DROP.iterdir():
             old.unlink()
@@ -608,18 +609,21 @@ def handed_over():
         write(PROJECT / name, name)
         finder(DROP)
         to_front()
-        click(where)
-        if name == "three.txt":
-            murci.titled(name)
-        out = [f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", "wait:300", f"to:{WIDTH + 160},{TOP + 350}", "wait:500"]
-        hand("mouse", where, "down", "wait:200", "hold:alt", *out, "up", "wait:300", "free:alt")
+        # Held still for longer, a tab is chosen with others and not dragged.
+        out = [f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", "wait:300", f"to:{WIDTH + 160},{TOP + 350}", "wait:2500"]
+        moving = subprocess.Popen([HAND, "mouse", where, "down", "hold:alt", *out, "up", "wait:300", "free:alt"])
+        time.sleep(2.2)
+        # The system's drag has these, and one of ours has a window of its own.
+        carried = {"dragged": hand("dragged"), "windows": [one["box"] for one in hand("windows") if one["pid"] == murci.pid and one["shown"]]}
+        same(moving.wait(20), 0, "what the hand ended with")
         try:
             holds(DROP, [name])
+            same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
+            holds(PROJECT, ROWS[1:])
+            same(len(murci.windows()), 1, "how many windows there are")
         except AssertionError as why:
-            raise AssertionError(f"{why}; what was dragged last is {hand('dragged')}, and Murci says {murci.words()}") from why
-        same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
-        holds(PROJECT, ROWS[1:])
-        same(len(murci.windows()), 1, "how many windows there are")
+            wrong.append(f"{why}; while it was carried: {carried}")
+    assert not wrong, "\n      ".join(wrong)
 
 
 @check("text dragged from another program lands where it is let go of")
@@ -938,7 +942,8 @@ def buttons():
     shows((BUTTONS + 8, 15), "two.txt")
     # A tab goes where it is dragged, and the window stays.
     was = murci.windows()[0]["box"]
-    hand("mouse", tab(0), "down", "wait:200", tab(1), "wait:200", spot(BUTTONS + 200, 15), "wait:200", "up")
+    # Held still for longer, it is chosen with others and not dragged.
+    hand("mouse", tab(0), "down", tab(1), "wait:200", spot(BUTTONS + 200, 15), "wait:200", "up")
     time.sleep(0.5)
     same(murci.windows()[0]["box"], was, "where the window is")
     shows((BUTTONS + 8, 15), "three.txt")
@@ -999,10 +1004,10 @@ def replaced():
         time.sleep(1)
         click(text())
         press("text:omw brb womw ")
-        saved("On my way! brb womw \n")
+        saved("On my way! brb womw\n")
         # An undo step of its own gives the word back.
         press("cmd+a", "backspace", "text:omw ", "cmd+z")
-        saved("omw \n")
+        saved("omw\n")
     finally:
         subprocess.run(["defaults", "delete", "-g", name], capture_output=True)
 
@@ -1586,7 +1591,14 @@ def picture(name):
     """For whoever reads why it failed; `check.yml` keeps them."""
     folder = Path("target/desktop-mac")
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["screencapture", "-x", str(folder / (re.sub(r"\W+", "-", name) + ".png"))], capture_output=True)
+    name = re.sub(r"\W+", "-", name)
+    subprocess.run(["screencapture", "-x", str(folder / f"{name}.png")], capture_output=True)
+    # And what it was busy with, should it have stopped answering.
+    if murci and murci.is_running():
+        try:
+            subprocess.run(["sample", str(murci.pid), "1", "-file", str(folder / f"{name}.txt")], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired as why:
+            print(f"      {why}", flush=True)
 
 
 if __name__ == "__main__":

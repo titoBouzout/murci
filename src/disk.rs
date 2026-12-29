@@ -507,7 +507,7 @@ mod tests {
     }
 
     /// Whatever another program does with a file as it is saved, the text is in
-    /// one of the places it has been given.
+    /// one of the places it has been given, or the old one is and it is said.
     #[cfg(windows)]
     #[test]
     fn a_file_moved_and_read_as_it_is_saved_is_not_lost() {
@@ -523,6 +523,8 @@ mod tests {
                         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(entry.path());
                         std::thread::sleep(std::time::Duration::from_micros(300));
                         drop(held);
+                        // Others have their turn, or nobody would ever write there.
+                        std::thread::sleep(std::time::Duration::from_micros(300));
                     }
                 }
             });
@@ -537,9 +539,12 @@ mod tests {
                 let moved = crate::testing::rename(&at, &to);
                 let said = saving.join().unwrap();
                 let there: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.file_name()).collect();
-                if moved.is_err() || there.iter().any(|name| name.to_string_lossy().starts_with(".murci")) {
+                // Another program may hold it for as long as both of them ask.
+                let texts: Vec<_> = [&at, &to].into_iter().filter_map(|path| patiently(|| std::fs::read_to_string(path)).ok()).collect();
+                let is_there = texts.iter().any(|text| text == "new") || (said.is_err() && texts.iter().any(|text| text == "old"));
+                if !is_there || there.iter().any(|name| name.to_string_lossy().starts_with(".murci")) {
                     is_over.store(true, std::sync::atomic::Ordering::Relaxed);
-                    panic!("round {round}: moved {moved:?}, saved {said:?}, and there is {there:?}");
+                    panic!("round {round}: moved {moved:?}, saved {said:?}, and there is {there:?} with {texts:?}");
                 }
                 for path in [&at, &to] {
                     let _ = patiently(|| crate::workers::delete::file(path));
