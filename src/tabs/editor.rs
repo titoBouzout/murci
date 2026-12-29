@@ -1162,9 +1162,6 @@ fn draw(
             }
             (-d.x, -d.y)
         });
-        // Round away from zero: the smallest flick still moves one row rather
-        // than being quantized into nothing.
-        let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
         if state.settings().smooth_scrolling {
             let max_x = hrail.as_ref().map(|h| h.max_scroll).unwrap_or(0.0);
             let max_row = wrap.map_or(0, |width| tail_row(doc, folds, tab_width, width.max(1), bound_rows, max_scroll));
@@ -1180,11 +1177,15 @@ fn draw(
                 (max_x, (max_scroll, max_row)),
             ));
         } else if dx != 0.0 || dy != 0.0 {
-            actions.push(Action::Scroll {
-                tab,
-                dx: whole(dx),
-                dy: whole(dy),
-            });
+            // A touchpad says a fraction of a row at a time: what is not a whole
+            // one yet waits for the next, so none is lost nor made up.
+            let id = ui.scope_id().with(("scroll_rest", tab));
+            let rest = ui.data(|d| d.get_temp::<Vec2>(id)).unwrap_or_default() + Vec2::new(dx, dy);
+            let step = rest.round();
+            ui.data_mut(|d| d.insert_temp(id, rest - step));
+            if step != Vec2::ZERO {
+                actions.push(Action::Scroll { tab, dx: step.x, dy: step.y });
+            }
         }
     }
 
@@ -6851,6 +6852,43 @@ mod tests {
             }
             assert_ne!(place(&state), before, "the wheel moves nothing at line {line}");
         }
+    }
+
+    /// As a touchpad says it, a little at a time, the page goes as far as by a wheel.
+    #[test]
+    fn many_small_steps_scroll_as_far_as_one_big_one() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let after = |steps: usize, by: Vec2, unit| {
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            state.apply(Action::NewFile, &workers);
+            let tab = state.active_tab_id().unwrap();
+            let doc = state.views[&tab].doc;
+            state.docs[doc].text = ropey::Rope::from_str(&format!("{}\n", "plum ".repeat(60)).repeat(300));
+            let mut most = 0.0f64;
+            for n in 0..steps + 3 {
+                let mut events = vec![egui::Event::PointerMoved(screen.center())];
+                if n >= 3 {
+                    events.push(egui::Event::MouseWheel { unit, delta: by, source: egui::MouseWheelSource::Wheel, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
+                }
+                let raw = egui::RawInput { screen_rect: Some(screen), focused: true, events, ..Default::default() };
+                let mut actions = Vec::new();
+                crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+                let before = state.views[&tab].scroll_y;
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+                most = most.max(state.views[&tab].scroll_y - before);
+            }
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_x, most)
+        };
+        let line = egui::MouseWheelUnit::Line;
+        assert_eq!(after(1, Vec2::new(0.0, -5.0), line), (15.0, 0.0, 15.0));
+        assert_eq!(after(50, Vec2::new(0.0, -0.1), line), (15.0, 0.0, 1.0));
+        assert_eq!(after(200, Vec2::new(-0.025, -0.025), line), (15.0, 15.0, 1.0));
+        let (down, _, most) = after(100, Vec2::new(0.0, -2.0), egui::MouseWheelUnit::Point);
+        assert!((8.0..=20.0).contains(&down) && most == 1.0, "{down} rows, {most} at once");
     }
 
     /// The part of the minimap on screen has a line at its top and its bottom,

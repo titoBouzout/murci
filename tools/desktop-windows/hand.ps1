@@ -103,6 +103,24 @@ public static class Desk {
       Thread.Sleep(20);
     }
   }
+  // A pen over the places, and on them all but the first when it draws.
+  [StructLayout(LayoutKind.Sequential)] struct Held { public uint Type, Blank; public Finger Info; }
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateSyntheticPointerDevice(uint type, uint count, uint shown);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool InjectSyntheticPointerInput(IntPtr device, [In] Held[] held, uint count);
+  static IntPtr pen;
+  public static void Pen(int[] xs, int[] ys, bool draws) {
+    if (pen == IntPtr.Zero && (pen = CreateSyntheticPointerDevice(3, 1, 1)) == IntPtr.Zero) throw new Exception("no pen: " + Marshal.GetLastWin32Error());
+    for (int i = 0; i <= xs.Length + 1; i++) {
+      int at = Math.Min(i, xs.Length - 1);
+      uint flags = i > xs.Length ? 0x20000u : !draws || i == 0 ? 0x20002u : i == 1 ? 0x10006u : i < xs.Length ? 0x20006u : 0x40002u;
+      // The fields of a finger past its place are those of a pen: its pressure is where the contact starts.
+      var one = new Held { Type = 3, Info = new Finger { Kind = 3, Flags = flags, At = new Spot { X = xs[at], Y = ys[at] }, TouchMask = 1, Contact = new Box { Left = draws && i > 0 && i < xs.Length ? 512 : 0 } } };
+      if (!InjectSyntheticPointerInput(pen, new[] { one }, 1)) throw new Exception("pen " + i + ": " + Marshal.GetLastWin32Error());
+      Thread.Sleep(20);
+    }
+  }
+  // 120 is a notch of a wheel; a touchpad says a few at a time.
+  public static void Wheel(int by) { mouse_event(0x800, 0, 0, (uint)by, UIntPtr.Zero); }
   // How light the inside of what window of a process opens next is on the
   // screen, a look at a time from when it is there: `light/looked at`.
   public static Func<string[]> Light(int process, int milliseconds) {

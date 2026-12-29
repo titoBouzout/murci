@@ -80,6 +80,37 @@ function Saved([string]$meant) {
   try { Until { [IO.File]::ReadAllText($file) -ceq $meant } 'the text' 5 | Out-Null }
   catch { throw "what was saved is '$(([IO.File]::ReadAllText($file).ToCharArray() | ForEach-Object { if ([int]$_ -gt 126 -or [int]$_ -lt 32) { '<{0:X}>' -f [int]$_ } else { $_ } }) -join '')'" }
 }
+# A page of numbered lines in the first tab, and what is written there after something is done to it.
+function After([scriptblock]$do) {
+  Stop-Murci; [IO.File]::WriteAllText("$project\two.txt", (-join (1..300 | ForEach-Object { "line $_ of these`n" }))); Start-Murci
+  # Or a click is the second of a double one.
+  Start-Sleep -Milliseconds 700
+  & $do
+  Press $window 'x', 'ctrl+s'
+  Until { [IO.File]::ReadAllText("$project\two.txt") -match 'x' } 'what was typed' | Out-Null
+  $lines = [IO.File]::ReadAllText("$project\two.txt") -split "`n"
+  $n = 0..($lines.Count - 1) | Where-Object { $lines[$_] -match 'x' } | Select-Object -First 1
+  "$($lines.Count) lines, and $($n + 1) is '$($lines[$n])'"
+}
+# With the input method of a language: `$do` is tried again after `$turn`, for it starts in Latin or not as it was left.
+function With-Method([string]$language, [string]$layout, [string[]]$turn, [scriptblock]$do) {
+  $before = Get-WinUserLanguageList
+  try {
+    $with = Get-WinUserLanguageList
+    if (-not ($with | Where-Object LanguageTag -like "$language*")) { $with.Add($language); Set-WinUserLanguageList $with -Force -WarningAction SilentlyContinue }
+    Start-Sleep -Milliseconds 1500; Start-Murci
+    [Desk]::Layout($window, $layout); Start-Sleep -Milliseconds 1500
+    foreach ($last in $false, $false, $false, $true) {
+      try { & $do; break } catch { if ($last) { throw } }
+      Press $window 'escape', 'escape', 'ctrl+a', 'delete'; Press $window $turn; Start-Sleep -Milliseconds 400
+    }
+  } finally {
+    [Desk]::Layout($window, '00000409'); Stop-Murci
+    Set-WinUserLanguageList $before -Force -WarningAction SilentlyContinue
+  }
+}
+# What window is on a place of the screen.
+function What($at) { $one = [Desk]::Under($at[0], $at[1]); "'$([Desk]::Title($one))', a $([Desk]::Kind($one)) at $([Desk]::Seen($one))" }
 function Listed([string]$folder) { (Get-ChildItem $folder | Sort-Object Name | ForEach-Object Name) -join '|' }
 function Holds([string]$folder, [string[]]$names) {
   $meant = ($names | Sort-Object) -join '|'
@@ -416,6 +447,54 @@ $checks = [ordered]@{
     $at = Text; [Desk]::Touch(@($at[0]), @($at[1]))
     Press $window 'x'
     Saved ("`n" * 9 + "x`n")
+  }
+  'point with a pen' = {
+    $at = Text; $to = Spot 260 300
+    $clicked = After { Click $window $at }
+    # Only over the page it does nothing, however it moves.
+    $tapped = After { [Desk]::Pen(@(1..30 | ForEach-Object { $at[0] }), @(1..30 | ForEach-Object { $at[1] - 200 + 10 * $_ }), $false); [Desk]::Pen(@($at[0], $at[0]), @($at[1], $at[1]), $true); Start-Sleep -Milliseconds 300 }
+    Same $tapped $clicked 'what a pen that taps leaves'
+    $dragged = After { Drag $window $at @(, $to) }
+    $drawn = After {
+      $xs = @($at[0]) + @(0..15 | ForEach-Object { [int]($at[0] + ($to[0] - $at[0]) * $_ / 15) }); $ys = @($at[1]) + @(0..15 | ForEach-Object { [int]($at[1] + ($to[1] - $at[1]) * $_ / 15) })
+      [Desk]::Pen($xs, $ys, $true); Start-Sleep -Milliseconds 300
+    }
+    Same $drawn $dragged 'what a pen that draws leaves'
+    if ($drawn -eq $tapped) { throw 'nothing was selected' }
+  }
+  'scroll with a touchpad' = {
+    $by = { param([int]$times, [int]$step) After { $at = Text; [Desk]::PointAt($at[0], $at[1]); 1..$times | ForEach-Object { [Desk]::Wheel($step); Start-Sleep -Milliseconds 12 }; Start-Sleep -Milliseconds 900; Click $window $at } }
+    $wheel = & $by 5 -120
+    Same (& $by 50 -12) $wheel 'where many small steps end'
+    Same (& $by 200 -3) $wheel 'where many smaller ones end'
+    if ($wheel -eq (After { Click $window (Text) })) { throw 'nothing moved' }
+  }
+  'write with the emoji panel' = {
+    Press $window 'a', 'win+190'
+    Start-Sleep -Milliseconds 2500
+    [Desk]::Key(13, $true); [Desk]::Key(13, $false); Start-Sleep -Milliseconds 700
+    [Desk]::Key(27, $true); [Desk]::Key(27, $false); Start-Sleep -Milliseconds 500
+    Press $window 'b', 'ctrl+s'
+    $said = { ([IO.File]::ReadAllText("$project\two.txt").ToCharArray() | ForEach-Object { '{0:X}' -f [int]$_ }) -join ' ' }
+    Until { [IO.File]::ReadAllText("$project\two.txt") -match '^a[\uD83C-\uD83E\u2600-\u27BF].*b' } "an emoji between a and b, where $(& $said) is" 5 | Out-Null
+  }
+  'write Japanese' = {
+    With-Method 'ja-JP' '00000411' '22' {
+      Press $window 'n', 'i', 'h', 'o', 'n', 'g', 'o', 'space', 'space'
+      Start-Sleep -Milliseconds 900
+      # The list hangs from the line, and has a shadow nobody sees around it.
+      $list = [Desk]::Under((Spot 100 110)[0], (Spot 100 110)[1])
+      if ($list -eq $window) { throw 'no list of candidates is under the line' }
+      Near ([Desk]::Seen($list).Top) (Spot 0 32)[1] 'the top of the list'
+      Press $window 'enter', 'enter'
+      $written = "$([char]0x65E5)$([char]0x672C)$([char]0x8A9E)`n"
+      Saved $written
+      # Off, on another window and back, and on again.
+      Press $window 'ctrl+a', 'delete', '26', 'o', 'k'
+      Explorer $drop; Click $beside (Blank); Click $window (Text)
+      Press $window '22', 'n', 'i', 'h', 'o', 'n', 'g', 'o', 'space', 'enter', 'enter'
+      Saved "ok$written"
+    }
   }
   'the driver of the screen starts again' = {
     Press $window 'a', 'win+ctrl+shift+b'

@@ -50,12 +50,12 @@ def place(x, y, w, h):
 class Murci:
     """One with a folder of its own: its settings, its session and what it says."""
 
-    def __init__(self, display, *places):
+    def __init__(self, display, *places, **settings):
         self.home = pathlib.Path(tempfile.mkdtemp(prefix="murci-", dir=os.environ["ROOM"]))
         self.files = [self.home / name for name in ("a.txt", "b.txt")]
         for file in self.files:
             file.write_text("text\n")
-        self.write("settings/settings.json", {"zoom": ZOOM, "display_server": display})
+        self.write("settings/settings.json", {"zoom": ZOOM, "display_server": display, **settings})
         shells = [{"active": 0, "tabs": [{"path": str(file)}], "geometry": at} for file, at in zip(self.files, places)]
         if shells:
             self.write("session/session.json", {**shells[0], "windows": shells[1:]})
@@ -94,8 +94,9 @@ class Murci:
 # ---- the windows of X
 
 
-def x_windows(close=False):
-    """Where Murci's windows are, by their titles; asked to close, as by their corner."""
+def x_windows(close=False, hide=None, look=None):
+    """Where Murci's windows are, by their titles; asked to close, as by their corner. One
+    can be sent to the taskbar, or a property of each read instead of its place."""
     x, W, P = c.CDLL("libX11.so.6"), c.c_ulong, c.c_void_p
     x.XOpenDisplay.restype, x.XDefaultRootWindow.restype, x.XInternAtom.restype = P, W, W
     x.XDefaultRootWindow.argtypes = x.XFlush.argtypes = x.XFree.argtypes = x.XCloseDisplay.argtypes = [P]
@@ -103,6 +104,7 @@ def x_windows(close=False):
     x.XQueryTree.argtypes = [P, W] + [P] * 4
     x.XGetGeometry.argtypes = [P, W] + [P] * 7
     x.XTranslateCoordinates.argtypes = [P, W, W, c.c_int, c.c_int] + [P] * 3
+    x.XIconifyWindow.argtypes = [P, W, c.c_int]
     x.XSendEvent.argtypes = [P, W, c.c_int, c.c_long, P]
     x.XGetWindowProperty.argtypes = [P, W, W, c.c_long, c.c_long, c.c_int, W] + [P] * 5
     ignore = c.CFUNCTYPE(c.c_int, P, P)(lambda *_: 0)  # a window that went meanwhile
@@ -138,6 +140,11 @@ def x_windows(close=False):
         x.XTranslateCoordinates(display, window, root, 0, 0, *map(c.byref, (*at, rest[3])))
         found[said(window, b"_NET_WM_NAME").decode().split(" ")[0]] = place(*(n.value for n in (*at, *size)))
         assert said(window, b"_NET_WM_ICON"), "a window has no icon"
+        if look:
+            found[next(reversed(found))] = said(window, look).decode()
+        if hide and next(reversed(found)) == hide:
+            x.XIconifyWindow(display, window, 0)
+            x.XFlush(display)
         if close:
             told = Message(33, 0, 1, display, window, atom(b"WM_PROTOCOLS"), 32, (c.c_long * 5)(atom(b"WM_DELETE_WINDOW"), 0))
             x.XSendEvent(display, window, 0, 0, c.byref(told))
@@ -162,19 +169,18 @@ def zoomed():
     first, second = place(100, 80, 1300, 780), place(300, 200, 1270, 760)
     murci = Murci("x11", first, second)
     settled({"a.txt": first, "b.txt": second})
-    # One by one: the last to close is the one that is kept.
+    # Asked together, they close one by one: the last is the one that is kept.
     for _ in range(2):
         time.sleep(1)
-        x_windows(close=True)
-        until(lambda: murci.child.poll() is not None or len(x_windows()) == 1, "window closed")
         x_windows(close=True)
         murci.child.wait(12)
         kept = json.loads((murci.home / "user/session/session.json").read_text())["geometry"]
         meant = {key: kept[key] for key in first}
         assert meant in (first, second), f"what is kept is {kept}"
         murci.start()
-        until(x_windows, "window")
-        settled({next(iter(x_windows())): meant})
+        # Not by its title, which says no file until one is read.
+        until(lambda: list(x_windows().values()) == [meant], lambda: f"window at {meant}, and there is {x_windows()}")
+        until(lambda: "Murci" not in x_windows(), "file in it")
     murci.stop()
 
 
@@ -208,6 +214,34 @@ def forward():
         time.sleep(0.5)
     until(lambda: murci.told(r'\.activate\("of-a-terminal"'), "word to the compositor")
     murci.stop()
+
+
+@check("the others go on while a window is hidden")
+def one_hidden():
+    first, second = place(100, 80, 1300, 780), place(300, 200, 1270, 760)
+    for hidden in ("a.txt", "b.txt"):
+        murci = Murci("x11", first, second)
+        settled({"a.txt": first, "b.txt": second})
+        x_windows(hide=hidden)
+        time.sleep(1)
+        # A new file each time: it goes to the window that is seen, and is drawn there.
+        for n in range(3):
+            file = murci.home / f"{n}.txt"
+            file.write_text("text\n")
+            begun = time.monotonic()
+            same(murci.launch(file).wait(12), 0, "what the launch ended with")
+            until(lambda: f"{n}.txt" in x_windows(), lambda: f"{n}.txt in a title, and there is {x_windows()}", 4)
+            assert time.monotonic() - begun < 4, "it is slow with a window hidden"
+        same(murci.child.poll(), None, "what Murci ended with")
+        murci.stop()
+
+
+@check("the title bar of the desktop is dark or light as Murci is")
+def title_bar():
+    for look in ("dark", "light"):
+        murci = Murci("x11", place(100, 80, 1300, 780), window_decorations=True, appearance=look)
+        until(lambda: set(x_windows(look=b"_GTK_THEME_VARIANT").values()) == {look}, lambda: f"{look} bar, and it is {x_windows(look=b'_GTK_THEME_VARIANT')}")
+        murci.stop()
 
 
 @check("a launch that waits starts an editor apart, and ends with it")
