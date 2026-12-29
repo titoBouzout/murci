@@ -549,6 +549,35 @@ impl State {
                     consumed: false,
                 }
             }
+            // MURCI PATCH: text dragged from another program: over the window, and
+            // let go of, which pastes there. See vendor/PATCH.md.
+            WindowEvent::HoveredText(at) => {
+                self.on_cursor_moved(window, *at);
+                if self.egui_input.hovered_files.is_empty() {
+                    self.egui_input.hovered_files.push(egui::HoveredFile {
+                        path: None,
+                        mime: "text/plain".to_owned(),
+                    });
+                }
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
+            WindowEvent::DroppedText(text, at) => {
+                self.on_cursor_moved(window, *at);
+                self.egui_input.hovered_files.clear();
+                if let Some(pos) = self.pointer_pos_in_points {
+                    self.egui_input.events.push(egui::Event::MiddleClickPaste {
+                        pos,
+                        text: text.clone(),
+                    });
+                }
+                EventResponse {
+                    repaint: true,
+                    consumed: false,
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) => {
                 self.egui_input.hovered_files.clear();
@@ -1311,6 +1340,13 @@ impl State {
         platform_output: egui::PlatformOutput,
     ) {
         profiling::function_scope!();
+
+        // MURCI PATCH: what the program says of text dragged here from another.
+        winit::event::take_dropped_text(
+            self.egui_ctx
+                .data(|d| d.get_temp(egui::Id::unique("takes-dropped-text")))
+                .unwrap_or(false),
+        );
 
         let egui::PlatformOutput {
             commands,
@@ -2793,6 +2829,8 @@ pub fn short_window_event_description(event: &winit::event::WindowEvent) -> &'st
         WindowEvent::DroppedFile { .. } => "WindowEvent::DroppedFile",
         WindowEvent::HoveredFile { .. } => "WindowEvent::HoveredFile",
         WindowEvent::HoveredFileCancelled => "WindowEvent::HoveredFileCancelled",
+        WindowEvent::HoveredText { .. } => "WindowEvent::HoveredText",
+        WindowEvent::DroppedText { .. } => "WindowEvent::DroppedText",
         WindowEvent::Focused { .. } => "WindowEvent::Focused",
         WindowEvent::KeyboardInput { .. } => "WindowEvent::KeyboardInput",
         WindowEvent::ModifiersChanged { .. } => "WindowEvent::ModifiersChanged",

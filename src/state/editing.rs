@@ -645,6 +645,47 @@ impl AppState {
         self.replace_typed(tab, &op, w);
     }
 
+    /// Move or copy a selection to where it was dragged. The one the pointer
+    /// holds, there being one pointer; the others stay, shifted.
+    pub(super) fn drop_selection(&mut self, tab: TabId, (held, to): (usize, usize), copy: bool, w: &Workers) {
+        let Some(view) = self.views.get(&tab) else { return };
+        let Some(doc) = self.docs.get(view.doc) else { return };
+        if doc.read_only {
+            self.set_status("read-only");
+            return;
+        }
+        if doc.linked.is_some() {
+            self.set_status("each of these is part of a file: move it in its tab");
+            return;
+        }
+        let is_held = |caret: &Caret| caret.has_selection() && (caret.range().0..caret.range().1).contains(&held);
+        let Some(index) = view.carets().iter().position(is_held) else { return };
+        let (start, end) = view.carets()[index].range();
+        let to = to.min(doc.len_chars());
+        if !copy && (start..=end).contains(&to) {
+            return;
+        }
+        let text = doc.text.slice(start..end).to_string();
+        let put = Edit { start: to, removed: String::new(), inserted: text.clone() };
+        let taken = Edit { start, removed: text, inserted: String::new() };
+        let len = end - start;
+        // The later of the two first, so that each is where it says.
+        let (edits, at) = match (copy, to >= end) {
+            (true, _) => (vec![put], to),
+            (false, true) => (vec![put, taken], to - len),
+            (false, false) => (vec![taken, put], to),
+        };
+        let place = |carets: &mut Vec<Caret>| {
+            for caret in carets.iter_mut() {
+                caret.primary = false;
+                caret.goal_col = None;
+            }
+            carets[index] = Caret { anchor: at, cursor: at + len, goal_col: None, primary: true };
+        };
+        let doc_id = view.doc;
+        self.splice_with(tab, doc_id, edits, history::Grouping::Alone, place, w);
+    }
+
     /// Put what the system replaces a word by in its place, once the word has
     /// ended, in prose: text that is no code, a comment or a string. An undo step
     /// of its own, which gives the word back.

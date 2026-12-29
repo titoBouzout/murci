@@ -1355,6 +1355,8 @@ fn draw(
         ui.data_mut(|d| d.remove::<bool>(fold_press));
     }
 
+    actions.extend(page.dropped(ui));
+
     // An I-beam over the text, an arrow over the gutter and the rails: the
     // pointer says what a press would do.
     // And a pointing hand over an arrow that would fold something, so the
@@ -2989,6 +2991,31 @@ impl Page<'_> {
             }
             let already = ui.data(|d| d.get_temp::<bool>(handled)) == Some(true);
 
+            // Pressed on what is selected, which a drag then carries. A click
+            // there is a click.
+            let carry = response.id.with("carry");
+            if pressed {
+                let held = on_text
+                    && repeat == Some(1)
+                    && modifiers.is_none()
+                    && state.settings().drag_text
+                    && !(opened || picking)
+                    && layout.char_under(m, press).is_some_and(|at| {
+                        let held = |caret: &Caret| caret.has_selection() && (caret.range().0..caret.range().1).contains(&at);
+                        carets_touching(self.carets, at, at + 1).any(held)
+                    });
+                ui.data_mut(|d| match layout.char_under(m, press).filter(|_| held) {
+                    Some(at) => {
+                        d.insert_temp(carry, at);
+                    }
+                    None => d.remove::<usize>(carry),
+                });
+            }
+            let carried = ui.data(|d| d.get_temp::<usize>(carry));
+            if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+                ui.data_mut(|d| d.remove::<usize>(carry));
+            }
+
             for (button, egui_button) in [
                 (crate::keymap::Button::Left, egui::PointerButton::Primary),
                 (crate::keymap::Button::Middle, egui::PointerButton::Middle),
@@ -2999,6 +3026,10 @@ impl Page<'_> {
                     continue;
                 }
                 if button == crate::keymap::Button::Left {
+                    // It is what is selected that is taken hold of.
+                    if carried.is_some() && response.drag_started_by(egui_button) {
+                        continue;
+                    }
                     if taken {
                         resolve(button, repeat.unwrap_or(1));
                         continue;
@@ -3021,6 +3052,9 @@ impl Page<'_> {
                 if response.triple_clicked_by(egui_button) {
                     resolve(button, 3);
                 }
+            }
+            if let Some(held) = carried {
+                self.carry(ui, held, pos, actions);
             }
             // On a mark, and it was the left button that landed there: the
             // only way the report opens by pointer. It used to open on the
@@ -3135,6 +3169,73 @@ impl Page<'_> {
             }
         }
         clicked_mark
+    }
+
+    /// Where text let go of there would go, if that is over the text.
+    fn place_of_drop(&self, pos: Pos2) -> Option<usize> {
+        let text = Rect::from_min_max(Pos2::new(self.rect.left() + self.gutter_w, self.rect.top()), Pos2::new(self.text_right, self.rect.bottom()));
+        text.contains(pos).then(|| self.layout.char_at(self.m, pos))
+    }
+
+    /// Say where what is being dragged would land.
+    fn mark_drop(&self, ui: &egui::Ui, at: usize) {
+        let Some((index, x)) = self.layout.caret(self.m, at) else { return };
+        let y = self.top + (index as f32 - self.frac) * self.row_h;
+        self.painter.vline(x, y..=y + self.row_h, Stroke::new(2.0, self.g.caret));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// The selection the button went down on, while it is dragged and as it is
+    /// let go of.
+    fn carry(&self, ui: &egui::Ui, held: usize, pos: Pos2, actions: &mut Vec<Action>) {
+        let is_copy = ui.input(|i| if cfg!(target_os = "macos") { i.modifiers.alt } else { i.modifiers.ctrl });
+        let place = self.place_of_drop(pos);
+        if self.response.drag_stopped_by(egui::PointerButton::Primary) {
+            actions.extend(place.map(|to| Action::DropSelection { tab: self.tab, held, to, copy: is_copy }));
+            return;
+        }
+        if !self.response.dragged_by(egui::PointerButton::Primary) {
+            return;
+        }
+        ui.ctx().set_cursor_icon(match (place, is_copy) {
+            (None, _) => egui::CursorIcon::NoDrop,
+            (_, true) => egui::CursorIcon::Copy,
+            (_, false) => egui::CursorIcon::Grabbing,
+        });
+        // Held past an edge, or on the last row of it, the page comes along.
+        let rows = match pos.y {
+            y if y < self.top + self.row_h => -((self.top + self.row_h - y) / self.row_h).ceil(),
+            y if y > self.rect.bottom() - self.row_h => ((y - self.rect.bottom() + self.row_h) / self.row_h).ceil(),
+            _ => 0.0,
+        };
+        if rows != 0.0 {
+            actions.push(Action::Scroll { tab: self.tab, dx: 0.0, dy: rows.clamp(-MOST_DRAGGED, MOST_DRAGGED) });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if let Some(at) = place {
+            self.mark_drop(ui, at);
+        }
+    }
+
+    /// Text dragged from another program: where it would land, and what was let
+    /// go of. It comes as the paste of a middle click that nobody made.
+    fn dropped(&self, ui: &egui::Ui) -> Option<Action> {
+        if !self.state.settings().drag_text || !self.response.contains_pointer() {
+            return None;
+        }
+        let (over, let_go) = ui.input(|i| {
+            let is_text = i.raw.hovered_files.iter().any(crate::ui::is_text);
+            let let_go = i.events.iter().find_map(|event| match event {
+                egui::Event::MiddleClickPaste { pos, text } if !i.pointer.button_pressed(egui::PointerButton::Middle) => Some((*pos, text.clone())),
+                _ => None,
+            });
+            (i.pointer.latest_pos().filter(|_| is_text), let_go)
+        });
+        if let Some(at) = over.and_then(|pos| self.place_of_drop(pos)) {
+            self.mark_drop(ui, at);
+        }
+        let (pos, text) = let_go?;
+        self.place_of_drop(pos).map(|pos| Action::PasteSelection { tab: self.tab, pos, text })
     }
 
     /// The scroll that keeps the caret on screen, when this view is following it.
@@ -7828,10 +7929,12 @@ mod tests {
     fn the_layouts_fold_arrow_agrees_with_the_rope() {
         let text = "fn a() {\n\n\n    one\n}\nx\n\tif y {\n\t\tz\n\n\n\n\n\n\t\tw\n\t}\n  \nend";
         let doc = crate::state::document::Document::new(None, ropey::Rope::from_str(text));
-        let none = Folds::default();
-        for first in 0..doc.len_lines() {
+        let mut folded = Folds::default();
+        folded.fold(&doc.text, doc.version, 6, 14);
+        // What is after a fold is under its head on the screen, and heads nothing for that.
+        for (folds, first) in [Folds::default(), folded].iter().flat_map(|folds| (0..doc.len_lines()).map(move |first| (folds, first))) {
             for rows in 1..8 {
-                let layout = Layout::visible(&doc, &none, 4, first, 0, rows, None, f32::INFINITY, false);
+                let layout = Layout::visible(&doc, folds, 4, first, 0, rows, None, f32::INFINITY, false);
                 for (index, entry) in layout.lines.iter().enumerate() {
                     assert_eq!(
                         layout.foldable(index, &doc.text, 4),

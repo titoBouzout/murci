@@ -125,6 +125,9 @@
   // Move a line back to its block's column when you type what closes the block, such as }, case or else.
   "auto_dedent": true,
 
+  // Move what is selected by dragging it, and take text dragged here from another program. Held as it is let go of, Ctrl (Option on a Mac) leaves a copy instead. Off, a press on a selection always starts a new one.
+  "drag_text": false,
+
   // Type the closing bracket or quote along with the opening one. Typing the closer steps over it, Backspace in an empty pair removes both, and typing an opener over a selection wraps it. Quotes are paired only where they start a string.
   "auto_close_brackets": true,
 

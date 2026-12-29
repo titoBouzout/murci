@@ -147,6 +147,20 @@ pub enum StartCause {
     Init,
 }
 
+/// MURCI PATCH: whether text dragged from another program is taken.
+static TAKES_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// MURCI PATCH: say whether text dragged from another program is taken. Not
+/// until this says so.
+pub fn take_dropped_text(is_taken: bool) {
+    TAKES_TEXT.store(is_taken, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn takes_dropped_text() -> bool {
+    TAKES_TEXT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Describes an event from a [`Window`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowEvent {
@@ -190,6 +204,13 @@ pub enum WindowEvent {
     /// There will be a single `HoveredFileCancelled` event triggered even if multiple files were
     /// hovered.
     HoveredFileCancelled,
+
+    /// MURCI PATCH: text is being dragged over the window, there. It ends with
+    /// `HoveredFileCancelled` or `DroppedText`. See `take_dropped_text`.
+    HoveredText(PhysicalPosition<f64>),
+
+    /// MURCI PATCH: text has been dropped into the window, there.
+    DroppedText(String, PhysicalPosition<f64>),
 
     /// The window gained or lost focus.
     ///

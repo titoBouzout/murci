@@ -66,12 +66,17 @@ fn dropped(state: &AppState, ctx: &egui::Context) -> Vec<Action> {
     paths.into_iter().map(Action::OpenPath).collect()
 }
 
+/// Whether what is dragged over the window is text and no file.
+pub fn is_text(over: &egui::HoveredFile) -> bool {
+    over.path.is_none() && over.mime == "text/plain"
+}
+
 /// Say that a drop would land here, while one is being dragged over. A window
 /// that reacts only after the button is released is a window you cannot tell
 /// is a drop target.
 fn drop_hint(state: &AppState, ui: &egui::Ui) {
-    let hovering = ui.ctx().input(|i| i.raw.hovered_files.len());
-    if hovering == 0 {
+    // Text says itself where in the page it would land.
+    if ui.ctx().input(|i| i.raw.hovered_files.iter().all(is_text)) {
         return;
     }
     let rect = ui.ctx().content_rect();
@@ -871,6 +876,14 @@ mod tests {
             typing.matches("is_reading_key.set(").count() == 2 && typing.contains("else if !self.ivars().is_reading_key.get()"),
             "vendor/winit drops what a Mac's list of emoji inserts"
         );
+        for (system, backend) in [
+            ("Wayland", include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/data_device/mod.rs")),
+            ("X11", include_str!("../../vendor/winit/src/platform_impl/linux/x11/event_processor.rs")),
+            ("Windows", include_str!("../../vendor/winit/src/platform_impl/windows/drop_handler.rs")),
+            ("a Mac", include_str!("../../vendor/winit/src/platform_impl/macos/window_delegate.rs")),
+        ] {
+            assert!(backend.contains("HoveredText(") && backend.contains("DroppedText("), "vendor/winit takes no text dragged from another program on {system}");
+        }
         assert!(typing.contains("#[method(mouseDownCanMoveWindow)]"), "vendor/winit moves a Mac's window with the tab dragged");
         let shape = include_str!("../../vendor/winit/src/platform_impl/macos/window_delegate.rs");
         assert!(

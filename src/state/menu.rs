@@ -214,6 +214,30 @@ mod tests {
         }
     }
 
+    /// Of several tabs, those that are not saved are saved, and the rest let be.
+    #[test]
+    fn saving_several_tabs_saves_what_is_not_saved() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        for name in ["a", "b"] {
+            let doc = state.docs.insert(Document::new(Some(format!("/p/{name}.unknown").into()), Rope::from_str("one\n")));
+            state.open_doc_tab(doc);
+        }
+        state.apply(Action::NewFile, &w);
+        let ids: Vec<TabId> = state.win().tabs.iter().map(|tab| tab.id).collect();
+        let tabs = Target::Tabs(ids.clone());
+        assert_eq!(offers(&state, Command::Save, &tabs), Offer::NotNow, "all of it is saved");
+        let saves = |state: &AppState| match Command::Save.to_action_for(state, &tabs) {
+            Some(Action::Each(each)) => each.iter().map(|action| if let Action::SaveTab { index, .. } = action { *index } else { panic!("another action") }).collect::<Vec<_>>(),
+            _ => panic!("nothing to do"),
+        };
+        for (at, meant) in [(1, vec![1]), (2, vec![1, 2])] {
+            state.apply(Action::Edit { tab: ids[at], op: EditOp::Insert("x".into()) }, &w);
+            assert_eq!(offers(&state, Command::Save, &tabs), Offer::Yes);
+            assert_eq!(saves(&state), meant);
+        }
+    }
+
     /// A buffer that was never saved has no file to go back to, and no server or
     /// repository to ask about it.
     #[test]

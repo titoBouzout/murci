@@ -1258,6 +1258,7 @@ impl eframe::App for App {
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("takes-dropped-text"), state.settings().drag_text));
         if state.zoom() != *applied_zoom {
             *applied_zoom = state.zoom();
             ctx.set_zoom_factor(state.zoom());

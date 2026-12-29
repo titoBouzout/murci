@@ -13,11 +13,12 @@ $here = [Diagnostics.Process]::GetCurrentProcess().SessionId
 # The folder of a project and what is in it, folders first, as the sidebar lists them.
 $rows = @('project', 'inside', $odd, 'three.txt', 'two.txt')
 
-function Start-Murci([string]$root = $project, [string[]]$tabs = @('two.txt', 'three.txt')) {
+function Start-Murci([string]$root = $project, [string[]]$tabs = @('two.txt', 'three.txt'), [string]$editor = '{}') {
   Stop-Murci
   Remove-Item -Recurse -Force $user -EA 0
   New-Item -ItemType Directory "$user\session", "$user\theme", "$user\shortcuts" | Out-Null
   # Tall rows and even tabs, for where they are to follow from these alone.
+  New-Item -ItemType Directory "$user\settings" | Out-Null; Set-Content "$user\settings\editor.json" $editor
   Set-Content "$user\theme\theme.json" '{ "row_height": 30, "tab_min_width": 120, "tab_max_width": 120 }'
   Set-Content "$user\shortcuts\keymap-tree.json" '[{ "keys": "f6", "command": "os_open" }, { "keys": "f7", "command": "open_with" }, { "keys": "f8", "command": "reveal" }]'
   $session = @{ tree_roots = @($root); open = @(, @($root, $root)); active = 0; tabs = @($tabs | ForEach-Object { @{ path = "$root\$_" } })
@@ -183,6 +184,26 @@ $checks = [ordered]@{
     Start-Sleep -Milliseconds 500
     Same ([Desk]::Windows($murci.Id).Count) 1 'the number of windows'
     Holds $drop @()
+  }
+  'drag text in from another program' = {
+    # On a thread of its own, which a drag holds until it is over.
+    $source = @'
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object Windows.Forms.Form -Property @{ Text = 'text to drag'; StartPosition = 'Manual'; Left = 1200; Top = 200; Width = 400; Height = 300; TopMost = $true }
+$form.Add_MouseDown({ [void]$form.DoDragDrop('dragged', 'Copy') })
+[void]$form.ShowDialog()
+'@
+    $other = Start-Process powershell -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))) -WindowStyle Hidden -PassThru
+    try {
+      $form = Until { [Desk]::Windows($other.Id) | Where-Object { [Desk]::Title($_) -eq 'text to drag' } } 'the window to drag from' 20
+      foreach ($taken in $true, $false) {
+        Start-Murci -editor "{ `"drag_text`": $("$taken".ToLower()) }"
+        $box = [Desk]::Seen($form); $before = [IO.File]::ReadAllText("$project\two.txt")
+        Drag $form (($box.Left + 100), ($box.Top + 150)) @((Spot 400 300), (Text))
+        Click $window (Text); Press $window 'ctrl+s'; Start-Sleep -Milliseconds 700
+        Same ([IO.File]::ReadAllText("$project\two.txt") -match 'dragged') $taken "whether text was dropped, asked for being $taken"
+      }
+    } finally { Stop-Process -Force $other -EA 0 }
   }
   'drag out and back in' = {
     Drag $window (Row $odd) @((Spot 740 300), (Text)) -Holding ctrl

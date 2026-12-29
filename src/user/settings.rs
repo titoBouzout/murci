@@ -360,6 +360,9 @@ pub struct Settings {
     /// Textual, like `auto_close_tags`: a quote pairs only where it starts a
     /// string — not after a word or inside an open one on the line.
     pub auto_close_brackets: bool,
+    /// Whether text is moved by dragging what is selected, and taken when it is
+    /// let go of here out of another program.
+    pub drag_text: bool,
     /// Whether an unclosed bracket at the end of a line indents the line after
     /// it — `indentParens` and `indentSquareBrackets`, the half of the
     /// indentation that is counted rather than matched.
@@ -673,6 +676,7 @@ impl Default for Settings {
             auto_dedent: true,
             auto_close_blocks: true,
             auto_close_brackets: true,
+            drag_text: false,
             indent_brackets: true,
             reindent_paste: true,
             continue_lists: true,
@@ -1585,6 +1589,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("paste_indents", "Make Ctrl+V adjust pasted text to the indentation of the line it lands on. Off, it pastes exactly what was copied. Paste And Indent and Paste Plain are always available as commands."),
     ("auto_indent", "Indent new lines by the language's rules when you press Return. Off, a new line starts where the one above does."),
     ("auto_dedent", "Move a line back to its block's column when you type what closes the block, such as }, case or else."),
+    ("drag_text", "Move what is selected by dragging it, and take text dragged here from another program. Held as it is let go of, Ctrl (Option on a Mac) leaves a copy instead. Off, a press on a selection always starts a new one."),
     ("auto_close_brackets", "Type the closing bracket or quote along with the opening one. Typing the closer steps over it, Backspace in an empty pair removes both, and typing an opener over a selection wraps it. Quotes are paired only where they start a string."),
     ("auto_close_blocks", "Put the closing bracket on its own line when you press Return between a pair."),
     ("indent_brackets", "Indent the next line after one that ends with an unclosed bracket. The language decides which brackets count."),

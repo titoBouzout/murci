@@ -2282,9 +2282,9 @@ impl Command {
             Command::CloseOtherTabs { force } => Action::CloseOtherTabs { keep: tabs.to_vec(), force: *force },
             Command::ToggleTabPin => Action::PinTabs { tabs: tabs.to_vec(), is_pinned: !state.are_pinned(tabs) },
             Command::TearOffTab if places().count() < state.win().tabs.len() => Action::TabsToNewWindow(tabs.to_vec()),
-            // Without a file each would ask where it goes.
+            // Those that are not saved. One without a file asks where it goes.
             Command::Save | Command::SaveNoFormat => {
-                let is_due = |index: &usize| state.doc_of(state.win().tabs[*index].id).is_some_and(|doc| doc.path.is_some() && doc.is_dirty());
+                let is_due = |index: &usize| state.doc_of(state.win().tabs[*index].id).is_some_and(|doc| doc.is_dirty() && !doc.read_only && doc.commit.is_none() && doc.linked.is_none());
                 Action::Each(places().filter(is_due).map(|index| Action::SaveTab { index, format: *self == Command::Save }).collect())
             }
             Command::Reload => Action::Each(places().map(Action::ReloadTab).collect()),

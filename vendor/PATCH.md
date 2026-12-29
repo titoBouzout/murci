@@ -256,6 +256,16 @@ The window's buttons are the system's, over a tab bar of ours. In
 `platform_impl/macos/view.rs`, `mouseDownCanMoveWindow` says no: the system
 otherwise moves the window by whatever is dragged there, a tab included.
 
+## Text dragged from another program
+
+winit knows of files alone. `WindowEvent::HoveredText` says where text is being
+dragged over a window and `DroppedText` hands it over, on every system, once
+`event::take_dropped_text` said that it is wanted; until then it is refused as
+before. They are in each backend beside the files. `vendor/egui-winit` makes a
+paste where it was let go of out of the second, as of a middle click, which every
+field of egui takes. On Windows `IDropTarget` is declared as it is called: the
+place comes by value, and upstream, which never reads it, has a pointer.
+
 ## The first click on a Mac
 
 A click on a window that is not in front brings it there and does nothing else,

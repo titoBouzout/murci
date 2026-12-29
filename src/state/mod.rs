@@ -3519,6 +3519,7 @@ impl AppState {
                 let copied = Copied { parts: vec![text], lines: false };
                 self.apply(Action::Edit { tab, op: EditOp::PasteCopied { copied, indented: false } }, w);
             }
+            Action::DropSelection { tab, held, to, copy } => self.drop_selection(tab, (held, to), copy, w),
             Action::SelectAll { tab } => self.select_all(tab),
             Action::InvertSelection { tab } => self.invert_selection(tab),
             Action::ExtendCursor { tab, pos } => self.extend_cursor(tab, pos),

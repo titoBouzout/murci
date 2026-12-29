@@ -8,6 +8,7 @@ use percent_encoding::percent_decode;
 use x11rb::protocol::xproto::{self, ConnectionExt};
 
 use super::atoms::AtomName::None as DndNone;
+use crate::dpi::PhysicalPosition;
 use super::atoms::*;
 use super::{util, CookieResultExt, X11Error, XConnection};
 
@@ -47,11 +48,14 @@ pub struct Dnd {
     pub source_window: Option<xproto::Window>,
     // Populated by SelectionNotify event handler (triggered by XdndPosition event handler)
     pub result: Option<Result<Vec<PathBuf>, DndDataParseError>>,
+    // MURCI PATCH: it carries text to be taken, offered as this, and is there.
+    pub text: Option<(xproto::Atom, PhysicalPosition<f64>)>,
+    pub text_read: Option<String>,
 }
 
 impl Dnd {
     pub fn new(xconn: Arc<XConnection>) -> Result<Self, X11Error> {
-        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None })
+        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None, text: None, text_read: None })
     }
 
     pub fn reset(&mut self) {
@@ -59,6 +63,16 @@ impl Dnd {
         self.type_list = None;
         self.source_window = None;
         self.result = None;
+        self.text = None;
+        self.text_read = None;
+    }
+
+    /// MURCI PATCH: what text is offered as, where it is taken and there is no file.
+    pub fn wanted_text(&self) -> Option<xproto::Atom> {
+        let atoms = self.xconn.atoms();
+        let types = self.type_list.as_ref()?;
+        let is_text = crate::event::takes_dropped_text() && !types.contains(&atoms[TextUriList]);
+        [atoms[TextPlainUtf8], atoms[Utf8Text]].into_iter().find(|text| is_text && types.contains(text))
     }
 
     pub unsafe fn send_status(
@@ -69,7 +83,7 @@ impl Dnd {
     ) -> Result<(), X11Error> {
         let atoms = self.xconn.atoms();
         let (accepted, action) = match state {
-            DndState::Accepted => (1, atoms[XdndActionPrivate]),
+            DndState::Accepted => (1, atoms[if self.text.is_some() { XdndActionCopy } else { XdndActionPrivate }]),
             DndState::Rejected => (0, atoms[DndNone]),
         };
         self.xconn
@@ -93,7 +107,7 @@ impl Dnd {
     ) -> Result<(), X11Error> {
         let atoms = self.xconn.atoms();
         let (accepted, action) = match state {
-            DndState::Accepted => (1, atoms[XdndActionPrivate]),
+            DndState::Accepted => (1, atoms[if self.text.is_some() { XdndActionCopy } else { XdndActionPrivate }]),
             DndState::Rejected => (0, atoms[DndNone]),
         };
         self.xconn
@@ -128,7 +142,7 @@ impl Dnd {
             .convert_selection(
                 window,
                 atoms[XdndSelection],
-                atoms[TextUriList],
+                self.text.map_or(atoms[TextUriList], |(offered, _)| offered),
                 atoms[XdndSelection],
                 time,
             )
@@ -140,7 +154,7 @@ impl Dnd {
         window: xproto::Window,
     ) -> Result<Vec<c_uchar>, util::GetPropertyError> {
         let atoms = self.xconn.atoms();
-        self.xconn.get_property(window, atoms[XdndSelection], atoms[TextUriList])
+        self.xconn.get_property(window, atoms[XdndSelection], self.text.map_or(atoms[TextUriList], |(offered, _)| offered))
     }
 
     pub fn parse_data(&self, data: &mut [c_uchar]) -> Result<Vec<PathBuf>, DndDataParseError> {

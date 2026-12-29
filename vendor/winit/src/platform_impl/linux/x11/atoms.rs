@@ -86,10 +86,13 @@ atom_manager! {
     XdndPosition,
     XdndStatus,
     XdndActionPrivate,
+    XdndActionCopy,
     XdndSelection,
     XdndFinished,
     XdndTypeList,
     TextUriList: b"text/uri-list",
+    TextPlainUtf8: b"text/plain;charset=utf-8",
+    Utf8Text: b"UTF8_STRING",
     None: b"None",
 
     // Miscellaneous Atoms

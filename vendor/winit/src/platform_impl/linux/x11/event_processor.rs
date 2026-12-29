@@ -502,7 +502,18 @@ impl EventProcessor {
                 false
             };
 
-            if !accepted {
+            // MURCI PATCH: text says where it is, each time it moves.
+            self.dnd.text = self.dnd.wanted_text().map(|offered| {
+                let packed = xev.data.get_long(2);
+                let (x, y) = ((packed >> 16) as i16, packed as i16);
+                let corner = wt.xconn.translate_coords(window, wt.root).map_or((0, 0), |at| (at.dst_x, at.dst_y));
+                (offered, PhysicalPosition::new(f64::from(x) - f64::from(corner.0), f64::from(y) - f64::from(corner.1)))
+            });
+            if let Some((_, at)) = self.dnd.text {
+                callback(&self.target, Event::WindowEvent { window_id, event: WindowEvent::HoveredText(at) });
+            }
+
+            if !accepted && self.dnd.text.is_none() {
                 unsafe {
                     self.dnd
                         .send_status(window, source_window, DndState::Rejected)
@@ -513,7 +524,7 @@ impl EventProcessor {
             }
 
             self.dnd.source_window = Some(source_window);
-            if self.dnd.result.is_none() {
+            if self.dnd.result.is_none() && self.dnd.text_read.is_none() {
                 let time = if version >= 1 {
                     xev.data.get_long(3) as xproto::Timestamp
                 } else {
@@ -540,6 +551,13 @@ impl EventProcessor {
 
         if xev.message_type == atoms[XdndDrop] as c_ulong {
             let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
+                if let Some((_, at)) = self.dnd.text {
+                    let event = match self.dnd.text_read.take() {
+                        Some(text) => WindowEvent::DroppedText(text, at),
+                        None => WindowEvent::HoveredFileCancelled,
+                    };
+                    callback(&self.target, Event::WindowEvent { window_id, event });
+                }
                 if let Some(Ok(ref path_list)) = self.dnd.result {
                     for path in path_list {
                         let event = Event::WindowEvent {
@@ -593,6 +611,11 @@ impl EventProcessor {
 
         // This is where we receive data from drag and drop
         self.dnd.result = None;
+        if self.dnd.text.is_some() {
+            let read = unsafe { self.dnd.read_data(window) };
+            self.dnd.text_read = read.ok().map(|text| String::from_utf8_lossy(&text).into_owned());
+            return;
+        }
         if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
             let parse_result = self.dnd.parse_data(&mut data);
             if let Ok(ref path_list) = parse_result {

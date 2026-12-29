@@ -914,6 +914,11 @@ impl AppState {
     /// Edits the editor makes by itself, bottom to top: an undo step of their
     /// own, with every caret carried along.
     pub(super) fn splice(&mut self, tab: TabId, doc_id: DocId, edits: Vec<Edit>, grouping: history::Grouping, w: &Workers) {
+        self.splice_with(tab, doc_id, edits, grouping, |_| (), w);
+    }
+
+    /// The same, with a last word on where the view's carets are left.
+    pub(super) fn splice_with(&mut self, tab: TabId, doc_id: DocId, edits: Vec<Edit>, grouping: history::Grouping, place: impl FnOnce(&mut Vec<Caret>), w: &Workers) {
         if edits.is_empty() {
             return;
         }
@@ -922,7 +927,7 @@ impl AppState {
         let Some(doc) = self.docs.get_mut(doc_id) else { return };
         doc.apply_edits(&edits);
         let moved = document::Moved::by(&edits);
-        let after: Vec<Caret> = before
+        let mut after: Vec<Caret> = before
             .iter()
             .map(|caret| Caret {
                 anchor: moved.map(caret.anchor),
@@ -930,9 +935,11 @@ impl AppState {
                 ..*caret
             })
             .collect();
+        place(&mut after);
         if let Some(view) = self.views.get_mut(&tab) {
-            view.set_carets(after.clone());
+            view.set_carets(after);
         }
+        let after = self.views.get(&tab).map(|view| view.carets().to_vec()).unwrap_or_default();
         self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
             doc_id,
@@ -987,7 +994,13 @@ impl AppState {
             }) {
                 dialog = dialog.set_directory(dir);
             }
-            let Some(path) = dialog.save_file() else { return };
+            // Several asked for together are asked about one after another.
+            static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let answer = {
+                let _turn = ASKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                dialog.save_file()
+            };
+            let Some(path) = answer else { return };
             // The buffer *becomes* the file at the new path — it is not opened
             // a second time there. Sending `OpenPath` used to read what had
             // just been written into a second document with a second undo

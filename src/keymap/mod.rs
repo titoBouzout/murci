@@ -1385,6 +1385,7 @@ mod tests {
             vendored.contains("logical_key.or(by_place)") && vendored.contains("modifiers.shift = false;"),
             "the patch is not in force: Compose opens a menu, or Shift selects with Num Lock's arrows — see vendor/PATCH.md"
         );
+        assert!(vendored.contains("WindowEvent::DroppedText(text, at)") && vendored.contains("takes-dropped-text"), "text dragged from another program is lost — see vendor/PATCH.md");
         assert!(vendored.contains(".with_accepts_first_mouse(false)"), "the click that brings a Mac's window forward moves the caret too — see vendor/PATCH.md");
         // What it goes by: logic run without a ui completes no pass.
         let undrawn = egui::Context::default().run_logic(&egui::RawInput::default(), |_| {});

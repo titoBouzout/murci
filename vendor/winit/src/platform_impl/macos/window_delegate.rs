@@ -9,11 +9,11 @@ use core_graphics::display::{CGDisplay, CGPoint};
 use monitor::VideoModeHandle;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
+use objc2::{declare_class, msg_send, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSAppKitVersionNumber, NSAppKitVersionNumber10_12, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSApplication, NSApplicationPresentationOptions, NSBackingStoreType,
-    NSColor, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard,
+    NSColor, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard, NSPasteboardTypeString,
     NSRequestUserAttentionType, NSScreen, NSView, NSWindowButton, NSWindowDelegate,
     NSWindowFullScreenButton, NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
     NSWindowSharingType, NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
@@ -35,7 +35,7 @@ use super::window::WinitWindow;
 use super::{ffi, Fullscreen, MonitorHandle, OsError, WindowId};
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
-use crate::event::{InnerSizeWriter, WindowEvent};
+use crate::event::{takes_dropped_text, InnerSizeWriter, WindowEvent};
 use crate::platform::macos::{OptionAsAlt, WindowExtMacOS};
 use crate::window::{
     Cursor, CursorGrabMode, Icon, ImePurpose, ResizeDirection, Theme, UserAttentionType,
@@ -377,7 +377,7 @@ declare_class!(
             let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
             let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
                 Some(filenames) => filenames,
-                None => return false.into(),
+                None => return self.text_is_over(sender).into(),
             };
             let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
 
@@ -387,6 +387,14 @@ declare_class!(
             });
 
             true
+        }
+
+        // MURCI PATCH: text says where it is. As upstream answers above, true is a copy.
+        #[method(draggingUpdated:)]
+        fn dragging_updated(&self, sender: &NSObject) -> bool {
+            let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
+            let is_file = pb.propertyListForType(unsafe { NSFilenamesPboardType }).is_some();
+            is_file || self.text_is_over(sender)
         }
 
         /// Invoked when the image is released
@@ -406,7 +414,7 @@ declare_class!(
             let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
             let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
                 Some(filenames) => filenames,
-                None => return false.into(),
+                None => return self.text_dropped(sender).into(),
             };
             let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
 
@@ -667,7 +675,8 @@ fn new_window(
         // register for drag and drop operations.
         window
             .registerForDraggedTypes(&NSArray::from_id_slice(&[
-                unsafe { NSFilenamesPboardType }.copy()
+                unsafe { NSFilenamesPboardType }.copy(),
+                unsafe { NSPasteboardTypeString }.copy(),
             ]));
 
         Some(window)
@@ -804,6 +813,34 @@ impl WindowDelegate {
     }
 
     #[track_caller]
+    /// MURCI PATCH: where a drag is, if it is of text that is taken.
+    fn text_at(&self, sender: &NSObject) -> Option<PhysicalPosition<f64>> {
+        let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
+        if !takes_dropped_text() || unsafe { pb.stringForType(NSPasteboardTypeString) }.is_none() {
+            return None;
+        }
+        let at: NSPoint = unsafe { msg_send![sender, draggingLocation] };
+        // The view counts from the top.
+        let at = self.view().convertPoint_fromView(at, None);
+        Some(LogicalPosition::new(at.x, at.y).to_physical(self.scale_factor()))
+    }
+
+    fn text_is_over(&self, sender: &NSObject) -> bool {
+        let at = self.text_at(sender);
+        if let Some(at) = at {
+            self.queue_event(WindowEvent::HoveredText(at));
+        }
+        at.is_some()
+    }
+
+    fn text_dropped(&self, sender: &NSObject) -> bool {
+        let Some(at) = self.text_at(sender) else { return false };
+        let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
+        let Some(text) = (unsafe { pb.stringForType(NSPasteboardTypeString) }) else { return false };
+        self.queue_event(WindowEvent::DroppedText(text.to_string(), at));
+        true
+    }
+
     pub(super) fn view(&self) -> Retained<WinitView> {
         // SAFETY: The view inside WinitWindow is always `WinitView`
         unsafe { Retained::cast(self.window().contentView().unwrap()) }

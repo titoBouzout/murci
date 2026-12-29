@@ -552,6 +552,81 @@ mod tests {
         assert!(offered(shown.frame(egui::Modifiers::NONE, Vec::new())).is_empty(), "another program may have selected since");
     }
 
+    /// What is selected goes where it is dragged, a copy of it with the key for
+    /// one, and only when asked for; the other carets stay.
+    #[test]
+    fn a_selection_is_dragged_and_text_is_dropped() {
+        let ctrl = if cfg!(target_os = "macos") { egui::Modifiers::ALT } else { egui::Modifiers::CTRL };
+        let start = |drag_text: bool| {
+            let mut shown = Screen::over("one two three\n");
+            shown.state.apply(Action::SetSetting { group: crate::state::settings_page::Group::Settings, name: "drag_text".into(), value: drag_text.into() }, &shown.w);
+            shown
+        };
+        let place = |shown: &mut Screen, pos: usize| {
+            let tab = shown.tab();
+            shown.state.apply(Action::PlaceCursor { tab, pos, extend: false }, &shown.w);
+            shown.frame(egui::Modifiers::NONE, Vec::new());
+            shown.frame(egui::Modifiers::NONE, Vec::new()).ime.unwrap().cursor_rect.left_center()
+        };
+        let drag = |shown: &mut Screen, (from, to): (egui::Pos2, egui::Pos2), modifiers: egui::Modifiers| {
+            let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+            shown.frame(egui::Modifiers::NONE, vec![egui::Event::PointerMoved(from)]);
+            shown.frame(egui::Modifiers::NONE, vec![button(from, true, egui::Modifiers::NONE)]);
+            shown.frame(modifiers, vec![egui::Event::PointerMoved(from.lerp(to, 0.5))]);
+            shown.frame(modifiers, vec![egui::Event::PointerMoved(to)]);
+            shown.frame(modifiers, vec![button(to, false, modifiers)]);
+            shown.frame(egui::Modifiers::NONE, Vec::new());
+        };
+        let select = |shown: &mut Screen| {
+            let tab = shown.tab();
+            shown.state.apply(Action::SelectWord { tab, pos: Some(9), add: false }, &shown.w);
+            shown.state.apply(Action::SelectWord { tab, pos: Some(1), add: true }, &shown.w);
+            shown.frame(egui::Modifiers::NONE, Vec::new());
+        };
+        for (is_on, modifiers, said, carets) in [
+            (true, egui::Modifiers::NONE, " twoone three\n", vec![(4, 7), (8, 13)]),
+            (true, ctrl, "one twoone three\n", vec![(7, 10), (11, 16)]),
+        ] {
+            let mut shown = start(is_on);
+            let (from, to) = (place(&mut shown, 1) + egui::vec2(2.0, 0.0), place(&mut shown, 7));
+            select(&mut shown);
+            drag(&mut shown, (from, to), modifiers);
+            assert_eq!(shown.text(), said);
+            let tab = shown.tab();
+            let left: Vec<_> = shown.state.view(tab).unwrap().carets().iter().map(|caret| caret.range()).collect();
+            assert_eq!(left, carets);
+            shown.state.apply(Action::Undo { tab }, &shown.w);
+            assert_eq!(shown.text(), "one two three\n");
+        }
+
+        // Into itself it goes nowhere, a click is a click, and off, a drag selects.
+        let mut shown = start(true);
+        let (from, to) = (place(&mut shown, 0) + egui::vec2(2.0, 0.0), place(&mut shown, 2));
+        select(&mut shown);
+        drag(&mut shown, (from, to), egui::Modifiers::NONE);
+        assert_eq!(shown.text(), "one two three\n");
+        drag(&mut shown, (to, to), egui::Modifiers::NONE);
+        let tab = shown.tab();
+        assert_eq!(shown.state.view(tab).unwrap().carets().iter().map(|caret| caret.range()).collect::<Vec<_>>(), [(2, 2)]);
+        let mut shown = start(false);
+        let (from, to) = (place(&mut shown, 1), place(&mut shown, 7));
+        select(&mut shown);
+        drag(&mut shown, (from, to), egui::Modifiers::NONE);
+        let tab = shown.tab();
+        assert_eq!(shown.text(), "one two three\n");
+        assert_eq!(shown.state.view(tab).unwrap().carets().iter().map(|caret| caret.range()).collect::<Vec<_>>(), [(1, 7)]);
+
+        // From another program, where it was let go of.
+        for (is_on, said) in [(true, "one new two three\n"), (false, "one two three\n")] {
+            let mut shown = start(is_on);
+            let pos = place(&mut shown, 4);
+            shown.frame(egui::Modifiers::NONE, vec![egui::Event::PointerMoved(pos)]);
+            shown.frame(egui::Modifiers::NONE, vec![egui::Event::PointerMoved(pos), egui::Event::MiddleClickPaste { pos, text: "new ".into() }]);
+            shown.frame(egui::Modifiers::NONE, Vec::new());
+            assert_eq!(shown.text(), said);
+        }
+    }
+
     /// A submenu whose every entry went is a name that opens onto nothing.
     #[test]
     fn a_submenu_left_empty_goes_with_its_entries() {

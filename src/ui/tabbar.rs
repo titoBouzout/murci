@@ -292,6 +292,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Held still, a tab is not being taken anywhere: it and those the pointer goes
     // over are chosen together, and letting go brings the menu for them.
     let choosing_id = ui.scope_id().with(CHOOSING);
+    let over_id = ui.scope_id().with("tabs_choosing_over");
+    // The menu is of one that is still chosen, which the one held may not be.
+    let let_go = ui.data(|d| d.get_temp::<TabId>(choosing_id)).filter(|_| !ui.input(|i| i.pointer.primary_down()));
+    let asked_of = let_go.and_then(|held| {
+        let chosen = &state.win().chosen;
+        if chosen.contains(&held) { Some(held) } else { chosen.first().copied() }
+    });
 
     for index in 0..count {
         let tab = &state.win().tabs[index];
@@ -326,7 +333,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if is_down && !response.dragged() && count > 1 {
             let (now, since) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time)));
             if now - since >= HOLD && ui.data(|d| d.get_temp::<TabId>(choosing_id)) != Some(tab.id) {
-                ui.data_mut(|d| d.insert_temp(choosing_id, tab.id));
+                let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
+                ui.data_mut(|d| {
+                    d.insert_temp(choosing_id, tab.id);
+                    d.insert_temp(over_id, (at, Some(index)));
+                });
                 actions.push(Action::ChooseTabs(vec![tab.id]));
                 is_new = true;
             } else if now - since < HOLD {
@@ -335,15 +346,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
         let is_choosing = ui.data(|d| d.get_temp::<TabId>(choosing_id)) == Some(tab.id);
         if is_choosing && !is_new && is_down {
-            let path = pointer_path(ui);
-            let is_over = |at: usize| {
-                let face = Rect::from_min_size(Pos2::new(slots[at] - scroll + strip.left(), full.top()), Vec2::new(widths[at], h)).intersect(strip);
-                face.is_positive() && path.windows(2).any(|step| crosses(step[0], step[1], face))
-            };
-            let win = state.win();
-            let chosen: Vec<TabId> = win.tabs.iter().enumerate().filter(|(at, tab)| win.chosen.contains(&tab.id) || is_over(*at)).map(|(_, tab)| tab.id).collect();
-            if chosen != win.chosen {
-                actions.push(Action::ChooseTabs(chosen));
+            let faces: Vec<Rect> = (0..count)
+                .map(|at| Rect::from_min_size(Pos2::new(slots[at] - scroll + strip.left(), full.top()), Vec2::new(widths[at], h)).intersect(strip))
+                .collect();
+            let (from, over) = ui.data(|d| d.get_temp::<(Pos2, Option<usize>)>(over_id)).unwrap_or((rect.center(), Some(index)));
+            let path = pointer_path(ui, from);
+            let (entered, over) = gone_over(&path, &faces, over);
+            ui.data_mut(|d| d.insert_temp(over_id, (path.last().copied().unwrap_or(from), over)));
+            if !entered.is_empty() {
+                // Gone over once more, one is left out again.
+                let win = state.win();
+                let is_chosen = |at: usize, tab: &crate::state::tab::Tab| win.chosen.contains(&tab.id) != (entered.iter().filter(|one| **one == at).count() % 2 == 1);
+                actions.push(Action::ChooseTabs(win.tabs.iter().enumerate().filter(|(at, tab)| is_chosen(*at, tab)).map(|(_, tab)| tab.id).collect()));
             }
         }
         let dragging = response.dragged() && !is_choosing;
@@ -420,7 +434,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         }
 
-        let released = ui.input(|i| i.pointer.interact_pos()).filter(|_| is_choosing && !is_down);
+        let released = ui.input(|i| i.pointer.interact_pos()).filter(|_| asked_of == Some(tab.id));
         let asked = released.map(super::context_menu::Asked::ByPointer);
         super::context_menu::attach(
             state,
@@ -431,7 +445,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             &mut actions,
         );
         if is_choosing && !is_down {
-            ui.data_mut(|d| d.remove::<TabId>(choosing_id));
+            ui.data_mut(|d| {
+                d.remove::<TabId>(choosing_id);
+                d.remove::<(Pos2, Option<usize>)>(over_id);
+            });
             if state.win().chosen.len() < 2 {
                 actions.push(Action::ChooseTabs(Vec::new()));
             }
@@ -634,15 +651,39 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
 /// Where the pointer went since the last frame, that place first. A quick one
 /// goes over several tabs in a frame.
-fn pointer_path(ui: &egui::Ui) -> Vec<Pos2> {
+fn pointer_path(ui: &egui::Ui, from: Pos2) -> Vec<Pos2> {
     ui.input(|i| {
         let Some(now) = i.pointer.latest_pos() else { return Vec::new() };
         let moves = i.events.iter().filter_map(|event| match event {
             egui::Event::PointerMoved(at) => Some(*at),
             _ => None,
         });
-        std::iter::once(now - i.pointer.delta()).chain(moves).chain([now]).collect()
+        std::iter::once(from).chain(moves).chain([now]).collect()
     })
+}
+
+/// The tabs a pointer comes to along this path, in order and again each time it
+/// comes back, `over` being the one it was on; and the one it ends on.
+fn gone_over(path: &[Pos2], faces: &[Rect], mut over: Option<usize>) -> (Vec<usize>, Option<usize>) {
+    let mut entered = Vec::new();
+    for step in path.windows(2) {
+        // The edge between two of them is neither's.
+        let is_crossed = |at: &usize| faces[*at].width() > 1.0 && crosses(step[0], step[1], faces[*at].shrink2(Vec2::new(0.5, 0.0)));
+        let mut crossed: Vec<usize> = (0..faces.len()).filter(is_crossed).collect();
+        if step[1].x < step[0].x {
+            crossed.reverse();
+        }
+        for at in crossed {
+            if over != Some(at) {
+                entered.push(at);
+                over = Some(at);
+            }
+        }
+        if !faces.iter().any(|face| face.contains(step[1])) {
+            over = None;
+        }
+    }
+    (entered, over)
 }
 
 /// Whether going straight from one place to the other goes over any of `rect`.
@@ -1154,12 +1195,38 @@ mod tests {
             frame(&mut state, vec![Event::PointerMoved(off)]);
             assert_eq!(state.win().chosen, ids[1..2], "{off:?}");
         }
-        // Down on one it is chosen, and stays so when the pointer has left it.
-        frame(&mut state, vec![Event::PointerMoved(c)]);
-        assert_eq!(state.win().chosen, ids[1..3]);
-        frame(&mut state, vec![Event::PointerMoved(b)]);
-        assert_eq!(state.win().chosen, ids[1..3]);
+        // Down on one it is chosen, stays so when the pointer has left it, and is
+        // left out when it comes back, the one held as any other.
+        let to = |state: &mut crate::state::AppState, at: Pos2, meant: &[crate::state::tab::TabId]| {
+            for by in [0.0, 3.0] {
+                frame(state, vec![Event::PointerMoved(at + vec2(by, 0.0))]);
+                assert_eq!(state.win().chosen, meant, "{at:?} and {by} on");
+            }
+        };
+        to(&mut state, c, &ids[1..3]);
+        to(&mut state, c + vec2(0.0, 80.0), &ids[1..3]);
+        to(&mut state, c, &ids[1..2]);
+        to(&mut state, b, &[]);
+        to(&mut state, c, &ids[2..3]);
+        to(&mut state, d, &ids[2..4]);
+        to(&mut state, c, &ids[3..4]);
+        to(&mut state, b, &[ids[1], ids[3]]);
+        // Past c and back out of it again in one frame.
+        frame(&mut state, vec![Event::PointerMoved(c), Event::PointerMoved(b)]);
+        assert_eq!(state.win().chosen, [ids[2], ids[3]]);
+        // Let go of now, the menu is of those and not of the one held.
         frame(&mut state, vec![button(b, false)]);
+        frame(&mut state, vec![]);
+        assert_eq!(state.menu.as_ref().map(|about| about.target.clone()), Some(crate::keymap::command::Target::Tabs(ids[2..4].to_vec())));
+        for pressed in [true, false] {
+            frame(&mut state, vec![Event::PointerMoved(b + vec2(0.0, 400.0)), button(b + vec2(0.0, 400.0), pressed)]);
+        }
+        state.apply(Action::ChooseTabs(Vec::new()), &w);
+        clock.set(clock.get() + 5.0);
+        frame(&mut state, vec![Event::PointerMoved(b), button(b, true)]);
+        (0..6).for_each(|_| drop(frame(&mut state, vec![])));
+        to(&mut state, c, &ids[1..3]);
+        frame(&mut state, vec![button(c, false)]);
         let shown = frame(&mut state, vec![]);
         assert!(!shown.iter().any(|(text, _)| text == "New File" || text == "Undo Close Tab"), "{shown:?}");
         assert_eq!(state.win().active_tab, Some(3), "held and not clicked");

@@ -5,9 +5,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::core::{IUnknown, GUID, HRESULT};
-use windows_sys::Win32::Foundation::{DV_E_FORMATETC, HWND, POINTL, S_OK};
+use windows_sys::Win32::Foundation::{DV_E_FORMATETC, HWND, POINT, POINTL, S_OK};
 use windows_sys::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows_sys::Win32::System::Ole::{
+    ReleaseStgMedium, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+};
 use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 
 use tracing::debug;
@@ -17,7 +21,8 @@ use crate::platform_impl::platform::definitions::{
 };
 use crate::platform_impl::platform::WindowId;
 
-use crate::event::Event;
+use crate::dpi::PhysicalPosition;
+use crate::event::{takes_dropped_text, Event};
 use crate::window::WindowId as RootWindowId;
 
 #[repr(C)]
@@ -27,6 +32,8 @@ pub struct FileDropHandlerData {
     window: HWND,
     send_event: Box<dyn Fn(Event<()>)>,
     cursor_effect: u32,
+    // MURCI PATCH: it carries text to be taken.
+    is_text: bool,
     hovered_is_valid: bool, /* If the currently hovered item is not valid there must not be any
                              * `HoveredFileCancelled` emitted */
 }
@@ -44,6 +51,7 @@ impl FileDropHandler {
             window,
             send_event,
             cursor_effect: DROPEFFECT_NONE,
+            is_text: false,
             hovered_is_valid: false,
         });
         FileDropHandler { data: Box::into_raw(data) }
@@ -80,7 +88,7 @@ impl FileDropHandler {
         this: *mut IDropTarget,
         pDataObj: *const IDataObject,
         _grfKeyState: u32,
-        _pt: *const POINTL,
+        pt: POINTL,
         pdwEffect: *mut u32,
     ) -> HRESULT {
         use crate::event::WindowEvent::HoveredFile;
@@ -93,7 +101,10 @@ impl FileDropHandler {
                 });
             })
         };
-        drop_handler.hovered_is_valid = hdrop.is_some();
+        drop_handler.is_text =
+            hdrop.is_none() && takes_dropped_text() && unsafe { has_text(pDataObj) };
+        drop_handler.hovered_is_valid = hdrop.is_some() || drop_handler.is_text;
+        drop_handler.text_is_at(pt);
         drop_handler.cursor_effect =
             if drop_handler.hovered_is_valid { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         unsafe {
@@ -106,10 +117,11 @@ impl FileDropHandler {
     pub unsafe extern "system" fn DragOver(
         this: *mut IDropTarget,
         _grfKeyState: u32,
-        _pt: *const POINTL,
+        pt: POINTL,
         pdwEffect: *mut u32,
     ) -> HRESULT {
         let drop_handler = unsafe { Self::from_interface(this) };
+        drop_handler.text_is_at(pt);
         unsafe {
             *pdwEffect = drop_handler.cursor_effect;
         }
@@ -134,11 +146,25 @@ impl FileDropHandler {
         this: *mut IDropTarget,
         pDataObj: *const IDataObject,
         _grfKeyState: u32,
-        _pt: *const POINTL,
-        _pdwEffect: *mut u32,
+        pt: POINTL,
+        pdwEffect: *mut u32,
     ) -> HRESULT {
         use crate::event::WindowEvent::DroppedFile;
         let drop_handler = unsafe { Self::from_interface(this) };
+        if drop_handler.is_text {
+            use crate::event::WindowEvent::{DroppedText, HoveredFileCancelled};
+            // Never the move it may ask for: what it is dragged from stays.
+            unsafe { *pdwEffect = DROPEFFECT_COPY };
+            let event = match unsafe { text_of(pDataObj) } {
+                Some(text) => DroppedText(text, drop_handler.place(pt)),
+                None => HoveredFileCancelled,
+            };
+            drop_handler.send_event(Event::WindowEvent {
+                window_id: RootWindowId(WindowId(drop_handler.window)),
+                event,
+            });
+            return S_OK;
+        }
         let hdrop = unsafe {
             Self::iterate_filenames(pDataObj, |filename| {
                 drop_handler.send_event(Event::WindowEvent {
@@ -210,7 +236,59 @@ impl FileDropHandler {
     }
 }
 
+/// MURCI PATCH: text, as Windows writes it.
+const TEXT: FORMATETC = FORMATETC {
+    cfFormat: CF_UNICODETEXT,
+    ptd: ptr::null_mut(),
+    dwAspect: DVASPECT_CONTENT,
+    lindex: -1,
+    tymed: TYMED_HGLOBAL as u32,
+};
+
+unsafe fn has_text(data_obj: *const IDataObject) -> bool {
+    let query = unsafe { (*(*data_obj).cast::<IDataObjectVtbl>()).QueryGetData };
+    unsafe { query(data_obj as *mut _, &TEXT) == S_OK }
+}
+
+unsafe fn text_of(data_obj: *const IDataObject) -> Option<String> {
+    let mut medium = unsafe { std::mem::zeroed() };
+    let get_data = unsafe { (*(*data_obj).cast::<IDataObjectVtbl>()).GetData };
+    if unsafe { get_data(data_obj as *mut _, &TEXT, &mut medium) } < 0 {
+        return None;
+    }
+    let held = unsafe { medium.u.hGlobal };
+    let start = unsafe { GlobalLock(held) }.cast::<u16>();
+    let text = (!start.is_null()).then(|| {
+        // No further than what was handed over, whether or not it ends in a nought.
+        let most = unsafe { GlobalSize(held) } / 2;
+        let units = unsafe { std::slice::from_raw_parts(start, most) };
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(most);
+        String::from_utf16_lossy(&units[..end])
+    });
+    unsafe {
+        GlobalUnlock(held);
+        ReleaseStgMedium(&mut medium);
+    }
+    text.filter(|text| !text.is_empty())
+}
+
 impl FileDropHandlerData {
+    /// A place on the screen, in the window.
+    fn place(&self, at: POINTL) -> PhysicalPosition<f64> {
+        let mut point = POINT { x: at.x, y: at.y };
+        unsafe { ScreenToClient(self.window, &mut point) };
+        PhysicalPosition::new(point.x.into(), point.y.into())
+    }
+
+    fn text_is_at(&self, at: POINTL) {
+        if self.is_text {
+            self.send_event(Event::WindowEvent {
+                window_id: RootWindowId(WindowId(self.window)),
+                event: crate::event::WindowEvent::HoveredText(self.place(at)),
+            });
+        }
+    }
+
     fn send_event(&self, event: Event<()>) {
         (self.send_event)(event);
     }

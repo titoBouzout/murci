@@ -53,13 +53,14 @@ def place(x, y, w, h):
 class Murci:
     """One with a folder of its own: its settings, its session and what it says."""
 
-    def __init__(self, display, *places, tabs=1, env=None, **settings):
+    def __init__(self, display, *places, tabs=1, env=None, editor=None, **settings):
         self.own = env or {}
         self.home = pathlib.Path(tempfile.mkdtemp(prefix="murci-", dir=os.environ["ROOM"]))
         self.files = [self.home / name for name in ("a.txt", "b.txt")]
         for file in self.files:
             file.write_text("")
         self.write("settings/settings.json", {"zoom": ZOOM, "display_server": display, **settings})
+        self.write("settings/editor.json", editor or {})
         self.write("theme/theme.json", {"tab_min_width": 120, "tab_max_width": 120})
         shells = []
         for file, at in zip(self.files, places):
@@ -518,6 +519,59 @@ def tabs_move():
     hand.drag((first[0] + 60, first[1] + 15), (first[0] + 300, first[1] + 200), (second[0] + 400, second[1] + 15), (second[0] + 380, second[1] + 15))
     until(lambda: len(murci.shown()) == 2, lambda: f"two windows, and they show {murci.shown()}")
     murci.stop()
+
+
+# A window that is text to be dragged, and says where the pointer enters it.
+TEXT_TO_DRAG = '''
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+window = Gtk.Window(title="text to drag")
+box = Gtk.EventBox()
+window.add(box)
+box.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+box.drag_source_add_text_targets()
+box.connect("drag-data-get", lambda box, context, data, info, time: data.set_text("dragged ü", -1))
+box.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+box.connect("motion-notify-event", lambda box, event: print(int(event.x), int(event.y), flush=True))
+window.set_default_size(400, 300)
+window.show_all()
+Gtk.main()
+'''
+
+
+@check("text dragged from another program is taken, when it is asked for")
+def text_dropped():
+    for display in ("wayland", "x11"):
+        for wanted in (True, False):
+            murci = Murci(display, place(0, 0, 700, 500), zoom=1, editor={"drag_text": wanted})
+            hand = murci.hand()
+            said = murci.home / "entered"
+            other = subprocess.Popen([sys.executable, "-c", TEXT_TO_DRAG], env={**os.environ, "GDK_BACKEND": display}, stdout=open(said, "w"), stderr=subprocess.DEVNULL)
+            try:
+                time.sleep(2)
+                if display == "x11":
+                    x, y = (x_windows()["a.txt"][key] for key in "xy")
+                else:
+                    x, y = murci.corners(hand)[0]
+
+                def source():
+                    for down in range(80, HIGH, 100):
+                        for along in range(60, 2 * WIDE, 150):
+                            before = said.stat().st_size
+                            hand.point(along, down)
+                            time.sleep(0.03)
+                            if said.stat().st_size > before:
+                                return along + 40, down + 40
+                hand.drag(until(source, "window to drag from"), (x + 300, y + 200), (x + 320, y + 210))
+                time.sleep(1)
+                hand.click(x + 320, y + 210)
+                murci.saved(hand, "dragged ü\n" if wanted else "")
+            finally:
+                other.kill()
+                other.wait()
+            murci.stop()
 
 
 @check("one minimized, the other types and draws on")

@@ -646,6 +646,8 @@ pub enum Action {
     MenuShown,
     /// Text selected somewhere, pasted where the pointer clicked.
     PasteSelection { tab: TabId, pos: usize, text: String },
+    /// The selection `held` is in, dragged to `to`: moved there, or copied.
+    DropSelection { tab: TabId, held: usize, to: usize, copy: bool },
     /// One caret at the end of every line the selection touches, and the
     /// selection gone: the way a column of carets is made out of a block of
     /// text that was selected with the mouse.

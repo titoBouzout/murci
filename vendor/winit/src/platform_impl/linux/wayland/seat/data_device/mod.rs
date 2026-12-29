@@ -33,7 +33,8 @@ use sctk::reexports::client::protocol::wl_data_device_manager::DndAction;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, QueueHandle};
 
-use crate::event::WindowEvent;
+use crate::dpi::{LogicalPosition, PhysicalPosition};
+use crate::event::{takes_dropped_text, WindowEvent};
 use crate::platform_impl::wayland::state::WinitState;
 use crate::platform_impl::wayland::{make_wid, WindowId};
 
@@ -55,6 +56,9 @@ const URI_LIST: &str = "text/uri-list";
 /// exactly what `enter`, `leave` and `drop` are.
 const OURS: &str = "application/x-winit-drag";
 
+/// What text is offered as, best first.
+const TEXTS: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+
 /// How long the source is given to write the list down the pipe.
 ///
 /// It is a handful of bytes and the source has already been asked for them, so
@@ -73,6 +77,8 @@ pub struct DndState {
     /// honest after one was, and a drag carrying something that is not a file
     /// never produced one.
     pub announced: bool,
+    /// It carries text to be taken, offered as this, and is there.
+    pub text: Option<(&'static str, PhysicalPosition<f64>)>,
 }
 
 impl DataDeviceHandler for WinitState {
@@ -81,8 +87,8 @@ impl DataDeviceHandler for WinitState {
         conn: &Connection,
         _: &QueueHandle<Self>,
         data_device: &WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
         surface: &WlSurface,
     ) {
         // The top edge of a screen takes a drag of ours and is no window.
@@ -105,7 +111,16 @@ impl DataDeviceHandler for WinitState {
         // request *is* the answer — a drag never accepted is cancelled at the
         // source, and the file manager draws the "no" cursor over us for the
         // whole of the gesture.
-        let Some(mime) = wanted(&offer) else {
+        let mut wants = wanted(&offer);
+        // A link is a list too, of what is no file, and text beside it.
+        let mut paths = Vec::new();
+        if let Some(mime) = wants.filter(|mime| !TEXTS.contains(mime)) {
+            paths = read_paths(conn, &offer, mime);
+            if paths.is_empty() {
+                wants = wanted_text(&offer).or(wants);
+            }
+        }
+        let Some(mime) = wants else {
             offer.accept_mime_type(offer.serial, None);
             return;
         };
@@ -122,12 +137,15 @@ impl DataDeviceHandler for WinitState {
         // carries the path: the protocol allows the destination to fetch the
         // data during the drag for exactly this, so that a program can say
         // what it is about to receive while the pointer is still choosing.
-        let paths = read_paths(conn, &offer, mime);
-        let announced = !paths.is_empty();
+        let text = TEXTS.contains(&mime).then(|| (mime, self.place_in(window_id, x, y)));
+        if let Some((_, at)) = text {
+            self.events_sink.push_window_event(WindowEvent::HoveredText(at), window_id);
+        }
+        let announced = !paths.is_empty() || text.is_some();
         for path in paths {
             self.events_sink.push_window_event(WindowEvent::HoveredFile(path), window_id);
         }
-        self.dnd = Some(DndState { window_id, announced });
+        self.dnd = Some(DndState { window_id, announced, text });
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
@@ -144,10 +162,16 @@ impl DataDeviceHandler for WinitState {
         }
     }
 
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {
-        // Nothing to say. winit has no event for where a drag is, on any
-        // backend — `HoveredFile` is the whole vocabulary — so the position
-        // the compositor is sending here has nowhere to go.
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
+        // Only text says where it is: `HoveredFile` has no place for it.
+        let Some(window_id) = self.dnd.as_ref().filter(|dnd| dnd.text.is_some()).map(|dnd| dnd.window_id) else {
+            return;
+        };
+        let at = self.place_in(window_id, x, y);
+        if let Some((_, was)) = self.dnd.as_mut().and_then(|dnd| dnd.text.as_mut()) {
+            *was = at;
+        }
+        self.events_sink.push_window_event(WindowEvent::HoveredText(at), window_id);
     }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
@@ -171,6 +195,18 @@ impl DataDeviceHandler for WinitState {
             return;
         };
 
+        if let Some((mime, at)) = dnd.text {
+            let text = String::from_utf8_lossy(&read_offered(conn, &offer, mime)).into_owned();
+            let event = match text.is_empty() {
+                true => WindowEvent::HoveredFileCancelled,
+                false => WindowEvent::DroppedText(text, at),
+            };
+            self.events_sink.push_window_event(event, dnd.window_id);
+            offer.finish();
+            offer.destroy();
+            return;
+        }
+
         // Read again rather than keeping what `enter` read: a drag can be
         // dragged over one window, out, and back over another, and the offer
         // is what the source is offering *now*.
@@ -190,6 +226,14 @@ impl DataDeviceHandler for WinitState {
         // with the drag still apparently in progress.
         offer.finish();
         offer.destroy();
+    }
+}
+
+impl WinitState {
+    /// A place on a surface, in the pixels of its window.
+    fn place_in(&mut self, window_id: WindowId, x: f64, y: f64) -> PhysicalPosition<f64> {
+        let scale = self.windows.get_mut().get(&window_id).map_or(1.0, |window| window.lock().unwrap().scale_factor());
+        LogicalPosition::new(x, y).to_physical(scale)
     }
 }
 
@@ -230,6 +274,15 @@ fn wanted(offer: &DragOffer) -> Option<&'static str> {
     offer.with_mime_types(|types| {
         [OURS, URI_LIST].into_iter().find(|ours| types.iter().any(|mime| mime == ours))
     })
+    .or_else(|| wanted_text(offer))
+}
+
+/// What the text on offer is offered as, where text is taken.
+fn wanted_text(offer: &DragOffer) -> Option<&'static str> {
+    if !takes_dropped_text() {
+        return None;
+    }
+    offer.with_mime_types(|types| TEXTS.into_iter().find(|text| types.iter().any(|mime| mime == text)))
 }
 
 /// The paths a drag is carrying, as far as anybody outside the program can
@@ -239,7 +292,7 @@ fn wanted(offer: &DragOffer) -> Option<&'static str> {
 fn read_paths(conn: &Connection, offer: &DragOffer, mime: &str) -> Vec<PathBuf> {
     match mime == OURS {
         true => vec![PathBuf::new()],
-        false => read_uri_list(conn, offer),
+        false => parse_uri_list(&read_offered(conn, offer, URI_LIST)),
     }
 }
 
@@ -251,16 +304,12 @@ fn drag_offer(data_device: &WlDataDevice) -> Option<DragOffer> {
     data_device.data::<DataDeviceData>()?.drag_offer()
 }
 
-/// Ask for the list, wait for it, and turn it into paths.
-///
-/// Empty for anything that is not a local file: a URI list can carry `http://`
-/// and a hostname neither of which is a path, and there is nothing to hand a
-/// program that expects one.
-fn read_uri_list(conn: &Connection, offer: &DragOffer) -> Vec<PathBuf> {
-    let mut pipe = match offer.receive(URI_LIST.into()) {
+/// Ask for what is offered as this, and wait for it. Nothing when it does not come.
+fn read_offered(conn: &Connection, offer: &DragOffer, mime: &str) -> Vec<u8> {
+    let mut pipe = match offer.receive(mime.into()) {
         Ok(pipe) => pipe,
         Err(err) => {
-            warn!("failed to ask for the dragged files: {err}");
+            warn!("failed to ask for what is dragged: {err}");
             return Vec::new();
         },
     };
@@ -277,7 +326,7 @@ fn read_uri_list(conn: &Connection, offer: &DragOffer) -> Vec<PathBuf> {
     let mut chunk = [0u8; 4096];
     loop {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            warn!("the drag source did not send its files within {READ_BUDGET:?}");
+            warn!("the drag source did not send it within {READ_BUDGET:?}");
             return Vec::new();
         };
         // Waited for rather than read straight away: a read on a pipe nobody
@@ -294,12 +343,12 @@ fn read_uri_list(conn: &Connection, offer: &DragOffer) -> Vec<PathBuf> {
             Ok(read) => data.extend_from_slice(&chunk[..read]),
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => {
-                warn!("failed to read the dragged files: {err}");
+                warn!("failed to read what is dragged: {err}");
                 return Vec::new();
             },
         }
     }
-    parse_uri_list(&data)
+    data
 }
 
 /// Whether the pipe has something on it, waiting at most `budget` for it.
@@ -316,7 +365,7 @@ fn readable(fd: std::os::fd::BorrowedFd<'_>, budget: Duration) -> bool {
     ready > 0
 }
 
-/// `text/uri-list` to the paths in it: percent-decoded, `file://` only, and
+/// `text/uri-list` to the paths in it, a link not being one: percent-decoded, `file://` only, and
 /// each of them a path that exists — the same reading the X11 backend gives
 /// the same bytes, so a drop means the same thing on both.
 fn parse_uri_list(data: &[u8]) -> Vec<PathBuf> {
