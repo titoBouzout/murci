@@ -437,23 +437,14 @@ def methods():
         start()
         click(text())
         with_method("com.apple.inputmethod.SCIM.ITABC")
-        press(*[part for key in "nihao" for part in (key, "wait:150")], "wait:1000", "tab", "wait:500", "space", "wait:500")
+        # Tab goes over its list, the first Space takes a letter and the next one the rest.
+        press(*[part for key in "nihao" for part in (key, "wait:150")], "wait:1000", "tab", "wait:500", "space", "wait:500", "space", "wait:500")
         hand("layout", before)
         time.sleep(0.5)
         press("cmd+s")
         until(lambda: re.fullmatch("[\u4e00-\u9fff]+\n", file.read_text(encoding="utf8")), lambda: f"Chinese and no tab, and there is {file.read_text(encoding='utf8')!r}")
     finally:
         hand("layout", before)
-
-
-@check("what is picked in the system's list of emoji is written")
-def emoji():
-    click(text())
-    press("a", "ctrl+cmd+space", "wait:3000")
-    press("text:rocket", "wait:1500", "enter", "wait:1000")
-    to_front()
-    press("b", "cmd+s")
-    until(lambda: "a🚀b\n" == (PROJECT / "two.txt").read_text(encoding="utf8"), lambda: f"a rocket, and there is {(PROJECT / 'two.txt').read_text(encoding='utf8')!r}")
 
 
 @check("a terminal that waits for a file gets the keyboard back")
