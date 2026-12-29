@@ -267,8 +267,8 @@ pub enum Action {
     Quit,
     /// Go without asking: the answer to the question `Quit` may raise.
     QuitNow { restart: bool },
-    /// The unsaved work handed over to be written down has been.
-    Journaled,
+    /// The unsaved work handed over to be written down has been, or why not.
+    Journaled(Result<(), String>),
 
     /// Ask the backend for a clipboard event. The editor already handles
     /// `Event::Cut`/`Copy`/`Paste`, so a menu entry routes through the same
@@ -440,7 +440,8 @@ pub enum Action {
     /// opens still marked as unsaved. With a path it is that file's buffer —
     /// claimed like any other open, but never read, because the session file
     /// holds the newer text.
-    RestoreBuffer { path: Option<PathBuf>, text: String },
+    /// `disk` is the mark of what its file held when the text was kept.
+    RestoreBuffer { path: Option<PathBuf>, text: String, disk: Option<u64> },
     /// What another launch of the editor asked for, and the one waiting for it.
     Launched { launch: Box<crate::launch::Launch>, held: Option<Waiter> },
     OpenPath(PathBuf),
@@ -1025,7 +1026,7 @@ pub enum Action {
     DirListed { path: PathBuf, listing: DirListing },
     /// Every folder inside the user folder, itself included, and the files in
     /// them that the editor holds the contents of (`user::user_file`).
-    UserFoldersFound { folders: Vec<PathBuf>, files: Vec<PathBuf> },
+    UserFoldersFound { folders: Vec<PathBuf>, files: Vec<PathBuf>, links: std::collections::HashMap<PathBuf, PathBuf> },
     /// The fonts the settings name, read off the UI thread (`workers::fonts`).
     /// Carries what it is the answer *for*, so a reply about a name the user
     /// has since typed past is dropped rather than installed.

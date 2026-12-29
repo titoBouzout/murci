@@ -17,6 +17,7 @@ impl AppState {
     pub(super) fn open_doc_tab(&mut self, doc: DocId) {
         let id = self.next_tab();
         let mut view = self.new_view(doc);
+        let mut was_at = None;
         // A tab coming back — from the session, or from "reopen closed tab" —
         // is put back where it was looking. Taken, not read: the next tab onto
         // the same file is a new view and starts where a new view starts.
@@ -29,7 +30,9 @@ impl AppState {
             let remembered = (!self.views.values().any(|v| v.doc == doc))
                 .then(|| self.places.get(&path).cloned())
                 .flatten();
-            if let Some(session) = self.reopening.remove(&(self.window, path)).or(remembered)
+            let reopening = self.reopening.remove(&(self.window, path));
+            was_at = reopening.as_ref().and_then(|reopening| reopening.at);
+            if let Some(session) = reopening.map(|reopening| reopening.view).or(remembered)
                 && let Some(document) = self.docs.get(doc)
             {
                 let tab_width = self.tab_width(document);
@@ -41,11 +44,8 @@ impl AppState {
         // opened while reading another one belongs next to it, and a tab that
         // appears past the edge of a full bar is a tab nobody saw open.
         // A restored session still lands in order — each tab arrives active,
-        // so the next one goes after it.
-        let at = match self.win().active_tab {
-            Some(index) => (index + 1).min(self.win().tabs.len()),
-            None => self.win().tabs.len(),
-        };
+        // so the next one goes after it. One reopened goes where it was.
+        let at = was_at.or(self.win().active_tab.map(|index| index + 1)).unwrap_or(usize::MAX).min(self.win().tabs.len());
         self.win_mut().tabs.insert(
             at,
             Tab {
@@ -253,7 +253,7 @@ impl AppState {
             if !is_placed {
                 self.window = self.window_here().unwrap_or_else(|| self.open_window());
             }
-            self.apply(Action::RestoreBuffer { path: None, text }, w);
+            self.apply(Action::RestoreBuffer { path: None, text, disk: None }, w);
         }
         self.held.extend(held.map(|waiter| Awaited { files, _waiter: waiter }));
         self.release_held();

@@ -609,10 +609,13 @@ impl AppState {
             self.refresh_signature(tab, &op, w);
             return;
         }
+        let len = self.docs.get(doc_id).map_or(0, Document::len_chars);
+        let is_partial = before.iter().any(Caret::has_selection) && !after.iter().any(|caret| caret.range() == (0, len));
         // Converting a file's indentation *is* saying what that file indents
         // with: the next Tab typed into it has to agree with every line above
         // the caret.
         if let EditOp::ConvertIndent { tabs } = op
+            && !is_partial
             && let Some(doc) = self.docs.get_mut(doc_id) {
                 doc.indent.tabs = Some(tabs);
                 // Over whatever else was said of it.
@@ -1197,7 +1200,7 @@ impl AppState {
                 continue;
             }
             let first = doc.text.char_to_line(start);
-            let last = doc.text.char_to_line(end);
+            let last = last_line_of(&doc.text, start, end);
             for line in first..=last {
                 // The end of the line, or the end of the selection on the last
                 // one: a drag that stopped mid-line was a drag to *there*.

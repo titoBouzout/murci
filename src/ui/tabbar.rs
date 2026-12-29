@@ -225,13 +225,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // place is revealed where it is going rather than where it is.
     let revealed = ui.scope_id().with(("tab_revealed", state.win().id));
     let active_id = active.and_then(|index| state.win().tabs.get(index)).map(|tab| tab.id);
-    if ui.data(|d| d.get_temp::<Option<TabId>>(revealed)) != Some(active_id) {
-        ui.data_mut(|d| d.insert_temp(revealed, active_id));
-        if let Some(index) = active {
-            let (left, right) = (slots[index], slots[index] + widths[index]);
-            scroll = scroll.min(left).max(right - room).clamp(0.0, max_scroll);
-        }
+    let is_whole = |scroll: f32| active.is_some_and(|index| slots[index] >= scroll - 0.5 && slots[index] + widths[index] <= scroll + room + 0.5);
+    let is_new = match ui.data(|d| d.get_temp::<(Option<TabId>, f32, bool)>(revealed)) {
+        // A strip made narrower does not take it away either.
+        Some((last, had, was_whole)) => last != active_id || room < had && was_whole,
+        None => true,
+    };
+    if is_new && let Some(index) = active {
+        scroll = scroll.min(slots[index]).max(slots[index] + widths[index] - room).clamp(0.0, max_scroll);
     }
+    ui.data_mut(|d| d.insert_temp(revealed, (active_id, room, is_whole(scroll))));
     if state.win().tab_scroll != scroll {
         actions.push(Action::ScrollTabs {
             dx: scroll - state.win().tab_scroll,
@@ -980,5 +983,42 @@ mod tests {
             frame(&mut state, vec![Event::PointerMoved(at)]);
             assert_eq!((state.windows().len(), state.win().tabs.len()), (1, 2), "{held}");
         }
+    }
+
+    /// The tab in front stays on screen as the window is made narrower, unless
+    /// the strip had been slid away from it.
+    #[test]
+    fn a_narrower_window_keeps_the_active_tab_on_the_strip() {
+        use crate::state::action::Action;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        for n in 0..24 {
+            state.apply(Action::FileLoaded { path: format!("/strip/a-file-{n}.rs").into(), text: "text".into(), disk: None }, &w);
+        }
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let last = "a-file-23.rs";
+        let shown = |state: &mut crate::state::AppState, width: f32| {
+            let mut at = None;
+            for _ in 0..30 {
+                state.sync_tab_labels();
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
+                let mut actions = Vec::new();
+                let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+                for action in actions {
+                    state.apply(action, &w);
+                }
+                at = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == last && text.pos.y < 60.0 => Some((text.pos.x, shape.clip_rect)),
+                    _ => None,
+                });
+            }
+            at.is_some_and(|(x, clip)| clip.is_positive() && x >= clip.left() && x < width)
+        };
+        assert!(shown(&mut state, 1400.0));
+        assert!(shown(&mut state, 700.0), "narrower");
+        state.apply(Action::ScrollTabs { dx: -100_000.0 }, &w);
+        assert!(!shown(&mut state, 700.0));
+        assert!(!shown(&mut state, 600.0), "slid away from by hand");
     }
 }

@@ -1687,7 +1687,9 @@ impl Page<'_> {
         // is painted under the text, because a rule's background goes under the
         // selection and its foreground over it.
         let selections: Vec<(usize, usize)> = touching.map(|c| c.range()).collect();
-        let first = matched.partition_point(|&(_, end)| end <= abs_start);
+        // One that is a place and no text is on the row it stands at.
+        let is_past = |at: usize, end: usize| end > abs_start || at == end && end == abs_start;
+        let first = matched.partition_point(|&(at, end)| !is_past(at, end));
         let mut row_matches: Vec<(usize, usize)> =
             matched[first..].iter().copied().take_while(|&(at, _)| at <= abs_end).collect();
         // A tab of find results marks what its query matches in the lines of
@@ -1720,7 +1722,7 @@ impl Page<'_> {
                         .spans_from(&window, from - cut)
                         .into_iter()
                         .map(|(start, end)| (cut + start, cut + end))
-                        .filter(|&(at, end)| end > abs_start && at <= abs_end),
+                        .filter(|&(at, end)| is_past(at, end) && at <= abs_end),
                 );
                 row_matches.sort_unstable();
                 row_matches.dedup();
@@ -1772,6 +1774,9 @@ impl Page<'_> {
             // A break matched is seen as one selected is.
             if end > line.end && abs_end >= line.end {
                 x2 += char_w * 0.5;
+            }
+            if at == end {
+                x2 += char_w * 0.25;
             }
             if x2 > x1 {
                 let band = Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h));

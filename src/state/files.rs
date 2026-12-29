@@ -73,9 +73,9 @@ impl AppState {
             // Text the session held for a file whose name a folder has now.
             let text = self.restoring.remove(&asked);
             self.abandon_open(&asked);
-            if let Some(text) = text {
+            if let Some(Unsaved { text, .. }) = text {
                 self.window = waiting.first().copied().filter(|id| self.win_by(*id).is_some()).unwrap_or(here);
-                self.apply(Action::RestoreBuffer { path: None, text }, w);
+                self.apply(Action::RestoreBuffer { path: None, text, disk: None }, w);
             }
             for window in waiting {
                 self.show_tree_root_in(window, path.clone(), w);
@@ -360,8 +360,11 @@ impl AppState {
             .map(|doc| doc.title())
             .collect();
         if lost.is_empty() {
-            self.should_restart = restart;
-            self.should_quit = true;
+            // What was typed goes only once it is known to be on the disk.
+            match self.session().holds_text() {
+                true => self.journal.leaving = Some(Leaving { restart, is_written: false }),
+                false => self.leave(restart),
+            }
             return;
         }
         lost.sort();
@@ -374,6 +377,33 @@ impl AppState {
             .about(lost),
         );
         // Asked from the Dock or the task bar, the window may be minimized.
+        self.should_raise = Some(self.window);
+    }
+
+    pub(super) fn leave(&mut self, restart: bool) {
+        self.should_restart = restart;
+        self.should_quit = true;
+    }
+
+    /// The unsaved work has been written down, or could not be.
+    pub(super) fn journaled(&mut self, written: Result<(), String>) {
+        self.journal.writing = false;
+        let Some(Leaving { restart, .. }) = self.journal.leaving.take_if(|leaving| leaving.is_written) else { return };
+        let Err(why) = written else { return self.leave(restart) };
+        let lost: Vec<String> = self
+            .docs
+            .values()
+            .filter(|doc| doc.is_dirty() && !doc.read_only && doc.commit.is_none() && doc.linked.is_none())
+            .map(|doc| doc.title())
+            .collect();
+        self.ask(
+            dialog::Dialog::confirm(
+                "Unsaved changes",
+                format!("What is not saved could not be kept until next time: {why}\n\nQuit, and lose it?"),
+                dialog::Button::new("Quit", Action::QuitNow { restart }),
+            )
+            .about(lost),
+        );
         self.should_raise = Some(self.window);
     }
 
@@ -407,16 +437,20 @@ impl AppState {
                 self.journal.moved = Some(self.journal.moved.map_or((at, at), |(first, _)| (first, at)));
             }
         }
-        let Some((first, last)) = self.journal.moved else { return Err(None) };
-        let left = PAUSE
-            .saturating_sub(last.elapsed())
-            .min(AT_MOST.saturating_sub(first.elapsed()));
+        let left = match (&self.journal.leaving, self.journal.moved) {
+            (Some(leaving), _) if !leaving.is_written => std::time::Duration::ZERO,
+            (_, Some((first, last))) => PAUSE.saturating_sub(last.elapsed()).min(AT_MOST.saturating_sub(first.elapsed())),
+            (_, None) => return Err(None),
+        };
         // One write at a time; the reply to it wakes the frame that asks again.
         if !left.is_zero() || self.journal.writing {
             return Err((!left.is_zero()).then_some(left));
         }
         self.journal.moved = None;
         self.journal.writing = true;
+        if let Some(leaving) = &mut self.journal.leaving {
+            leaving.is_written = true;
+        }
         Ok(Box::new(self.session()))
     }
 
@@ -544,14 +578,14 @@ impl AppState {
                 rel: run.rel.clone(),
             });
         if let Some(git) = git {
-            self.win_mut().remember_closed(session::ClosedSession { path: None, git: Some(git), view });
+            self.win_mut().remember_closed(session::ClosedSession { path: None, git: Some(git), view, at: index });
         } else if let Some(path) = doc
             .and_then(|d| self.docs.get(d))
             .and_then(|d| d.path.clone())
             .filter(|_| !composed)
         {
             self.places.record(path.clone(), view.clone());
-            self.win_mut().remember_closed(session::ClosedSession { path: Some(path), git: None, view });
+            self.win_mut().remember_closed(session::ClosedSession { path: Some(path), git: None, view, at: index });
         }
 
         if let Some(doc) = doc {
@@ -838,7 +872,7 @@ impl AppState {
 
     /// Whether this file has no final newline and is not to be given one.
     pub(super) fn stays_unterminated(&self, doc: &Document) -> bool {
-        !self.auto_edits(doc).final_newline && final_newline_edit(doc).is_some()
+        !self.auto_edits(doc).final_newline && final_newline_edit(doc, &[]).is_some()
     }
 
     /// What saving does to the text first: trailing blanks off, and a final
@@ -857,10 +891,9 @@ impl AppState {
         let auto = self.auto_edits(doc);
         // Bottom-up like the trims below it, so the one at the very end goes
         // first and the trim of the last line still finds its blanks.
-        let mut edits: Vec<Edit> = final_newline_edit(doc).filter(|_| auto.final_newline).into_iter().collect();
-        if auto.trim {
-            edits.extend(trailing_blanks(doc));
-        }
+        let trims = if auto.trim { trailing_blanks(doc) } else { Vec::new() };
+        let mut edits: Vec<Edit> = final_newline_edit(doc, &trims).filter(|_| auto.final_newline).into_iter().collect();
+        edits.extend(trims);
         if edits.is_empty() {
             return;
         }
@@ -1119,15 +1152,12 @@ impl AppState {
                     // the text it came back with is what the document says —
                     // the disk is not read at all, and it opens unsaved.
                     match self.restoring.remove(&path) {
-                        Some(text) => {
-                            // Not from the disk: this is what the session was
-                            // holding unsaved, so there is nothing the buffer
-                            // and the file agree on to remember.
+                        Some(Unsaved { text, disk }) => {
                             self.apply(
                                 Action::FileLoaded {
                                     path: path.clone(),
                                     text: Rope::from(text.as_str()),
-                                    disk: None,
+                                    disk,
                                 },
                                 w,
                             );
@@ -1136,6 +1166,11 @@ impl AppState {
                                 .and_then(|id| self.docs.get_mut(id))
                             {
                                 doc.history.never_saved();
+                            }
+                            // The file may have changed since that text was kept.
+                            if disk.is_some() {
+                                let encoding = self.encoding_of(&path);
+                                w.fs.check_file(path, self.reads_binaries(), encoding, disk);
                             }
                         }
                         None => {
@@ -1152,10 +1187,10 @@ impl AppState {
                 // Nothing to open here, and nothing may go on waiting for it.
                 self.abandon_open(&path);
                 let mut said = format!("{} is open in another window", path.display());
-                if let Some(text) = text {
+                if let Some(Unsaved { text, .. }) = text {
                     let here = self.window;
                     self.window = window.filter(|id| self.win_by(*id).is_some()).unwrap_or(here);
-                    self.apply(Action::RestoreBuffer { path: None, text }, w);
+                    self.apply(Action::RestoreBuffer { path: None, text, disk: None }, w);
                     self.window = here;
                     said.push_str(": what was unsaved here is in a tab of its own");
                 }
@@ -1168,8 +1203,8 @@ impl AppState {
     /// one that was just reopened goes behind the others, not in their way.
     pub(super) fn keep_unread(&mut self, path: &Path) {
         for win in &mut self.windows {
-            let Some(view) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
-            let closed = session::ClosedSession { path: Some(path.to_path_buf()), git: None, view };
+            let Some(Reopening { view, at }) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
+            let closed = session::ClosedSession { path: Some(path.to_path_buf()), git: None, view, at: at.unwrap_or(win.tabs.len()) };
             match win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if at == path)) {
                 true => win.remember_closed(closed),
                 false if win.closed.len() < session::MAX_CLOSED => win.closed.insert(0, closed),
@@ -1330,9 +1365,9 @@ impl AppState {
                     // showing: the same mark answers for the settings read from
                     // it, and nothing was derived again to arrive back here.
                     if let (Some(mark), true) =
-                        (disk, crate::user::user_file(&path).is_some())
+                        (disk, crate::user::user_file(self.own_name(&path)).is_some())
                     {
-                        self.user_marks.insert(path.clone(), mark);
+                        self.user_marks.insert(self.own_name(&path).to_path_buf(), mark);
                     }
                     self.conflicts.remove(&path);
                     return;
@@ -1559,10 +1594,11 @@ impl AppState {
                 // really changed: what is read *from* it changes with it. The
                 // buffer and the setting are the same file and follow it
                 // together, which is the sixth rule read the other way round.
-                if let Some(kind) = crate::user::user_file(&path) {
-                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
+                let own = self.own_name(&path).to_path_buf();
+                if let Some(kind) = crate::user::user_file(&own) {
+                    let ours = disk.is_some() && self.user_marks.get(&own).copied() == disk;
                     if let Some(mark) = disk {
-                        self.user_marks.insert(path.clone(), mark);
+                        self.user_marks.insert(own, mark);
                     }
                     // Our own write reaches the tab — the buffer above followed
                     // it — and stops there: the settings it holds are already
@@ -1638,15 +1674,16 @@ impl AppState {
                 if self.is_saving(&path) {
                     return;
                 }
-                if let Some(kind) = crate::user::user_file(&path) {
+                let own = self.own_name(&path).to_path_buf();
+                if let Some(kind) = crate::user::user_file(&own) {
                     // Differs from what the *buffer* had, but it may still be
                     // exactly what the editor wrote a moment ago — a tab open
                     // on `settings.json` while a chord changed a preference.
                     // The tab follows the disk either way, below; what must not
                     // happen is reading the settings back out of our own write.
-                    let ours = disk.is_some() && self.user_marks.get(&path).copied() == disk;
+                    let ours = disk.is_some() && self.user_marks.get(&own).copied() == disk;
                     if let Some(mark) = disk {
-                        self.user_marks.insert(path.clone(), mark);
+                        self.user_marks.insert(own, mark);
                     }
                     // The one read of it that reaches this thread, and only on
                     // a change somebody else made.
@@ -1833,7 +1870,7 @@ impl AppState {
                 self.ask_git(&path, w);
                 // Editing your shortcuts should take effect when you save them
                 // — that file, and only that file.
-                if let Some(kind) = crate::user::user_file(&path) {
+                if let Some(kind) = crate::user::user_file(self.own_name(&path)) {
                     self.reload_user_file(kind, w);
                 }
                 // Tabs that were waiting on this write to go — once nothing
@@ -1870,7 +1907,7 @@ impl AppState {
                 w.lsp.watched(
                     touched
                         .iter()
-                        .filter(|(path, _)| crate::user::user_file(path).is_none())
+                        .filter(|(path, _)| crate::user::user_file(self.own_name(path)).is_none())
                         .cloned()
                         .collect(),
                 );
@@ -1927,7 +1964,7 @@ impl AppState {
                     let doc = self
                         .doc_by_path(path)
                         .and_then(|id| self.docs.get(id).map(|d| (id, d)));
-                    let ours = crate::user::user_file(path).is_some();
+                    let ours = crate::user::user_file(self.own_name(path)).is_some();
                     if doc.is_none() && !ours {
                         continue;
                     }
@@ -1949,7 +1986,7 @@ impl AppState {
                     // on from it.
                     let known = match doc {
                         Some((_, d)) => d.known(),
-                        None => self.user_marks.get(path).copied(),
+                        None => self.user_marks.get(self.own_name(path)).copied(),
                     };
                     // Edited, not dirty: a buffer whose file went away with
                     // nothing typed into it follows the file when it comes back.

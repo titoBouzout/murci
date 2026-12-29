@@ -167,7 +167,7 @@ murci --new-window file   # in a window of its own (-n)
 murci --wait file         # returns once the file is closed (-w)
 ```
 
-`murci --wait` is what `$EDITOR` and git's `core.editor` want.
+`murci --wait` is what `$EDITOR` and git's `core.editor` want. It waits for files, not for folders.
 
 ### Programs it uses
 

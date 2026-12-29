@@ -1422,8 +1422,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 let _turn = take(&turn);
                 crate::user::everything_in(&root).into_iter().partition(|path| path.is_dir())
             };
-            let files = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
-            let _ = actions.send(Action::UserFoldersFound { folders, files });
+            let files: Vec<PathBuf> = files.into_iter().filter(|path| crate::user::user_file(path).is_some()).collect();
+            let real = |path: &PathBuf| crate::disk::real(path).ok().filter(|real| real != path);
+            let links = files.iter().filter_map(|path| Some((real(path)?, path.clone()))).collect();
+            let _ = actions.send(Action::UserFoldersFound { folders, files, links });
         }
     }
 }
@@ -2502,6 +2504,12 @@ fn read_written(
 fn read_file(path: &Path, binary: bool, encoding: Option<crate::state::encoding::Enc>) -> std::io::Result<Option<FileText>> {
     use std::io::Read;
 
+    // Opening a pipe waits for somebody to write to it, and all that is asked
+    // of its disk behind it.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+
     // Read whole, in whatever it turns out to be. The slow way: two copies of
     // the file, one of them discarded. Everything below is about not coming
     // here.
@@ -3260,15 +3268,30 @@ pub struct Included {
 
 impl Included {
     /// `Err` says which glob cannot be read. A glob with a `/` in it starts at
-    /// `folder`.
+    /// `folder`, which a whole path may name.
     pub fn new(typed: &str, folder: &Path) -> Result<Included, String> {
+        #[cfg(windows)]
+        let typed = &typed.replace('\\', "/");
+        let from_folder = |glob: &str| -> String {
+            if let Some(within) = glob.strip_prefix("./") {
+                return format!("/{within}");
+            }
+            let path = Path::new(glob);
+            match path.strip_prefix(folder) {
+                _ if !path.is_absolute() || folder == Path::new("") => glob.to_string(),
+                Ok(within) if within != Path::new("") => format!("/{}", within.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")),
+                // It is what is searched, or that is inside it.
+                _ if folder.starts_with(path) && path.parent().is_some() => "*".to_string(),
+                _ => glob.to_string(),
+            }
+        };
         let of = |globs: &[&str]| -> Result<Option<Gitignore>, String> {
             if globs.is_empty() {
                 return Ok(None);
             }
             let mut builder = GitignoreBuilder::new(folder);
             for glob in globs {
-                builder.add_line(None, glob).map_err(|e| e.to_string())?;
+                builder.add_line(None, &from_folder(glob)).map_err(|e| e.to_string())?;
             }
             builder.build().map(Some).map_err(|e| e.to_string())
         };
@@ -3813,7 +3836,7 @@ mod tests {
     #[test]
     fn a_disk_that_stops_holds_up_only_itself() {
         let on = Mounted::new("pipe");
-        on.fs.read_file(on.pipe.clone(), false, None, false);
+        on.fs.locate(0, on.pipe.clone(), 0, 0, String::new());
         on.fs.write_file(1, on.dead.join("behind"), Rope::from_str("1"), None);
         on.fs.write_file(2, on.live.join("beside"), Rope::from_str("2"), None);
         let seen = on.until(|action| saved(action, 2));
@@ -3825,7 +3848,7 @@ mod tests {
         }
         on.answer();
         let seen = on.until(|action| saved(action, 1));
-        assert!(seen.iter().any(|action| matches!(action, Action::FileLoaded { .. })));
+        assert!(seen.iter().any(|action| matches!(action, Action::WordLocated { .. })));
         assert!(!seen.iter().any(said), "said twice");
     }
 
@@ -3837,7 +3860,7 @@ mod tests {
         let on = Mounted::new("pipe");
         let (from, to) = (on.dead.join("file"), on.live.join("file"));
         std::fs::write(&from, "old").unwrap();
-        on.fs.read_file(on.pipe.clone(), false, None, false);
+        on.fs.locate(0, on.pipe.clone(), 0, 0, String::new());
         on.fs.write_file(1, from.clone(), Rope::from_str("moved"), None);
         on.fs.rename(from.clone(), to.clone());
         on.fs.write_file(2, to.with_extension("not"), Rope::from_str("beside"), None);
@@ -4842,6 +4865,16 @@ mod tests {
         assert_eq!(found("/src/*.js"), "src/a.min.js");
         assert_eq!(found("! src , !.git, !.gitignore"), "c.md tests/t.rs");
         assert_eq!(found(" , "), found(""));
+        assert_eq!(found("./src/*.js"), "src/a.min.js");
+        assert_eq!(found("./src, !./src/deep"), "src/a.min.js src/a.rs");
+        let whole = |name: &str| root.join(name).to_string_lossy().into_owned();
+        assert_eq!(found(&whole("src")), "src/a.min.js src/a.rs src/deep/b.toml");
+        assert_eq!(found(&format!("{}, !{}", whole("src"), whole("src/deep"))), "src/a.min.js src/a.rs");
+        assert_eq!(found(&root.to_string_lossy()), found(""), "what is searched, whole");
+        assert_eq!(found(&root.parent().unwrap().to_string_lossy()), found(""), "or what it is in");
+        assert_eq!(found("/nowhere/src"), "");
+        #[cfg(windows)]
+        assert_eq!(found(r"src\deep"), "src/deep/b.toml");
         assert!(Included::new("a{b", &root).is_err());
 
         // Picked by itself, a file is one of the files too.

@@ -606,6 +606,19 @@ struct Saving {
     strays: Vec<crate::workers::fs::Stray>,
 }
 
+/// A tab on its way back: how it was looking, and where in the strip it was if
+/// it was closed.
+struct Reopening {
+    view: session::ViewSession,
+    at: Option<usize>,
+}
+
+/// Text a session kept for a file, and the mark of what that file held then.
+struct Unsaved {
+    text: String,
+    disk: Option<u64>,
+}
+
 /// What `AppState::journal_due` remembers between frames.
 #[derive(Default)]
 struct Journal {
@@ -614,6 +627,14 @@ struct Journal {
     /// When it first and last changed since it was written down.
     moved: Option<(std::time::Instant, std::time::Instant)>,
     writing: bool,
+    /// The editor goes once its unsaved work is written down.
+    leaving: Option<Leaving>,
+}
+
+struct Leaving {
+    restart: bool,
+    /// Whether the write under way is the one waited for.
+    is_written: bool,
 }
 
 /// A launch elsewhere that waits until these files are closed here.
@@ -627,6 +648,8 @@ struct UserFolders {
     root: Option<PathBuf>,
     /// As last found; `None` until they first are.
     found: Option<Vec<PathBuf>>,
+    /// The files of ours that are kept elsewhere, by the name each has there.
+    links: HashMap<PathBuf, PathBuf>,
     /// The outermost folders something came to or went from: what is in them is
     /// read again once every folder is watched.
     moved: std::collections::BTreeSet<PathBuf>,
@@ -1035,7 +1058,7 @@ pub struct AppState {
     /// waiting for that path to be claimed. Emptied by the claim either way:
     /// a file another window turned out to hold is a file we do not put text
     /// into. Bounded by the tabs one session had open.
-    restoring: HashMap<PathBuf, String>,
+    restoring: HashMap<PathBuf, Unsaved>,
     /// The encoding a session's file is to be read in, by path, until it is.
     encodings_wanted: HashMap<PathBuf, encoding::Enc>,
     /// What a project says of a file on its way in, by path, until it is.
@@ -1047,7 +1070,7 @@ pub struct AppState {
     /// by "reopen closed tab", and emptied by the view being made either way —
     /// a file another window turned out to hold is not one we place a caret
     /// in. Bounded by the tabs one session had open.
-    reopening: HashMap<(WindowId, PathBuf), session::ViewSession>,
+    reopening: HashMap<(WindowId, PathBuf), Reopening>,
     /// Views whose tab goes as soon as the file under it is on disk: what
     /// answering "Save" to a modified tab's closing question means. Bounded by
     /// the tabs that are open, and emptied by the save's reply either way — a
@@ -1383,7 +1406,7 @@ impl Default for AppState {
             syntaxes_identity: None,
             syntaxes_due: false,
             syntaxes_loading: false,
-            user_folders: UserFolders { root: crate::user::dir(), found: None, moved: Default::default() },
+            user_folders: UserFolders { root: crate::user::dir(), found: None, links: HashMap::new(), moved: Default::default() },
             syntax_warnings: Vec::new(),
             saved_highlights: crate::user::highlights::Store::default(),
             should_quit: false,
@@ -2573,7 +2596,12 @@ impl AppState {
             let Ok(within) = path.strip_prefix(&root) else { continue };
             let Some(folder) = within.components().next().map(|first| root.join(first)) else { continue };
             // The editor's own memory is written all the time, and never in folders.
-            if within.starts_with(crate::user::SESSION_DIR) || crate::user::user_file(path).is_some() {
+            if within.starts_with(crate::user::SESSION_DIR) {
+                continue;
+            }
+            if crate::user::user_file(path).is_some() {
+                // It may be a link now.
+                is_asked |= *touch != crate::workers::lsp::Touch::Changed;
                 continue;
             }
             // Beside the folders what is only written to is a file, `log.txt` the most.
@@ -2587,6 +2615,11 @@ impl AppState {
         if is_asked {
             w.fs.folders_in(root);
         }
+    }
+
+    /// The name a file has in the user folder, when what is there is a link to it.
+    fn own_name<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.user_folders.links.get(path).map_or(path, PathBuf::as_path)
     }
 
     /// One of the user's files went, or goes by another name.
@@ -2653,6 +2686,7 @@ impl AppState {
             .docs
             .values()
             .flat_map(|d| d.path.iter().chain(&d.config.files))
+            .chain(self.user_folders.links.keys())
             .cloned()
             .collect();
         files.sort();
@@ -3114,10 +3148,9 @@ impl AppState {
             }
             Action::Quit => self.quit(false),
             Action::QuitNow { restart } => {
-                self.should_restart = restart;
-                self.should_quit = true;
+                self.leave(restart);
             }
-            Action::Journaled => self.journal.writing = false,
+            Action::Journaled(written) => self.journaled(written),
             Action::Error(msg) => self.set_status(format!("error: {msg}")),
 
             // ---- tabs ----------------------------------------------------
@@ -3196,14 +3229,22 @@ impl AppState {
                 // Git output comes back the way a restart brings it back: the
                 // command run again, so the tab says what is true now rather
                 // than what it said when it was shut.
-                Some(session::ClosedSession { git: Some(git), view, .. }) => {
-                    self.restore_git_tab(git, &view, w)
+                Some(session::ClosedSession { git: Some(git), view, at, .. }) => {
+                    let had = self.win().tabs.len();
+                    self.restore_git_tab(git, &view, w);
+                    let win = self.win_mut();
+                    if let Some(from) = win.active_tab.filter(|_| win.tabs.len() > had) {
+                        let tab = win.tabs.remove(from);
+                        let at = at.min(win.tabs.len());
+                        win.tabs.insert(at, tab);
+                        win.active_tab = Some(at);
+                    }
                 }
-                Some(session::ClosedSession { path: Some(path), view, .. }) => {
+                Some(session::ClosedSession { path: Some(path), view, at, .. }) => {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
-                    self.reopening.insert((self.window, path.clone()), view);
+                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at) });
                     self.open_path(path, w);
                 }
                 // Neither a path nor a command: nothing is ever pushed like
@@ -3272,7 +3313,7 @@ impl AppState {
             Action::Acknowledgements => self.acknowledgements(w),
             Action::ShowText { label, text, syntax } => self.show_text(label, text, syntax, w),
             Action::Launched { launch, held } => self.launched(*launch, held, w),
-            Action::RestoreBuffer { path, text } => match path {
+            Action::RestoreBuffer { path, text, disk } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
                 // text is put down when the claim comes back.
@@ -3281,7 +3322,7 @@ impl AppState {
                     // same file is a second view of the text already restored,
                     // never a second copy of it.
                     if self.doc_by_path(&path).is_none() {
-                        self.restoring.insert(path.clone(), text);
+                        self.restoring.insert(path.clone(), Unsaved { text, disk });
                     }
                     self.open_path(path, w);
                 }
@@ -3677,7 +3718,11 @@ impl AppState {
             // ---- worker replies ------------------------------------------
             Action::FontRead { wanted, faces } => self.font_read(wanted, faces),
             Action::GlyphFont(font) => self.glyph_fonts.push(font),
-            Action::UserFoldersFound { folders, files } => self.user_folders_found(folders, files, w),
+            Action::UserFoldersFound { folders, files, links } => {
+                self.doc_watches_due |= self.user_folders.links != links;
+                self.user_folders.links = links;
+                self.user_folders_found(folders, files, w)
+            }
             Action::DirListed { path, listing } => {
                 let missing = listing.is_missing();
                 let was = self.tree_cache.listing(&path).is_some_and(|listing| listing.is_missing());
@@ -5511,6 +5556,10 @@ impl AppState {
     /// anything else goes through `retarget`, which is the one place that knows
     /// everything a path is filed under.
     fn saved_as(&mut self, doc: DocId, path: PathBuf, close: Option<TabId>, w: &Workers) {
+        // Replacing the file was agreed to, and not losing what was typed in it.
+        if let Some(other) = self.doc_by_path(&path).filter(|other| *other != doc && self.docs.get(*other).is_some_and(Document::edited)) {
+            self.part(other, &path, w);
+        }
         let had = self.docs.get(doc).and_then(|d| d.path.clone());
         match had {
             Some(from) => {
@@ -5794,8 +5843,14 @@ impl AppState {
             })
             .collect();
         for (id, path) in landed_on {
+            self.part(id, &path, w);
+        }
+    }
+
+    /// Leave this document as a buffer without a file.
+    fn part(&mut self, id: DocId, path: &Path, w: &Workers) {
             self.withdraw(id, w);
-            self.conflicts.remove(&path);
+            self.conflicts.remove(path);
             if let Some(doc) = self.docs.get_mut(id) {
                 doc.path = None;
                 doc.disk = None;
@@ -5809,7 +5864,6 @@ impl AppState {
                 self.open_doc_tab(id);
             }
             self.unlink_doc(id, w);
-        }
     }
 
     /// Two documents turned out to be one file. Every view of `stale` is moved
@@ -6961,7 +7015,10 @@ fn recase(text: &str, case: Case) -> String {
                 } else {
                     out.extend(ch.to_lowercase());
                 }
-                at_start = !ch.is_alphanumeric();
+                // Neither ends the word it is in: `don't`.
+                if !joins(ch) && !matches!(ch, '\'' | '’') {
+                    at_start = !ch.is_alphanumeric();
+                }
             }
             out
         }
@@ -7227,10 +7284,12 @@ fn trailing_blanks(doc: &Document) -> Vec<Edit> {
 }
 
 /// The line terminator a file without a final one is given on save, in the
-/// file's own line ending. Nothing for an empty file.
-fn final_newline_edit(doc: &Document) -> Option<Edit> {
+/// file's own line ending. Nothing for one that `trims` leave empty.
+fn final_newline_edit(doc: &Document, trims: &[Edit]) -> Option<Edit> {
     let len = doc.text.len_chars();
-    if len == 0 || matches!(doc.text.char(len - 1), '\n' | '\r') {
+    let is_end = |trim: &&Edit| trim.start + trim.removed.chars().count() == len;
+    let left = trims.iter().find(is_end).map_or(len, |trim| trim.start);
+    if left == 0 || matches!(doc.text.char(left - 1), '\n' | '\r') {
         return None;
     }
     Some(Edit { start: len, removed: String::new(), inserted: doc.line_ending.as_str().to_string() })
@@ -7821,11 +7880,11 @@ fn occurrences(
         return Some(grown);
     }
 
-    let caret_at = |at: usize, primary: bool| Caret {
-        anchor: at,
-        cursor: at + width,
-        goal_col: None,
-        primary,
+    // Its caret at the end the selected one has it, so that they grow alike.
+    let is_backwards = picked.cursor < picked.anchor;
+    let caret_at = |at: usize, primary: bool| {
+        let (anchor, cursor) = if is_backwards { (at + width, at) } else { (at, at + width) };
+        Caret { anchor, cursor, goal_col: None, primary }
     };
 
     if mode == Occurrence::All {
@@ -8965,9 +9024,28 @@ fn apply_at_carets(
         _ => Vec::new(),
     };
 
-    // The whole file's, so it is made once and every caret keeps its place.
+    // The whole file's, or that of the lines selected, so it is made once and
+    // every caret keeps its place.
     if let (EditOp::ConvertIndent { .. }, Some(first)) = (op, targets.first()) {
-        let (edits, _) = build_edits(doc, first, op, prefs)?;
+        let (mut edits, _) = build_edits(doc, first, op, prefs)?;
+        let selected: Vec<_> = targets
+            .iter()
+            .filter(|caret| caret.has_selection())
+            .map(|caret| {
+                let (start, end) = caret.range();
+                doc.text.char_to_line(start)..=last_line_of(&doc.text, start, end)
+            })
+            .collect();
+        if !selected.is_empty() {
+            edits.retain(|edit| {
+                let line = doc.text.char_to_line(edit.start);
+                let before = selected.partition_point(|lines| *lines.start() <= line);
+                before > 0 && selected[before - 1].contains(&line)
+            });
+        }
+        if edits.is_empty() {
+            return None;
+        }
         doc.apply_edits(&edits);
         let moved = document::Moved::by(&edits);
         let after = targets
@@ -9812,8 +9890,7 @@ fn build_edits(
             if !has_sel || first == text.char_to_line(sel_end) {
                 // Tab to the next tab stop — or one tab, in a file that
                 // indents with tabs.
-                let line_start = text.line_to_char(first);
-                let col = sel_start - line_start;
+                let col = crate::tabs::editor::column_at(doc, tab_width, first, sel_start - text.line_to_char(first));
                 let inserted = if indent_tabs {
                     "\t".to_string()
                 } else {

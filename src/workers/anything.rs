@@ -98,6 +98,16 @@ pub fn spawn(actions: Sender<Action>, roots: Vec<PathBuf>, ignore: Vec<String>) 
     tx
 }
 
+/// A whole path as the name of a file in one of the folders walked, and which:
+/// what is matched is the path from there.
+fn under_a_root(name: String, roots: &[PathBuf]) -> (String, Option<&PathBuf>) {
+    let found = roots.iter().filter_map(|root| Some((Path::new(&name).strip_prefix(root).ok()?, root)));
+    match found.min_by_key(|(within, _)| within.as_os_str().len()) {
+        Some((within, root)) => (within.to_string_lossy().into_owned(), Some(root)),
+        None => (name, None),
+    }
+}
+
 fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: Vec<String>) {
     let mut walk = roots
         .iter()
@@ -107,7 +117,8 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
     let mut walking = true;
     let mut files = Listing::default();
     let mut text = String::new();
-    let mut asked: Option<Ask> = None;
+    // The folder a whole path was typed of, whose files are then the only ones.
+    let mut asked: Option<(u64, String, Option<&PathBuf>)> = None;
     let mut best: Vec<(i32, usize)> = Vec::new();
     let mut scored = 0;
     let mut said = Instant::now();
@@ -130,7 +141,8 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
             let (generation, name) = rx.try_iter().last().unwrap_or(ask);
             // Typed with either slash, on a system whose paths have the other.
             let name = if cfg!(windows) { name.replace('/', "\\") } else { name };
-            asked = Some((generation, name));
+            let (name, under) = under_a_root(name, &roots);
+            asked = Some((generation, name, under));
             best.clear();
             scored = 0;
         }
@@ -143,12 +155,15 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
             Some(task) if walking => task.advance(0, || format!("{} files", files.len())),
             _ => task = None,
         }
-        let Some((generation, name)) = &asked else { continue };
+        let Some((generation, name, under)) = &asked else { continue };
         let until = files.len().min(scored + 8192);
         if scored == until && walking {
             continue;
         }
         for (at, folder, file) in files.files(scored..until) {
+            if under.is_some_and(|root| !Path::new(&*folder.path).starts_with(root)) {
+                continue;
+            }
             text.clear();
             text.push_str(&folder.path[folder.from..]);
             text.push_str(file);
@@ -221,5 +236,25 @@ mod tests {
         let matched: Vec<String> =
             listing.files(1..5).map(|(_, folder, name)| format!("{}{name}", &folder.path[folder.from..])).collect();
         assert_eq!(matched, ["b.rs", "d/é", "d/f", "z"]);
+    }
+
+    /// A path pasted whole is that file, and none of another folder's.
+    #[test]
+    fn a_whole_path_names_its_file() {
+        let root = crate::testing::temp_path("whole");
+        for name in ["one/src/plum.rs", "two/src/plum.rs"] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let asks = spawn(tx, vec![root.join("one"), root.join("two")], Vec::new());
+        let wanted = root.join("two").join("src").join("plum.rs").to_string_lossy().into_owned();
+        asks.send((1, wanted.clone())).unwrap();
+        let found = loop {
+            if let Action::FilesNamed { paths, done: true, .. } = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                break paths;
+            }
+        };
+        assert_eq!(found, [wanted]);
     }
 }

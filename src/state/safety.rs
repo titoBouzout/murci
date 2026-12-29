@@ -586,7 +586,7 @@ fn tabs_still_being_read_are_in_the_session() {
     let unsaved = temp_path("still-reading-unsaved");
     std::fs::write(&unsaved, "x\n").unwrap();
     state.apply(Action::OpenPath(path.clone()), &w);
-    state.apply(Action::RestoreBuffer { path: Some(unsaved.clone()), text: "mine".into() }, &w);
+    state.apply(Action::RestoreBuffer { path: Some(unsaved.clone()), text: "mine".into(), disk: None }, &w);
     let blank = state.active_tab_id().unwrap();
     type_in(&mut state, &w, blank, "work");
     let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
@@ -2152,4 +2152,132 @@ fn a_file_of_any_name_is_opened_saved_copied_and_moved() {
     let mut names = names.to_vec();
     names.sort();
     assert_eq!(left, names);
+}
+
+/// Text the session kept is not written over a file that changed while the
+/// editor was not running, unless somebody says so.
+#[test]
+fn a_file_changed_while_the_editor_was_away_is_asked_about() {
+    for changed in [true, false] {
+        let (mut state, w, rx, paths) = opened(&[("away.txt", b"pear\n")]);
+        let tab = view_of(&state, &paths[0]);
+        type_in(&mut state, &w, tab, "my ");
+        let written = serde_json::to_string(&state.session()).unwrap();
+        drop((state, w, rx));
+        if changed {
+            std::fs::write(&paths[0], "plum\n").unwrap();
+        }
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.restore_session(serde_json::from_str(&written).unwrap(), &w);
+        until(&mut state, &w, &rx, "the tab", |state| state.doc_by_path(&paths[0]).is_some());
+        settle(&mut state, &w, &rx);
+        state.ask_about_disk(&w);
+        let asks = state.win().dialog.as_ref().is_some_and(|dialog| dialog.about_a_change_on_disk(&paths[0]));
+        assert_eq!(asks, changed);
+        let tab = view_of(&state, &paths[0]);
+        assert!(state.doc_of(tab).unwrap().is_dirty());
+        assert_eq!(state.doc_of(tab).unwrap().text.to_string(), "my pear\n");
+    }
+}
+
+/// Text typed in a file is kept when another buffer is saved over that file.
+#[test]
+fn saving_as_an_open_file_keeps_what_was_unsaved_in_it() {
+    for has_file in [true, false] {
+        let (mut state, w, rx, paths) = opened(&[("target.txt", b"fig\n"), ("source.txt", b"plum\n")]);
+        let target = view_of(&state, &paths[0]);
+        type_in(&mut state, &w, target, "unsaved ");
+        if !has_file {
+            state.apply(Action::NewFile, &w);
+            let tab = state.active_tab_id().unwrap();
+            type_in(&mut state, &w, tab, "plum\n");
+        }
+        let doc = match has_file {
+            true => state.doc_by_path(&paths[1]).unwrap(),
+            false => state.views[&state.active_tab_id().unwrap()].doc,
+        };
+        state.apply(Action::SavedAs { doc, path: paths[0].clone(), close: None }, &w);
+        until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+        settle(&mut state, &w, &rx);
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "plum\n");
+        let kept = state.doc_of(target).unwrap();
+        assert_eq!((kept.text.to_string().as_str(), &kept.path), ("unsaved fig\n", &None));
+        assert!(kept.is_dirty());
+    }
+}
+
+/// A pipe is no file to read: waiting for one would stop the saves beside it.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_not_opened() {
+    let (mut state, w, rx, paths) = opened(&[("beside.txt", b"fig\n")]);
+    let pipe = temp_path("a-pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    state.apply(Action::OpenPath(pipe.clone()), &w);
+    settle(&mut state, &w, &rx);
+    let tab = view_of(&state, &paths[0]);
+    type_in(&mut state, &w, tab, "a ");
+    save(&mut state, &w);
+    until(&mut state, &w, &rx, "the save", |state| state.saving.is_empty());
+    assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "a fig\n");
+    assert!(state.opening.is_empty() && state.doc_by_path(&pipe).is_none());
+}
+
+/// A name that is no text is one more name, and does not keep the rest of the
+/// session from being written.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_is_in_the_session() {
+    use std::os::unix::ffi::OsStringExt;
+    let root = temp_path("odd");
+    let folder = root.join(std::ffi::OsString::from_vec(b"a\xf1o".to_vec()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::disk::real(&folder).unwrap();
+    let path = folder.join(std::ffi::OsString::from_vec(b"pi\xf1a.txt".to_vec()));
+    std::fs::write(&path, "pear\n").unwrap();
+    let (mut state, w, rx, _) = opened(&[]);
+    state.apply(Action::ShowTreeRoot { path: folder.clone(), window: None, reveal: None }, &w);
+    state.apply(Action::OpenPath(path.clone()), &w);
+    until(&mut state, &w, &rx, "the file", |state| state.doc_by_path(&path).is_some());
+    let tab = view_of(&state, &path);
+    type_in(&mut state, &w, tab, "my ");
+    let written = serde_json::to_string(&state.session()).unwrap();
+    let back: Session = serde_json::from_str(&written).unwrap();
+    assert_eq!(back.tree_roots, [folder]);
+    assert_eq!(back.tabs[0].path.as_ref(), Some(&path));
+    assert!(back.tabs[0].text.as_ref().is_some_and(|text| text == "my pear\n"));
+}
+
+/// What is unsaved is on the disk before the editor goes, or it is asked about.
+#[test]
+fn quitting_waits_for_what_is_unsaved_to_be_written() {
+    let (mut state, w, _rx, _) = opened(&[]);
+    state.apply(Action::Quit, &w);
+    assert!(std::mem::take(&mut state.should_quit), "nothing to keep");
+    state.apply(Action::NewFile, &w);
+    let tab = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, tab, "work");
+    // One of an earlier text is under way.
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+    assert!(state.journal_due().is_err());
+    state.journal.moved = Some((long_ago, long_ago));
+    assert!(state.journal_due().is_ok());
+    state.apply(Action::Quit, &w);
+    assert!(!state.should_quit && state.journal_due().is_err());
+    state.apply(Action::Journaled(Ok(())), &w);
+    assert!(!state.should_quit, "that was not all of it");
+    assert!(state.journal_due().is_ok());
+    state.apply(Action::Journaled(Err("no space left".into())), &w);
+    let dialog = state.win().dialog.as_ref().unwrap();
+    assert!(!state.should_quit && dialog.message.contains("no space left"));
+    let safe = dialog.default;
+    state.apply(Action::AnswerDialog(safe), &w);
+    assert!(!state.should_quit);
+
+    state.apply(Action::Quit, &w);
+    assert!(state.journal_due().is_ok());
+    state.apply(Action::Journaled(Ok(())), &w);
+    assert!(state.should_quit);
 }

@@ -436,7 +436,7 @@ impl AppState {
             .active_tab_id()
             .filter(|_| self.find_settings.find_selection)
             .and_then(|view| self.views.get(&view))
-            .and_then(|editor| selected_words(editor, self.docs.get(editor.doc)?))
+            .and_then(|editor| selected_words(editor, self.docs.get(editor.doc)?, find.how))
             .unwrap_or_default();
         let title = find_title(&selected);
         let shelf = self.find_shelf(&find, selected, String::new(), true, false);
@@ -479,7 +479,7 @@ impl AppState {
                 .hinted("match whole words only"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(find.how.regex)
-                .hinted("the query is a regex; $1 in the replacement is its first group, \\n a line break"),
+                .hinted("the query is a regex; $1 in the replacement is its first group, \\n a line break, \\U and \\L capitals or none up to \\E, \\u and \\l for one letter"),
             shelf::Button::new("Keep case", Command::ShelfPreserveCase)
                 .check(find.preserve)
                 .hinted("a replacement wears the capitals of what it replaces")

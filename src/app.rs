@@ -288,7 +288,7 @@ impl App {
             app.state.open_named(named, &app.workers);
         }
         match launch.text {
-            Some(text) => app.state.apply(Action::RestoreBuffer { path: None, text }, &app.workers),
+            Some(text) => app.state.apply(Action::RestoreBuffer { path: None, text, disk: None }, &app.workers),
             None if launch.named.iter().all(|named| named.what == crate::launch::What::Folder) => app.state.open_blank(),
             None => {}
         }
@@ -438,10 +438,11 @@ fn write_what_paused(ctx: &egui::Context, state: &mut AppState, workers: &Worker
                 let tx = workers.actions.clone();
                 let session = named(*session);
                 std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
-                    if let Err(err) = session.journal() {
+                    let written = session.journal();
+                    if let Err(err) = &written {
                         task.fail(format!("session: {err}"));
                     }
-                    let _ = tx.send(Action::Journaled);
+                    let _ = tx.send(Action::Journaled(written));
                 });
             }
             Err(Some(left)) => ctx.request_repaint_after(left),

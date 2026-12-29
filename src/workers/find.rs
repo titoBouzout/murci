@@ -108,7 +108,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
         // A pattern that does not compile finds nothing; the row says why.
         let search = query.search(&separators).ok();
         if let Some(from) = from {
-            let hit = search.as_ref().and_then(|search| search.next(&text, from.min(text.len_chars()), &go));
+            let hit = search.as_ref().and_then(|search| search.next(&text, from, &go));
             if !go() {
                 continue;
             }

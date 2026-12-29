@@ -52,6 +52,9 @@ fn main() -> eframe::Result<()> {
     // directory of its own.
     let mut launch = launch::Launch::parse(std::env::args_os().skip(1), piped, cfg!(windows));
     launch.token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    for folder in launch.folders().filter(|_| launch.wait) {
+        eprintln!("murci: --wait is for files, {} is only opened", folder.display());
+    }
     if workers::ipc::handoff(&launch) {
         return Ok(());
     }

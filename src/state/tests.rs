@@ -2718,6 +2718,7 @@
             path: Some(PathBuf::from(path)),
             git: None,
             view: Default::default(),
+            at: 0,
         };
         state.win_mut().closed.push(closed("/p/a.rs"));
         state.win_mut().closed.push(closed("/p/deep/b.rs"));
@@ -4326,7 +4327,7 @@ delete::file(&a.join("one")).unwrap();
         let mut state = AppState::default();
         // What the session restore does: the buffer is the text that was never
         // saved, and the disk is not read into it.
-        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.restoring.insert(path.clone(), Unsaved { text: "mine, unsaved\n".into(), disk: None });
         state.apply(Action::PathFound { asked: path.clone(), path: path.clone(), folder: false, elsewhere: false }, &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
@@ -4364,7 +4365,7 @@ delete::file(&a.join("one")).unwrap();
         let path = PathBuf::from("/p/a.txt");
         let window = state.window;
         state.opening.insert(path.clone(), vec![window]);
-        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.restoring.insert(path.clone(), Unsaved { text: "mine, unsaved\n".into(), disk: None });
         state.apply(Action::PathClaimed { path: path.clone(), elsewhere: true }, &w);
 
         assert!(state.doc_by_path(&path).is_none(), "that file is the other process's");
@@ -8512,6 +8513,8 @@ delete::file(&a.join("one")).unwrap();
         assert!(state.docs[state.views[&tab].doc].is_dirty());
         state.apply(Action::CloseTab(0), &w);
         assert!(state.win().dialog.is_none(), "nothing to ask about");
+        assert!(state.journal_due().is_ok(), "written down first");
+        state.apply(Action::Journaled(Ok(())), &w);
         assert!(state.should_quit);
         assert_eq!(state.session().tabs[0].text.as_ref().map(|t| t.to_string()).as_deref(), Some("xfn main() {}\n"));
 
@@ -14364,7 +14367,7 @@ fn main(el: DOMElement)
         let made = state.views[&state.active_tab_id().unwrap()].doc;
         assert_eq!(state.docs[made].line_ending, LineEnding::Crlf);
         for (text, ending) in [("a\n", LineEnding::Lf), ("a", LineEnding::Crlf), ("", LineEnding::Crlf), ("a\rb", LineEnding::Cr)] {
-            state.apply(Action::RestoreBuffer { path: None, text: text.into() }, &w);
+            state.apply(Action::RestoreBuffer { path: None, text: text.into(), disk: None }, &w);
             let doc = state.views[&state.active_tab_id().unwrap()].doc;
             assert_eq!(state.docs[doc].line_ending, ending, "{text:?}");
         }
@@ -15546,7 +15549,7 @@ fn main(el: DOMElement)
         assert_eq!(back.win().closed.len(), 1);
         back.apply(Action::ReopenClosedTab, &w);
         assert_eq!(
-            back.reopening.get(&(back.window, path.clone())).map(|v| v.scroll_y),
+            back.reopening.get(&(back.window, path.clone())).map(|reopening| reopening.view.scroll_y),
             Some(33.0),
             "reopening it lands where the tab was looking when it went"
         );
@@ -20544,3 +20547,111 @@ fn a_language_can_have_its_headers_pinned_or_not() {
     state.apply(Action::ToggleSyntaxStickyHeaders("Rust".into()), &w);
     assert!(!pinned(&state, "Rust") && pinned(&state, "Python"));
 }
+
+    #[test]
+    fn a_word_keeps_its_apostrophe_and_its_accents_in_title_case() {
+        assert_eq!(recase("don't l'eau 'fig' o’clock cafe\u{301}s a-b", Case::Title), "Don't L'eau 'Fig' O’clock Cafe\u{301}s A-B");
+    }
+
+    /// To the next stop of the screen, past what is wider than a character.
+    #[test]
+    fn a_tab_reaches_the_next_stop_past_wide_characters() {
+        assert_eq!(at_carets("  x\n\tab", &[(7, 7)], EditOp::Indent).0, "  x\n\tab  ");
+        assert_eq!(at_carets("  x\n中a", &[(6, 6)], EditOp::Indent).0, "  x\n中a ");
+    }
+
+    #[test]
+    fn converting_what_is_selected_leaves_the_other_lines() {
+        let text = "\ta\n\tb\n\tc\n\td\n";
+        let convert = |carets: &[(usize, usize)]| at_carets(text, carets, EditOp::ConvertIndent { tabs: false }).0;
+        assert_eq!(convert(&[(4, 9)]), "\ta\n    b\n    c\n\td\n");
+        assert_eq!(convert(&[(3, 6), (9, 10)]), "\ta\n    b\n\tc\n    d\n");
+        assert_eq!(convert(&[(3, 3)]), "    a\n    b\n    c\n    d\n");
+    }
+
+    /// The ones added grow the way the one selected does.
+    #[test]
+    fn occurrences_have_their_caret_where_the_first_has_it() {
+        for (anchor, cursor) in [(0, 3), (3, 0)] {
+            for mode in [Occurrence::Next, Occurrence::All] {
+                let (mut state, w, tab) = holding("fig fig");
+                state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor, ..Caret::at(cursor) }]);
+                state.apply(Action::SelectOccurrence { tab, mode }, &w);
+                let carets: Vec<_> = state.views[&tab].carets().iter().map(|c| (c.anchor, c.cursor)).collect();
+                assert_eq!(carets, [(anchor, cursor), (anchor + 4, cursor + 4)]);
+            }
+        }
+    }
+
+    #[test]
+    fn whole_lines_split_into_a_caret_on_each_of_them() {
+        let (mut state, w, tab) = holding("fig\npear\nplum\n");
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 0, ..Caret::at(9) }]);
+        state.apply(Action::SplitIntoLines { tab }, &w);
+        let carets: Vec<_> = state.views[&tab].carets().iter().map(|c| c.cursor).collect();
+        assert_eq!(carets, [3, 8]);
+        assert!(state.views[&tab].primary().cursor == 8);
+    }
+
+    /// Blanks at the very end are no line to give a break to.
+    #[test]
+    fn a_last_line_of_blanks_is_saved_as_none() {
+        for (text, wanted) in [("fig\n  ", "fig\n"), ("fig  ", "fig\n"), ("  ", ""), ("fig\r\n\t", "fig\r\n"), ("fig", "fig\n")] {
+            let (mut state, w, tab) = holding(text);
+            let doc = state.views[&tab].doc;
+            state.docs[doc].touched = document::Touched::All;
+            state.tidy_for_save(tab, doc, &w);
+            assert_eq!(state.docs[doc].text.to_string(), wanted, "{text:?}");
+        }
+    }
+
+    /// Whatever is in the strip by then, and the others keep their order.
+    #[test]
+    fn a_tab_reopened_goes_where_it_was() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let load = |state: &mut AppState, name: &str| state.apply(Action::FileLoaded { path: Path::new("/fruit").join(name), text: "x\n".into(), disk: Some(1) }, &w);
+        for name in ["a", "b", "c", "d"] {
+            load(&mut state, name);
+        }
+        let names = |state: &AppState| state.win().tabs.iter().map(|tab| state.doc_of(tab.id).unwrap().title()).collect::<String>();
+        assert_eq!(names(&state), "abcd");
+        state.apply(Action::CloseTab(0), &w);
+        state.apply(Action::CloseTab(1), &w);
+        assert_eq!(names(&state), "bd");
+        for (name, wanted) in [("c", "bcd"), ("a", "abcd")] {
+            state.apply(Action::SelectTab(1), &w);
+            state.apply(Action::ReopenClosedTab, &w);
+            load(&mut state, name);
+            assert_eq!(names(&state), wanted);
+            assert_eq!(state.doc_of(state.active_tab_id().unwrap()).unwrap().title(), name);
+        }
+    }
+
+    fn holding(text: &str) -> (AppState, Workers, TabId) {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        (state, w, tab)
+    }
+
+    /// A file of ours that is kept elsewhere goes by the name it has here.
+    #[test]
+    fn a_settings_file_that_is_a_link_is_read_again_when_its_target_changes() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        // What is really there is not looked at.
+        state.user_folders.root = None;
+        let kept = crate::testing::temp_path("dotfile.json");
+        std::fs::write(&kept, "{}\n").unwrap();
+        let link = crate::user::dir().unwrap().join("settings/settings.json");
+        let links = HashMap::from([(kept.clone(), link.clone())]);
+        state.apply(Action::UserFoldersFound { folders: Vec::new(), files: vec![link.clone()], links }, &w);
+        assert!(state.doc_watches_due, "its folder is watched");
+        state.apply(Action::FsChanged(vec![(kept.clone(), crate::workers::lsp::Touch::Changed)]), &w);
+        let mark = crate::workers::fs::mark("{}\n");
+        assert!(pump(&mut state, &w, &rx, |state| state.user_marks.get(&link) == Some(&mark)));
+        assert!(!state.user_marks.contains_key(&kept));
+    }

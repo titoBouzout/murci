@@ -2,12 +2,15 @@
 
 use super::*;
 
-/// What the primary caret has selected, as a question: a selection spanning
-/// lines is not one anybody typed.
-pub(super) fn selected_words(editor: &EditorView, doc: &Document) -> Option<String> {
+/// What the primary caret has selected, as a question that finds it: a selection
+/// spanning lines is not one anybody typed.
+pub(super) fn selected_words(editor: &EditorView, doc: &Document, how: needle::Matching) -> Option<String> {
     let (start, end) = editor.primary().range();
     let selected = (end > start && end <= doc.len_chars()).then(|| doc.text.slice(start..end))?;
-    (!selected.chars().any(|c| matches!(c, '\n' | '\r'))).then(|| selected.to_string())
+    (!selected.chars().any(|c| matches!(c, '\n' | '\r'))).then(|| match how.regex {
+        true => needle::escaped(&selected.to_string()),
+        false => selected.to_string(),
+    })
 }
 
 fn origin_of(editor: &EditorView) -> shelf::Origin {
@@ -51,7 +54,7 @@ impl AppState {
         // What is selected is what is being looked for, nearly always — and
         // when nothing is, the last thing that was, so the row comes up asking
         // the question it was last asked.
-        let query = selected_words(editor, doc).or_else(|| self.searches.first().cloned()).unwrap_or_default();
+        let query = selected_words(editor, doc, self.buffer_how).or_else(|| self.searches.first().cloned()).unwrap_or_default();
         let buffer = shelf::Buffer {
             how: self.buffer_how,
             preserve: self.preserve_case,
@@ -77,7 +80,8 @@ impl AppState {
     fn ask_for_selection(&mut self, view: TabId) {
         let Some(editor) = self.views.get(&view) else { return };
         let Some(doc) = self.docs.get(editor.doc) else { return };
-        let Some(query) = selected_words(editor, doc) else { return };
+        let Some(how) = self.shelves.get(&view).and_then(|shelf| shelf.buffer()).map(|buffer| buffer.how) else { return };
+        let Some(query) = selected_words(editor, doc, how) else { return };
         let (start, end) = editor.primary().range();
         let origin = origin_of(editor);
         let found = self.is_match(view, (start, end));
@@ -163,7 +167,7 @@ impl AppState {
                 .hinted("only where the query is a whole word"),
             shelf::Button::new("Regexp", Command::ShelfRegex)
                 .check(buffer.how.regex)
-                .hinted("the query is a regular expression; $1 in the replacement is its first group, \\n a line break"),
+                .hinted("the query is a regular expression; $1 in the replacement is its first group, \\n a line break, \\U and \\L capitals or none up to \\E, \\u and \\l for one letter"),
         ];
         buttons.extend(shelf::Choice::OF_A_MATCH.map(|choice| choice_box(choice, chosen(choice, &buffer.how, None))));
         buttons.extend([
@@ -382,7 +386,9 @@ impl AppState {
             return None;
         }
         if buffer.waiting == Some(shelf::Waiting::Step { forward: true }) {
-            return self.views.get(&view).map(|editor| editor.primary().range().1);
+            let is_of_places = buffer.how.regex && needle::is_of_places(self.shelves.get(&view)?.query());
+            let len = self.doc_of(view)?.len_chars();
+            return self.views.get(&view).map(|editor| needle::step_from(&editor.primary(), len, true, is_of_places));
         }
         let from = buffer
             .origin
@@ -552,8 +558,7 @@ impl AppState {
         };
         let mut carets: Vec<Caret> = Vec::with_capacity(editor.carets().len());
         for caret in editor.carets() {
-            let (start, end) = caret.range();
-            let from = if forward { end } else { start }.min(doc.len_chars());
+            let from = needle::step_from(caret, doc.len_chars(), forward, search.pattern.is_of_places());
             let found = match (&every, forward) {
                 (Some(every), _) => needle::step_among(every, from, forward),
                 (None, true) => search.next(&doc.text, from, &|| true),
@@ -617,7 +622,7 @@ impl AppState {
             .iter()
             .filter(|caret| {
                 let (start, end) = caret.range();
-                end > start && end <= doc.len_chars()
+                (end > start || search.pattern.is_of_places()) && end <= doc.len_chars()
             })
             .copied()
             .collect();
@@ -1228,5 +1233,81 @@ mod tests {
         assert_eq!(state.win().status, "replaced 2 matches");
         state.apply(Action::Undo { tab: view }, &w);
         assert_eq!(state.docs[doc].text.to_string(), text);
+    }
+
+    /// What is selected is looked for as it is, whatever it would mean as a pattern.
+    #[test]
+    fn a_selection_is_looked_for_as_text() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(None, Rope::from_str("fig[0](x)\nfig0x\nfig[0](x)\n")));
+        state.open_doc_tab(doc);
+        let view = state.active_tab_id().unwrap();
+        let select = |state: &mut AppState, anchor, cursor| state.views.get_mut(&view).unwrap().set_carets(vec![Caret { anchor, ..Caret::at(cursor) }]);
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        state.apply(Action::ToggleRegex { view }, &w);
+        select(&mut state, 0, 9);
+        state.apply(Action::FindInFile { view, pick: true }, &w);
+        answered(&mut state, &w, &rx, view);
+        assert_eq!(state.find_matches(view).unwrap().at, [(0, 9), (16, 25)]);
+        state.apply(Action::DismissShelf { view }, &w);
+        select(&mut state, 3, 6);
+        state.apply(Action::FindInFile { view, pick: false }, &w);
+        answered(&mut state, &w, &rx, view);
+        assert_eq!(state.find_matches(view).unwrap().at, [(3, 6), (19, 22)]);
+    }
+
+    /// A pattern of places finds each, steps on from the one it is at, and puts
+    /// text there. The line after the last break is none.
+    #[test]
+    fn a_place_is_found_and_replaced() {
+        for (query, with, places, after_one, all) in [
+            ("^", "- ", vec![0, 4, 9], "- fig\npear\nplum\n", "- fig\n- pear\n- plum\n"),
+            ("$", ";", vec![3, 8, 13], "fig;\npear\nplum\n", "fig;\npear;\nplum;\n"),
+            ("(?=[ae])", "_", vec![5, 6], "fig\np_ear\nplum\n", "fig\np_e_ar\nplum\n"),
+        ] {
+            let (w, rx) = Workers::new();
+            let mut state = AppState::default();
+            let doc = state.docs.insert(Document::new(None, Rope::from_str("fig\npear\nplum\n")));
+            state.open_doc_tab(doc);
+            let view = state.active_tab_id().unwrap();
+            state.apply(Action::FindInFile { view, pick: false }, &w);
+            state.apply(Action::ToggleRegex { view }, &w);
+            state.apply(Action::SetShelfQuery { view, text: query.into() }, &w);
+            state.apply(Action::SetShelfReplacement { view, text: with.into() }, &w);
+            answered(&mut state, &w, &rx, view);
+            for forward in [true, false] {
+                let mut at = vec![state.views[&view].primary().range()];
+                for _ in 0..places.len() {
+                    state.apply(Action::FindStep { view, forward }, &w);
+                    answered(&mut state, &w, &rx, view);
+                    at.push(state.views[&view].primary().range());
+                }
+                let mut wanted: Vec<_> = places.iter().map(|&at| (at, at)).collect();
+                wanted.push(wanted[0]);
+                if !forward {
+                    wanted.reverse();
+                }
+                assert_eq!(at, wanted, "{query} {forward}");
+            }
+            state.apply(Action::ReplaceNext { view }, &w);
+            answered(&mut state, &w, &rx, view);
+            assert_eq!(state.docs[doc].text.to_string(), after_one, "{query}");
+            assert_eq!(state.views[&view].primary().range().0, places[1] + with.len(), "{query}: on to the next");
+            state.apply(Action::Undo { tab: view }, &w);
+            state.apply(Action::ReplaceAll { view }, &w);
+            answered(&mut state, &w, &rx, view);
+            assert_eq!(state.docs[doc].text.to_string(), all, "{query}");
+        }
+    }
+
+    /// Of the lines selected, not of the one the selection only reached.
+    #[test]
+    fn a_place_is_found_in_the_lines_selected() {
+        let (mut state, w, view) = over("fig\npear\nplum\n", vec![Caret { anchor: 0, ..Caret::at(9) }]);
+        state.apply(Action::ToggleRegex { view }, &w);
+        state.apply(Action::SetShelfQuery { view, text: "^".into() }, &w);
+        let search = needle::Query { within: Some([(0, 9)].into()), ..state.buffer_query(view).unwrap() }.search("").unwrap();
+        assert_eq!(search.every(&Rope::from_str("fig\npear\nplum\n"), usize::MAX, &|| true), [(0, 0), (4, 4)]);
     }
 }
