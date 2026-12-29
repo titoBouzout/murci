@@ -53,7 +53,8 @@ def place(x, y, w, h):
 class Murci:
     """One with a folder of its own: its settings, its session and what it says."""
 
-    def __init__(self, display, *places, tabs=1, **settings):
+    def __init__(self, display, *places, tabs=1, env=None, **settings):
+        self.own = env or {}
         self.home = pathlib.Path(tempfile.mkdtemp(prefix="murci-", dir=os.environ["ROOM"]))
         self.files = [self.home / name for name in ("a.txt", "b.txt")]
         for file in self.files:
@@ -76,7 +77,7 @@ class Murci:
         path.write_text(json.dumps(what))
 
     def env(self, **more):
-        return {**os.environ, "MURCI_USER_DIR": str(self.home / "user"), "MURCI_IPC_DIR": str(self.home / "ipc"), "WAYLAND_DEBUG": "1", **more}
+        return {**os.environ, "MURCI_USER_DIR": str(self.home / "user"), "MURCI_IPC_DIR": str(self.home / "ipc"), "WAYLAND_DEBUG": "1", **self.own, **more}
 
     def start(self):
         self.said = self.home / "said"
@@ -265,7 +266,7 @@ class Method:
 # ---- the windows of X
 
 
-def x_windows(close=False, hide=None, look=None):
+def x_windows(close=False, hide=None, look=None, everywhere=False):
     """Where Murci's windows are, by their titles; asked to close, as by their corner. One
     can be sent to the taskbar, or a property of each read instead of its place."""
     x, W, P = c.CDLL("libX11.so.6"), c.c_ulong, c.c_void_p
@@ -315,6 +316,10 @@ def x_windows(close=False, hide=None, look=None):
             found[next(reversed(found))] = said(window, look).decode()
         if hide and next(reversed(found)) == hide:
             x.XIconifyWindow(display, window, 0)
+            x.XFlush(display)
+        if everywhere:
+            told = Message(33, 0, 1, display, window, atom(b"_NET_WM_DESKTOP"), 32, (c.c_long * 5)(0xFFFFFFFF, 2))
+            x.XSendEvent(display, root, 0, 0x180000, c.byref(told))
             x.XFlush(display)
         if close:
             told = Message(33, 0, 1, display, window, atom(b"WM_PROTOCOLS"), 32, (c.c_long * 5)(atom(b"WM_DELETE_WINDOW"), 0))
@@ -554,6 +559,83 @@ def frames():
     murci.stop()
 
 
+@check("tabs change places in a window that is on every desktop")
+def everywhere():
+    murci = Murci("x11", place(100, 80, 900, 600), tabs=3, zoom=1)
+    hand = murci.hand()
+    x_windows(everywhere=True)
+    time.sleep(1)
+    hand.drag((160, 95), (260, 97), (300, 97))
+    time.sleep(1)
+    same(len(x_windows()), 1, "the number of windows")
+    x_windows(close=True)
+    murci.child.wait(12)
+    kept = json.loads((murci.home / "user/session/session.json").read_text())
+    same([pathlib.Path(tab["path"]).name for tab in kept["tabs"]], ["a1.txt", "a.txt", "a2.txt"], "the order of the tabs")
+
+
+@check("IBus composes through X, and what it writes is not lost")
+def xim():
+    if not all(map(os.path.exists, ("/usr/bin/ibus-daemon", "/usr/share/ibus-table/tables/cangjie5.db"))):
+        print("     (IBus and its table of Cangjie are not here: not tried)")
+        return
+    # The only kind of engine that starts with no settings service; and Wayland is not to be found.
+    said = {key: value for key, value in os.environ.items() if key != "WAYLAND_DISPLAY"}
+    ibus = subprocess.Popen(["ibus-daemon", "--xim", "--panel=disable", "--config=disable", "--emoji-extension=disable"], env=said, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def takes(engine):
+        return lambda: subprocess.run(["ibus", "engine", engine], env=said, capture_output=True, timeout=10).returncode == 0
+
+    try:
+        until(takes("xkb:us::eng"), "IBus", 15)
+        # A program started as it says it is there waits in Xlib for an answer that does not come.
+        time.sleep(3)
+        murci = Murci("x11", place(100, 80, 900, 600), env={"XMODIFIERS": "@im=ibus"})
+        hand = murci.hand()
+        until(takes("table:cangjie5"), "table of Cangjie")
+        # Told so before the window's own is another.
+        time.sleep(2)
+        hand.press("a", "space", "a", "b", "space", "l", "space")
+        time.sleep(0.5)
+        until(takes("xkb:us::eng"), "Latin letters")
+        hand.press("o", "k")
+        murci.saved(hand, "日明中ok\n")
+        murci.stop()
+    finally:
+        os.killpg(ibus.pid, 9)
+        ibus.wait()
+
+
+@check("a window on a slow screen holds back none on a fast one")
+def two_speeds():
+    screens("output.1.addCustomMode.1920.1080.144000.full")
+    screens("output.1.mode.1920x1080@144")
+    murci = Murci("wayland", place(0, 0, 700, 500), place(0, 0, 700, 500), smooth_scrolling=True, zoom=1)
+    for file in murci.files:
+        file.write_text("line\n" * 5000)
+    hand = murci.hand()
+    until(lambda: murci.shown() == ["a.txt", "b.txt"], "both windows")
+    corners = murci.corners(hand)
+    # One to each screen, by its bar.
+    for (x, y), left in zip(corners, (300, WIDE + 300)):
+        hand.drag((x + 330, y + 15), (left + 330, 315))
+        time.sleep(0.5)
+    sides = [x > WIDE for x, _ in murci.corners(hand)]
+    same(sides, [False, True], "whether each is on the second screen")
+    rates = []
+    for left in (300, WIDE + 300):
+        hand.point(left + 200, 600)
+        time.sleep(0.5)
+        since, begun = murci.so_far(), time.monotonic()
+        while time.monotonic() - begun < 2:
+            hand.wheel(15)
+            time.sleep(0.05)
+        drawn = murci.told(r"(wl_surface[@#]\d+)\.commit\(\)", since)
+        rates.append(max(drawn.count(one) for one in set(drawn)) / 2)
+    assert min(rates) > 45 and max(rates) > 90, f"{rates} frames a second, on screens of 60 and of 144"
+    murci.stop()
+
+
 # ---- the screen
 
 
@@ -586,7 +668,7 @@ def outside(murci, only):
         for name in ("run", "home"):
             os.mkdir(f"{room}/{name}", 0o700)
         env = {
-            "PATH": "/usr/bin:/bin", "HOME": f"{room}/home", "XDG_RUNTIME_DIR": f"{room}/run", "LANG": "C.UTF-8", "ROOM": room,
+            "PATH": "/usr/bin:/bin", "HOME": f"{room}/home", "XDG_RUNTIME_DIR": f"{room}/run", "LANG": "C.UTF-8", "ROOM": room, "ONLY": only,
             # A bus of its own is a program SELinux keeps from starting here.
             "DBUS_SESSION_BUS_ADDRESS": "disabled:", "KWIN_WAYLAND_NO_PERMISSION_CHECKS": "1", "KSCREEN_BACKEND": "KSC_KWayland", "KSCREEN_BACKEND_INPROCESS": "1",
         }
@@ -597,7 +679,7 @@ def outside(murci, only):
         with open(f"{room}/kwin", "w") as log:
             subprocess.run(
                 ["kwin_wayland", "--virtual", "--width", str(WIDE), "--height", str(HIGH), "--output-count", "2", "--xwayland", "--no-lockscreen", "--no-global-shortcuts", "--socket", "murci-0",
-                 "--exit-with-session", f"{sys.executable} {me} --inside '{only}'"],
+                 "--exit-with-session", f"{sys.executable} {me} --inside"],
                 env=env, stderr=log, check=False)
         told = pathlib.Path(room, "failed")
         if not told.exists():
@@ -612,7 +694,7 @@ def outside(murci, only):
 if __name__ == "__main__":
     if sys.argv[1] == "--inside":
         MURCI = os.environ["ROOM"] + "/murci"
-        inside(sys.argv[2])
+        inside(os.environ["ONLY"])
     elif sys.argv[1] == "--method":
         Method.serve(sys.argv[2])
     else:

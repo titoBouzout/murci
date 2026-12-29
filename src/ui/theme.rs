@@ -143,3 +143,22 @@ impl Theme {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Light letters on a dark page look thinner than they are.
+    #[test]
+    fn light_letters_on_a_dark_page_are_drawn_heavier() {
+        let drawn = |bg: Color32| {
+            let ctx = egui::Context::default();
+            let mut theme = Theme::default();
+            theme.colors_mut(theme.shade).bg = bg;
+            theme.apply(&ctx, false);
+            ctx.global_style().visuals.text_options.color_transfer_function.alpha_from_coverage(0.5)
+        };
+        assert!(drawn(Color32::BLACK) > 0.7);
+        assert_eq!(drawn(Color32::WHITE), 0.5);
+    }
+}
