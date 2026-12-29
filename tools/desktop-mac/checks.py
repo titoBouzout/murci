@@ -6,6 +6,7 @@ in the folders, on the clipboard and in the windows; never by a picture.
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -406,6 +407,73 @@ def composed():
             hand("layout", before)
     finally:
         hand("layout", before)
+
+
+def with_method(name):
+    """The input method, once it has taken hold of Murci: as that one comes to the front."""
+    hand("layout", name)
+    script('tell application "Finder" to activate')
+    time.sleep(1)
+    to_front()
+    time.sleep(1)
+
+
+@check("Japanese is found, and Chinese is picked from its list with Tab")
+def methods():
+    before = hand("layout")
+    file = PROJECT / "two.txt"
+    try:
+        write(file, "a 日本語 b 日本語 c\n")
+        start()
+        click(text())
+        press("cmd+f")
+        with_method("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese")
+        press(*[part for key in "nihongo" for part in (key, "wait:150")], "wait:1500", "enter", "wait:300")
+        hand("layout", before)
+        time.sleep(0.5)
+        press("enter", "wait:300", "escape", "wait:300", "x", "cmd+s")
+        until(lambda: file.read_text(encoding="utf8").count("日本語") == 1 and "x" in file.read_text(encoding="utf8"), lambda: f"what was found to be typed over, and there is {file.read_text(encoding='utf8')!r}")
+        write(file, "")
+        start()
+        click(text())
+        with_method("com.apple.inputmethod.SCIM.ITABC")
+        # Tab goes over its list, the first Space takes a letter and the next one the rest.
+        press(*[part for key in "nihao" for part in (key, "wait:150")], "wait:1000", "tab", "wait:500", "space", "wait:500", "space", "wait:500")
+        hand("layout", before)
+        time.sleep(0.5)
+        press("cmd+s")
+        until(lambda: re.fullmatch("[\u4e00-\u9fff]+\n", file.read_text(encoding="utf8")), lambda: f"Chinese and no tab, and there is {file.read_text(encoding='utf8')!r}")
+    finally:
+        hand("layout", before)
+
+
+@check("a terminal that waits for a file gets the keyboard back")
+def waited():
+    global murci
+    stop()
+    shutil.rmtree(USER / "session")
+    over, go = PLACE / "over.txt", PLACE / "go.command"
+    over.unlink(missing_ok=True)
+    said = " ".join(f"{name}={shlex.quote(value)}" for name, value in ours().items())
+    write(go, f"#!/bin/sh\n{said} {shlex.quote(MURCI)} --wait {shlex.quote(str(PROJECT / 'two.txt'))}\necho over > {over}\nread rest\n")
+    go.chmod(0o755)
+
+    def in_front():
+        return script('tell application "System Events" to get unix id of first process whose frontmost is true')
+
+    try:
+        subprocess.run(["open", "-a", "Terminal", str(go)], check=True, timeout=60)
+        one = until(lambda: next((one for one in hand("windows") if one["name"].startswith("two.txt ") and one["owner"] != "Terminal"), None), "a window of the file", 60)
+        murci = Murci(one["pid"])
+        until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {in_front()} is")
+        time.sleep(1)
+        same(over.exists(), False, "whether the wait is over")
+        press("cmd+w")
+        until(over.exists, "the wait to be over")
+        shell = subprocess.run(["pgrep", "-x", "Terminal"], capture_output=True, text=True).stdout.split()
+        until(lambda: in_front() in shell, lambda: f"the terminal, {shell}, to be in front, where {in_front()} is")
+    finally:
+        subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
 
 
 @check("Ctrl+click opens the menu, on a row and in the text")

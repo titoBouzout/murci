@@ -138,6 +138,8 @@ public static class Desk {
           }
           Box at; if (!GetWindowRect(window, out at)) break;
           int wide = at.Width - 60, high = at.Height - 60, light = 0;
+          // It has a size of its own only a moment after it is there.
+          if (wide < 10 || high < 10) { Thread.Sleep(1); continue; }
           using (var picture = new Bitmap(wide, high)) {
             using (var to = Graphics.FromImage(picture)) to.CopyFromScreen(at.Left + 30, at.Top + 30, 0, 0, picture.Size);
             for (int i = 0; i < 100; i++) { var one = picture.GetPixel((i % 10) * (wide - 1) / 9, (i / 10) * (high - 1) / 9); if (one.G > 150) light++; }
