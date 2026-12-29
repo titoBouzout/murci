@@ -74,6 +74,15 @@
   // Show the syntax the file is colored with, on the status line.
   "status_syntax": true,
 
+  // Show how many pixels wide and high a picture is, on the status line.
+  "status_picture_dimensions": true,
+
+  // Show how large a picture is drawn, 100% being a pixel of it to one of the screen, on the status line.
+  "status_picture_zoom": true,
+
+  // Show what kind of file a picture is, on the status line.
+  "status_picture_type": true,
+
   // Animate wheel scrolling, in the editor and in every list, menu and panel. Off, each notch jumps.
   "smooth_scrolling": false,
 

@@ -4,6 +4,7 @@
 //! disk knows is asked once, when the menu opens, and is everybody's answer
 //! until it is opened again: no row asks for itself.
 
+use crate::user::settings::StatusItem;
 use super::*;
 use crate::git::{Op, Repo, Standing};
 
@@ -143,6 +144,11 @@ impl AppState {
                 Some(Git::In { repos, .. }) if repos.is_empty() => Offer::Never,
                 Some(Git::In { standing, .. }) => now(standing.as_ref().is_none_or(|standing| op.has_work(standing))),
             },
+            Action::SetSetting { name, .. } => {
+                let is_of_picture = self.active_doc().is_some_and(|doc| doc.picture.is_some());
+                let item = StatusItem::ALL.iter().find(|item| item.setting() == *name);
+                ever(item.is_none_or(|item| item.is_about(is_of_picture)))
+            }
             _ => Offer::Yes,
         }
     }

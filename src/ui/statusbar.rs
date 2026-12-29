@@ -77,17 +77,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             return;
         };
 
+        let shows = |item: StatusItem| item.shown(state.settings());
         if let Some(picture) = &doc.picture {
-            count(state, ui, &format!("{} × {}", picture.width, picture.height), "0000 × 0000");
-            fact(state, ui, picture.format);
-            count(state, ui, &size(picture.bytes as usize), WIDEST_SIZE);
+            if shows(StatusItem::PictureDimensions) {
+                count(state, ui, &format!("{} × {}", picture.width, picture.height), "0000 × 0000");
+            }
+            if shows(StatusItem::PictureZoom)
+                && let Some(zoom) = state.active_tab_id().and_then(|tab| crate::tabs::picture::zoom_of(ui.ctx(), tab))
+            {
+                count(state, ui, &format!("{}%", (zoom * 100.0).round().max(1.0)), "0000%");
+            }
+            if shows(StatusItem::PictureType) {
+                fact(state, ui, picture.format);
+            }
+            if shows(StatusItem::FileSize) {
+                count(state, ui, &size(picture.bytes as usize), WIDEST_SIZE);
+            }
             actions.extend(ends(state, ui, None));
             return;
         }
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        let shows = |item: StatusItem| item.shown(state.settings());
         let mut place = Vec::new();
         if shows(StatusItem::LineNumber) {
             place.push((format!("Ln {}", line + 1), "Ln 0000"));
@@ -1276,6 +1287,63 @@ mod tests {
         }
         let line = frame(&state, vec![]);
         assert!(!has(&line, "Ln 1") && !has(&line, crate::ui::icon::PROGRESS_REST), "{line:?}");
+    }
+
+    /// Over a picture the menu has what a picture has, and so has the line.
+    #[test]
+    fn a_picture_has_items_of_its_own() {
+        use crate::keymap::command::{Command, Target};
+        use crate::state::action::Action;
+        use crate::state::menu::Offer;
+        use crate::user::settings::StatusItem;
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        state.apply(Action::NewFile, &w);
+        let offered = |state: &crate::state::AppState| -> Vec<StatusItem> {
+            let is_there = |item: &&StatusItem| state.offers(&Command::ToggleStatusItem(**item).to_action_for(state, &Target::None).unwrap(), None) == Offer::Yes;
+            StatusItem::ALL.iter().filter(is_there).copied().collect()
+        };
+        assert!(offered(&state).contains(&StatusItem::Syntax) && !offered(&state).contains(&StatusItem::PictureZoom));
+
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let shown = std::cell::RefCell::new(crate::workers::pictures::Shown::Pixels(egui::ColorImage::filled([1, 1], egui::Color32::RED)));
+        state.docs[doc].picture = Some(Box::new(crate::workers::pictures::Picture { width: 3000, height: 100, format: "PNG", bytes: 2048, is_clear: false, shown }));
+        use StatusItem::{FileSize, Messages, PictureDimensions, PictureType, PictureZoom, Progress};
+        assert_eq!(offered(&state), [FileSize, Messages, Progress, PictureDimensions, PictureZoom, PictureType]);
+
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let line = |state: &crate::state::AppState| -> Vec<String> {
+            let mut said = Vec::new();
+            // The page is drawn after the line, which says it a frame later.
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1500.0, 600.0))), ..Default::default() };
+                let out = crate::testing::frame(&ctx, raw, |ui| {
+                    egui::Panel::bottom("bar").exact_size(30.0).show(ui, |ui| super::ui(state, ui));
+                    crate::tabs::TabContent::ui(&crate::tabs::picture::PictureTab, &crate::ui::Ctx { state, tab: Some(tab), is_active_tab: true }, ui);
+                });
+                said = out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                }).collect();
+            }
+            said
+        };
+        let zoom = |said: &[String]| -> f32 { said.iter().find_map(|word| word.strip_suffix('%')?.parse().ok()).unwrap_or_else(|| panic!("no zoom in {said:?}")) };
+        let said = line(&state);
+        for word in ["3000 × 100", "PNG", "2.0 KB"] {
+            assert!(said.iter().any(|text| text == word), "no {word} in {said:?}");
+        }
+        // It is twice as wide as the tab, about.
+        assert!((45.0..=50.0).contains(&zoom(&said)), "{said:?}");
+        state.apply(Command::ZoomPicture(2.0).to_action(&state).unwrap(), &w);
+        assert!((65.0..=72.0).contains(&zoom(&line(&state))));
+        for item in [PictureDimensions, PictureZoom, PictureType, FileSize] {
+            state.apply(Command::ToggleStatusItem(item).to_action(&state).unwrap(), &w);
+        }
+        let said = line(&state);
+        assert!(!said.iter().any(|text| text.contains('%') || text.contains('×') || text == "PNG" || text.contains("KB")), "{said:?}");
     }
 
     /// A size is read at a glance or it is not read at all.

@@ -6,7 +6,7 @@ use egui::{Color32, Pos2, Rect, Sense, TextureOptions, Vec2};
 
 use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
-use crate::state::tab::Framing;
+use crate::state::tab::{Framing, TabId};
 use crate::state::window::Pane;
 use crate::ui::Ctx;
 use crate::workers::pictures::{Picture, Shown};
@@ -41,6 +41,9 @@ impl TabContent for PictureTab {
             let framing = cx.tab.and_then(|tab| cx.state.views.get(&tab)).map(|view| view.framing).unwrap_or_default();
             let at = placed(room, size, framing, scale);
             if let Some(tab) = cx.tab {
+                note_zoom(ui.ctx(), tab, fit(room, size) * framing.zoom);
+            }
+            if let Some(tab) = cx.tab {
                 actions.extend(turned(ui, &response, room, size, framing).map(|framing| Action::FramePicture { view: tab, framing }));
                 if response.double_clicked() {
                     actions.extend(Command::FitPicture.to_action_for(cx.state, &Target::Char { view: tab, pos: 0 }));
@@ -60,6 +63,23 @@ impl TabContent for PictureTab {
             actions.push(Action::FocusPane(Pane::Editor));
         }
         actions
+    }
+}
+
+fn zoom_id(tab: TabId) -> egui::Id {
+    egui::Id::unique(("picture zoom", tab))
+}
+
+/// How large the picture in a tab was last drawn, 1 being as large as it is.
+/// The status line says so, and only the page knows the room there was.
+pub fn zoom_of(ctx: &egui::Context, tab: TabId) -> Option<f32> {
+    ctx.data(|d| d.get_temp(zoom_id(tab)))
+}
+
+fn note_zoom(ctx: &egui::Context, tab: TabId, zoom: f32) {
+    if zoom_of(ctx, tab) != Some(zoom) {
+        ctx.data_mut(|d| d.insert_temp(zoom_id(tab), zoom));
+        ctx.request_repaint();
     }
 }
 

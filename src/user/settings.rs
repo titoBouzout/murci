@@ -206,6 +206,9 @@ pub struct Settings {
     pub status_branch: bool,
     pub status_indentation: bool,
     pub status_syntax: bool,
+    pub status_picture_dimensions: bool,
+    pub status_picture_zoom: bool,
+    pub status_picture_type: bool,
     /// Whether a view may scroll past the last line, leaving the end of the
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
@@ -647,6 +650,9 @@ impl Default for Settings {
             status_branch: true,
             status_indentation: true,
             status_syntax: true,
+            status_picture_dimensions: true,
+            status_picture_zoom: true,
+            status_picture_type: true,
             scroll_past_end: true,
             scroll_off: 0,
             smooth_scrolling: false,
@@ -722,6 +728,9 @@ pub enum StatusItem {
     Branch,
     Indentation,
     Syntax,
+    PictureDimensions,
+    PictureZoom,
+    PictureType,
 }
 
 impl StatusItem {
@@ -739,6 +748,9 @@ impl StatusItem {
         StatusItem::Branch,
         StatusItem::Indentation,
         StatusItem::Syntax,
+        StatusItem::PictureDimensions,
+        StatusItem::PictureZoom,
+        StatusItem::PictureType,
     ];
 
     /// Its name in a keymap or a menu.
@@ -757,6 +769,9 @@ impl StatusItem {
             StatusItem::Branch => "branch",
             StatusItem::Indentation => "indentation",
             StatusItem::Syntax => "syntax",
+            StatusItem::PictureDimensions => "picture_dimensions",
+            StatusItem::PictureZoom => "picture_zoom",
+            StatusItem::PictureType => "picture_type",
         }
     }
 
@@ -775,6 +790,18 @@ impl StatusItem {
             StatusItem::Branch => "Git Branch",
             StatusItem::Indentation => "Indentation and Line Endings",
             StatusItem::Syntax => "Syntax",
+            StatusItem::PictureDimensions => "Picture Dimensions",
+            StatusItem::PictureZoom => "Picture Zoom",
+            StatusItem::PictureType => "Picture Type",
+        }
+    }
+
+    /// Whether the line has it at all over a picture, or over text.
+    pub fn is_about(self, a_picture: bool) -> bool {
+        match self {
+            StatusItem::FileSize | StatusItem::Messages | StatusItem::Progress => true,
+            StatusItem::PictureDimensions | StatusItem::PictureZoom | StatusItem::PictureType => a_picture,
+            _ => !a_picture,
         }
     }
 
@@ -798,6 +825,9 @@ impl StatusItem {
             StatusItem::Branch => settings.status_branch,
             StatusItem::Indentation => settings.status_indentation,
             StatusItem::Syntax => settings.status_syntax,
+            StatusItem::PictureDimensions => settings.status_picture_dimensions,
+            StatusItem::PictureZoom => settings.status_picture_zoom,
+            StatusItem::PictureType => settings.status_picture_type,
         }
     }
 }
@@ -1496,6 +1526,9 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("status_branch", "Show the git branch the file is on, on the status line."),
     ("status_indentation", "Show what the file indents with, its line endings, and its encoding when that is not UTF-8, on the status line."),
     ("status_syntax", "Show the syntax the file is colored with, on the status line."),
+    ("status_picture_dimensions", "Show how many pixels wide and high a picture is, on the status line."),
+    ("status_picture_zoom", "Show how large a picture is drawn, 100% being a pixel of it to one of the screen, on the status line."),
+    ("status_picture_type", "Show what kind of file a picture is, on the status line."),
     ("smooth_scrolling", "Animate wheel scrolling, in the editor and in every list, menu and panel. Off, each notch jumps."),
     ("pointer_hide_ms", "How long the mouse pointer stays hidden after a keystroke, in milliseconds. Moving it brings it back at once. 0 never hides it."),
     ("web_search", "Address used by Search the Web, opened in the browser. {query} is replaced with the selected words, escaped for a URL."),

@@ -1,4 +1,8 @@
 [
+  // These three are there over a picture, and what is about text is not.
+  { "caption": "Dimensions", "command": "toggle_status_item", "args": { "item": "picture_dimensions" } },
+  { "caption": "Zoom", "command": "toggle_status_item", "args": { "item": "picture_zoom" } },
+  { "caption": "Type", "command": "toggle_status_item", "args": { "item": "picture_type" } },
   { "caption": "Line Number", "command": "toggle_status_item", "args": { "item": "line_number" } },
   { "caption": "Column Number", "command": "toggle_status_item", "args": { "item": "column_number" } },
   { "caption": "Selected Characters", "command": "toggle_status_item", "args": { "item": "selection" } },
