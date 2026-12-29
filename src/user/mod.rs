@@ -250,6 +250,7 @@ pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { name: menus::MenuId::Widget.file_name(), text: menus::MenuId::Widget.default_json(), caption: "Widget Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Status.file_name(), text: menus::MenuId::Status.default_json(), caption: "Status Line Menu", start: Start::Copy },
     BuiltIn { name: menus::MenuId::Order.file_name(), text: menus::MenuId::Order.default_json(), caption: "File Tree Order Menu", start: Start::Copy },
+    BuiltIn { name: menus::MenuId::Field.file_name(), text: menus::MenuId::Field.default_json(), caption: "Input Menu", start: Start::Copy },
     BuiltIn { name: menus::GIT, text: menus::DEFAULT_GIT, caption: "Git Menu", start: Start::Copy },
     BuiltIn { name: menus::LSP, text: menus::DEFAULT_LSP, caption: "Language Server Menu", start: Start::Copy },
 ];

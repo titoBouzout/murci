@@ -103,7 +103,10 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     // While it is up it has the keyboard, from before the field
                     // reads its first frame: what follows the chord is its.
                     let field = Id::unique(("palette-field", state.win().id.0));
-                    ui.memory_mut(|mem| mem.request_focus(field));
+                    // But for its own menu, which the arrows walk.
+                    if !crate::ui::words::menu_is_open(ui.ctx()) {
+                        ui.memory_mut(|mem| mem.request_focus(field));
+                    }
                     ui.scope(|ui| {
                             let visuals = ui.visuals_mut();
                             visuals.widgets.inactive.bg_stroke = Stroke::NONE;
@@ -327,7 +330,8 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
 
     // A click anywhere else puts it away: it is over the window, not part of
     // it, and clicking past something you opened means you are done with it.
-    if ui.ctx().input(|i| i.pointer.any_pressed()) {
+    // With the menu of its box up, the click is about that.
+    if ui.ctx().input(|i| i.pointer.any_pressed()) && !crate::ui::words::menu_is_open(ui.ctx()) {
         let inside = ui
             .ctx()
             .memory(|mem| mem.area_rect(Id::unique(("palette", state.win().id.0))))

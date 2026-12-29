@@ -54,13 +54,15 @@ pub enum MenuId {
     Widget,
     /// The status line's: what it shows.
     Status,
+    /// The one of anything typed into that is not a document.
+    Field,
     /// The one behind the button over the file tree: what its rows are in order of.
     Order,
 }
 
 impl MenuId {
     pub const ALL: &'static [MenuId] =
-        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget, MenuId::Status, MenuId::Order];
+        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget, MenuId::Status, MenuId::Order, MenuId::Field];
 
     pub const fn file_name(self) -> &'static str {
         match self {
@@ -70,6 +72,7 @@ impl MenuId {
             MenuId::Widget => "menus/widget.json",
             MenuId::Status => "menus/status.json",
             MenuId::Order => "menus/order.json",
+            MenuId::Field => "menus/field.json",
         }
     }
 
@@ -81,6 +84,7 @@ impl MenuId {
             MenuId::Widget => include_str!("../../assets/menus/widget.json"),
             MenuId::Status => include_str!("../../assets/menus/status.json"),
             MenuId::Order => include_str!("../../assets/menus/order.json"),
+            MenuId::Field => include_str!("../../assets/menus/field.json"),
         }
     }
 }
@@ -109,6 +113,7 @@ pub struct Menus {
     pub widget: Vec<Entry>,
     pub status: Vec<Entry>,
     pub order: Vec<Entry>,
+    pub field: Vec<Entry>,
     /// Reported rather than silently dropped, like keymap errors.
     pub errors: Vec<String>,
 }
@@ -161,6 +166,7 @@ impl Menus {
             MenuId::Widget => &self.widget,
             MenuId::Status => &self.status,
             MenuId::Order => &self.order,
+            MenuId::Field => &self.field,
         }
     }
 
@@ -172,6 +178,7 @@ impl Menus {
             MenuId::Widget => &mut self.widget,
             MenuId::Status => &mut self.status,
             MenuId::Order => &mut self.order,
+            MenuId::Field => &mut self.field,
         }
     }
 }

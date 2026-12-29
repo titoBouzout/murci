@@ -85,6 +85,7 @@ pub struct App {
     /// And the size egui's own text styles were last set to, for the same
     /// reason: it is a window's, so it is per pass rather than per frame.
     applied_ui_font: f32,
+    handed: Handed,
     /// Whether the windows this process got are Wayland surfaces, asked once
     /// of the first one. Two things a window is asked to do — come back from
     /// minimized, and take the focus — are refused there and nowhere else, so
@@ -187,6 +188,7 @@ impl App {
             is_listening: false,
             applied_icon: ui::icon::default_app_icon(),
             applied_ui_font: 0.0,
+            handed: Handed::default(),
             wayland: on_wayland(cc),
             followed: Vec::new(),
             away: None,
@@ -433,6 +435,63 @@ fn made_at(ctx: &egui::Context, id: WindowId, kept: Geometry) -> Geometry {
 /// Which viewport a window is. One of them is drawn in the window the platform
 /// gave us, which is always `ROOT`; the rest are keyed by their id. Which one
 /// that is can change — see `AppState::close_window`.
+/// What a menu asks of the clipboard, on its way to the window it was asked in.
+/// eframe answers the root alone: a request made for another window is never read.
+#[derive(Default)]
+struct Handed {
+    events: Vec<(WindowId, egui::Event)>,
+    /// Who waits for the root to be told what is on the clipboard, and for how
+    /// many frames more: with nothing on it, nothing is told.
+    paste_for: Option<(WindowId, u8)>,
+}
+
+/// The request is read when a frame is painted, and answered in the one after.
+const FRAMES_TO_PASTE: u8 = 4;
+
+impl Handed {
+    fn ask(&mut self, ctx: &egui::Context, op: ClipOp, window: WindowId) {
+        match op {
+            ClipOp::Cut => self.events.push((window, egui::Event::Cut)),
+            ClipOp::Copy => self.events.push((window, egui::Event::Copy)),
+            ClipOp::Paste => {
+                self.paste_for = Some((window, FRAMES_TO_PASTE));
+                let to_root = |command| ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, command);
+                to_root(egui::ViewportCommand::RequestPaste);
+                // It may be minimized, and is asked nothing unless it is painted.
+                to_root(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+        }
+    }
+
+    /// What the root was told of the clipboard for another window.
+    fn come(&mut self, ctx: &egui::Context, root: WindowId) {
+        let Some((window, frames)) = self.paste_for else { return };
+        let is_paste = |event: &egui::Event| matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_));
+        if window == root {
+            self.paste_for = None;
+            return;
+        }
+        let told = ctx.input_mut(|i| i.events.iter().position(is_paste).map(|at| i.events.remove(at)));
+        self.paste_for = match told {
+            Some(event) => {
+                self.events.push((window, event));
+                None
+            }
+            None => frames.checked_sub(1).map(|left| (window, left)),
+        };
+        if self.paste_for.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn give(&mut self, ctx: &egui::Context, window: WindowId) {
+        let events: Vec<_> = self.events.extract_if(.., |(to, _)| *to == window).map(|(_, event)| event).collect();
+        if !events.is_empty() {
+            ctx.input_mut(|i| i.events.extend(events));
+        }
+    }
+}
+
 fn viewport_of(state: &AppState, id: WindowId) -> egui::ViewportId {
     match state.root_window() == id {
         true => egui::ViewportId::ROOT,
@@ -808,6 +867,7 @@ impl eframe::App for App {
             applied_scheme,
             applied_icon,
             applied_ui_font,
+            handed,
             wayland,
             followed,
             away,
@@ -877,6 +937,8 @@ impl eframe::App for App {
         modifiers(&ctx, state, workers);
         state.sync_tree_rows();
         state.sync_tab_labels();
+        handed.come(&ctx, root);
+        handed.give(&ctx, root);
         let mut actions = ui::render(state, ui);
         // The window manager's close button on the root. It closes that
         // *window*, like every other close button — not the editor — unless it
@@ -976,6 +1038,7 @@ impl eframe::App for App {
                 modifiers(ctx, state, workers);
                 state.sync_tree_rows();
                 state.sync_tab_labels();
+                handed.give(ctx, id);
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(state.theme().bg))
@@ -1109,11 +1172,8 @@ impl eframe::App for App {
         for job in state.clipboard.drain(..) {
             match job {
                 ClipboardJob::Text(text) => ctx.copy_text(text),
-                ClipboardJob::Request(op) => ctx.send_viewport_cmd(match op {
-                    ClipOp::Cut => egui::ViewportCommand::RequestCut,
-                    ClipOp::Copy => egui::ViewportCommand::RequestCopy,
-                    ClipOp::Paste => egui::ViewportCommand::RequestPaste,
-                }),
+                ClipboardJob::Request(op, window) => handed.ask(&ctx, op, window),
+                ClipboardJob::SelectField(id) => ui::words::select_all_in(&ctx, id),
             }
             ctx.request_repaint();
         }
@@ -1661,6 +1721,46 @@ mod tests {
     use crate::state::AppState;
     use crate::workers::Workers;
     use std::path::PathBuf;
+
+    /// What is asked in a window comes to that one, and the others never see it.
+    #[test]
+    fn a_paste_asked_in_a_second_window_comes_to_it() {
+        use crate::state::action::ClipOp;
+        use egui::Event;
+        let (root, other) = (crate::state::window::WindowId(1), crate::state::window::WindowId(2));
+        let ctx = egui::Context::default();
+        let mut handed = super::Handed::default();
+        let pass = |handed: &mut super::Handed, told: Vec<Event>| {
+            let (mut first, mut second) = (Vec::new(), Vec::new());
+            let _ = crate::testing::frame(&ctx, egui::RawInput { events: told, ..Default::default() }, |ui| {
+                let ctx = ui.ctx();
+                handed.come(ctx, root);
+                handed.give(ctx, root);
+                first = ctx.input_mut(|i| std::mem::take(&mut i.events));
+                handed.give(ctx, other);
+                second = ctx.input_mut(|i| std::mem::take(&mut i.events));
+            });
+            (first, second)
+        };
+        let paste = || Event::Paste("x".into());
+        handed.ask(&ctx, ClipOp::Paste, other);
+        assert_eq!(pass(&mut handed, vec![]), (vec![], vec![]));
+        assert_eq!(pass(&mut handed, vec![paste()]), (vec![], vec![paste()]));
+        // The next one is the key struck in the first window, and is its.
+        assert_eq!(pass(&mut handed, vec![paste()]), (vec![paste()], vec![]));
+
+        handed.ask(&ctx, ClipOp::Paste, root);
+        assert_eq!(pass(&mut handed, vec![paste()]), (vec![paste()], vec![]));
+        handed.ask(&ctx, ClipOp::Cut, other);
+        assert_eq!(pass(&mut handed, vec![]), (vec![], vec![Event::Cut]));
+
+        // Nothing on the clipboard: it is not waited for.
+        handed.ask(&ctx, ClipOp::Paste, other);
+        for _ in 0..=super::FRAMES_TO_PASTE {
+            pass(&mut handed, vec![]);
+        }
+        assert_eq!(pass(&mut handed, vec![paste()]), (vec![paste()], vec![]));
+    }
 
     /// A window keeps the shape the user made it, on a display server that
     /// will not say where its windows are.

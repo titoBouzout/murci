@@ -24,6 +24,15 @@ use crate::user::menus::MenuId;
 use crate::user::settings::{CaretStyle, StatusItem, TreeOrder};
 use crate::workers::lsp::{Ask, ServerOp};
 
+/// What is known of a box when its menu opens.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Field {
+    pub id: egui::Id,
+    pub has_selection: bool,
+    /// What a search is for: what is selected in it, or all of it.
+    pub words: String,
+}
+
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
 /// whatever is active; a context menu entry acts on the row or tab that was
 /// right-clicked, which is not necessarily the active one.
@@ -63,6 +72,9 @@ pub enum Target {
     /// What the widget menu resolves against — the text *is* the target, and
     /// there is nothing behind it to look anything up in.
     Text(String),
+    /// Something typed into that is not a document: a find row's box, the
+    /// palette's, one on the settings page.
+    Field(Field),
     /// The box a question is typed in has the keyboard.
     Question,
     /// One of the boxes beside it does: a key about the question means nothing there.
@@ -1428,6 +1440,7 @@ impl Command {
             ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
             ("Edit Status Line Menu…".into(), Command::OpenMenu(MenuId::Status)),
             ("Edit File Tree Order Menu…".into(), Command::OpenMenu(MenuId::Order)),
+            ("Edit Input Menu…".into(), Command::OpenMenu(MenuId::Field)),
         ];
         out.extend(shelf::Choice::ALL.map(|choice| (choice.title().into(), Command::ShelfChoice(choice))));
         out.extend(
@@ -2185,6 +2198,7 @@ impl Command {
                 "widget" | "popup" | "tooltip" => MenuId::Widget,
                 "status" | "status_line" => MenuId::Status,
                 "order" => MenuId::Order,
+                "field" | "input" => MenuId::Field,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
             "open_default" => {
@@ -2274,12 +2288,31 @@ impl Command {
         })
     }
 
+    /// What it does in a box, where that is not what it does anywhere. Nothing to
+    /// do is an empty `Each`, which a menu greys.
+    fn for_field(&self, state: &AppState, field: &Field) -> Option<Action> {
+        let when = |can: bool, action: Action| if can { action } else { Action::Each(Vec::new()) };
+        Some(match self {
+            Command::Cut => when(field.has_selection, Action::Clipboard(ClipOp::Cut)),
+            Command::Copy => when(field.has_selection, Action::Clipboard(ClipOp::Copy)),
+            Command::Paste => Action::Clipboard(ClipOp::Paste),
+            Command::SelectAll => Action::SelectField(field.id),
+            Command::SearchWeb => when(!field.words.trim().is_empty(), Action::OsOpenUrl(state.web_search_url(&field.words))),
+            _ => return None,
+        })
+    }
+
     /// Resolve against the current state and what was right-clicked. `None`
     /// means "nothing to do right now" — no active tab, no path to act on, or
     /// a deliberately unbound chord.
     pub fn to_action_for(&self, state: &AppState, target: &Target) -> Option<Action> {
         if let Target::Tabs(tabs) = target {
             return self.for_tabs(state, tabs);
+        }
+        if let Target::Field(field) = target
+            && let Some(action) = self.for_field(state, field)
+        {
+            return Some(action);
         }
         // With the tab in front among those chosen, a key is about them all.
         if *target == Target::None

@@ -71,8 +71,10 @@ use action::{ClipOp, Landing};
 /// Clipboard work the frame loop performs on our behalf, since the clipboard
 /// belongs to egui and `apply` has no access to a context.
 pub enum ClipboardJob {
-    /// Ask the backend to deliver a cut/copy/paste event.
-    Request(ClipOp),
+    /// Ask for a cut/copy/paste event in this window.
+    Request(ClipOp, WindowId),
+    /// Select all of a box, whose selection is egui's too.
+    SelectField(egui::Id),
     /// Put this text on the clipboard.
     Text(String),
 }
@@ -3140,7 +3142,8 @@ impl AppState {
                 self.adopt_saved_highlights();
             }
             Action::UndoHistoryLoaded(store) => self.undo_history_loaded(*store, w),
-            Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
+            Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op, self.window)),
+            Action::SelectField(id) => self.clipboard.push(ClipboardJob::SelectField(id)),
             // The clipboard is asked what it *holds* before it is asked for
             // text. A file manager's copy offers a list of files and, on this
             // desktop, no text at all — so egui, which asks for text, is handed

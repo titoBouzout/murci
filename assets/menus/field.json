@@ -1,0 +1,9 @@
+[
+  { "caption": "Cut", "command": "cut" },
+  { "caption": "Copy", "command": "copy" },
+  { "caption": "Paste", "command": "paste" },
+  { "caption": "-" },
+  { "caption": "Select All", "command": "select_all" },
+  { "caption": "-" },
+  { "caption": "Search the Web", "command": "search_web" }
+]

@@ -130,6 +130,12 @@ pub fn keep_blinking(ui: &egui::Ui, elapsed: f64, period_ms: u64, smooth: bool) 
 /// the keyboard. egui has one stroke for that outline and for the colour of
 /// selected text, so a field without one had text that vanished when selected.
 pub fn ringed(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
+    let response = outlined(ui, add);
+    super::words::field(ui, &response, "");
+    response
+}
+
+fn outlined(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
     let response = ui
         .scope(|ui| {
             ui.visuals_mut().selection.stroke.width = 0.0;
@@ -150,7 +156,7 @@ pub fn ringed(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Respon
 /// editor's own colour and on the editor's own beat.
 pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let mut shown = None;
-    let response = ringed(ui, |ui| {
+    let response = outlined(ui, |ui| {
         ui.visuals_mut().text_cursor.stroke = Stroke::NONE;
         let out = edit.show(ui);
         let response = out.response.response.clone();
@@ -160,6 +166,7 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
     let Some(out) = shown else {
         return response;
     };
+    super::words::field(ui, &response, out.galley.text());
     let Some(range) = out.cursor_range.filter(|_| response.has_focus()) else {
         return response;
     };
