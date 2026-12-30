@@ -7,7 +7,7 @@
 //! window of lines costs a window of lines.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ropey::Rope;
 use rustc_hash::FxHashMap;
@@ -24,14 +24,28 @@ const PAIRS: usize = u32::BITS as usize;
 struct Rules {
     /// `None` for text no other rules are about.
     language: Option<ScopeSelectors>,
+    written: Vec<(String, String)>,
+    /// What is `written`, read when text of the language is first met: a set has
+    /// hundreds of them, and is loaded before anything can be coloured.
+    read: OnceLock<Pairs>,
+}
+
+struct Pairs {
     begins: Vec<Vec<ScopeSelector>>,
     ends: Vec<Vec<ScopeSelector>>,
 }
 
 impl Rules {
     fn new<'a>(language: Option<ScopeSelectors>, pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Rules {
-        let (begins, ends) = pairs.take(PAIRS).map(|(begin, end)| (selectors(begin), selectors(end))).unzip();
-        Rules { language, begins, ends }
+        let written = pairs.take(PAIRS).map(|(begin, end)| (begin.to_owned(), end.to_owned())).collect();
+        Rules { language, written, read: OnceLock::new() }
+    }
+
+    fn pairs(&self) -> &Pairs {
+        self.read.get_or_init(|| {
+            let (begins, ends) = self.written.iter().map(|(begin, end)| (selectors(begin), selectors(end))).unzip();
+            Pairs { begins, ends }
+        })
     }
 
     /// A heading to the next, for a language that names no blocks of its own.
@@ -108,7 +122,7 @@ impl Marker {
             each.iter().enumerate().fold(0, |bits, (at, any)| bits | u32::from(hit(any)) << at)
         };
         let language = self.rules.at(stack);
-        let rules = &self.rules.0[language];
+        let rules = self.rules.0[language].pairs();
         let mut marks = Marks { language, opens: bits(&rules.begins), closes: bits(&rules.ends), level: None };
         if !marks.is_none() {
             marks.level = level(stack);
@@ -234,6 +248,18 @@ pub fn heads(marker: &mut Marker, first: usize, lines: &[Box<[Span]>], stacks: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Loading a set reads the rules of no language, and meeting one its own.
+    #[test]
+    fn a_language_is_read_when_it_is_met() {
+        let selector = |scope: &str| Some(ScopeSelectors { selectors: selectors(scope) });
+        let rules = |scope: &str| Rules::new(selector(scope), std::iter::once(("punctuation.begin", "punctuation.end")));
+        let mut marker = Marker::new(Arc::new(AllRules(vec![Rules::of_headings(), rules("source.a"), rules("source.b")])));
+        let read = |marker: &Marker| marker.rules.0.iter().map(|rules| rules.read.get().is_some()).collect::<Vec<_>>();
+        assert_eq!(read(&marker), [false; 3]);
+        assert!(marker.marks(&stack("source.b punctuation.begin")));
+        assert_eq!(read(&marker), [false, false, true]);
+    }
 
     fn stack(scopes: &str) -> Vec<Scope> {
         scopes.split(' ').map(|scope| Scope::new(scope).unwrap()).collect()
