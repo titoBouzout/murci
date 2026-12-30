@@ -20,13 +20,6 @@ use crate::state::AppState;
 use crate::state::shelf::Row;
 use crate::state::tab::TabId;
 
-/// The shelf of the tab in front, if it has one. `AppState`'s answer, because
-/// the commands aimed at the shelf need the same one and there is only room for
-/// one idea of which row is on screen.
-pub fn of_active(state: &AppState) -> Option<TabId> {
-    state.active_shelf()
-}
-
 /// How tall one row's fields and buttons are: what `shelf_height` leaves
 /// between the band's edges, and never less than a line of text in a field.
 fn row_height(state: &AppState, ctx: &egui::Context) -> f32 {

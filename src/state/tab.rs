@@ -20,6 +20,8 @@ pub struct Tab {
     pub content: Box<dyn TabContent>,
     /// Kept by what closes many tabs at once.
     pub is_pinned: bool,
+    /// Which of its window's groups it is in.
+    pub group: super::groups::GroupId,
 }
 
 /// One insertion point and the anchor its selection grew from. A view holds a

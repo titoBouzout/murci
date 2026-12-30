@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
+use crate::state::groups::{self, GroupId};
 use crate::state::shelf;
 use crate::state::conflict::Keep;
 use crate::state::document::Severity;
@@ -177,6 +178,13 @@ pub enum Command {
     SelectTab(isize),
     /// Drag the active tab along the bar by that many places.
     MoveTab(isize),
+    /// Split the page, with this tab in the new part, on that side. What letting
+    /// go of a tab near a side of a page means.
+    Split(groups::Edge),
+    /// Move this tab to the split that many further on, round from the last.
+    TabToSplit(isize),
+    /// Work in the split that many further on.
+    FocusSplit(isize),
     /// Slide the tab strip by that many narrowest tabs; negative is left.
     ScrollTabs(f32),
     Quit,
@@ -944,6 +952,14 @@ impl Command {
             ("Scroll Tabs Right".into(), Command::ScrollTabs(2.0)),
             ("Clone Tab".into(), Command::CloneTab),
             ("Move Tab to New Window".into(), Command::TearOffTab),
+            ("Split Right".into(), Command::Split(groups::Edge::Right)),
+            ("Split Down".into(), Command::Split(groups::Edge::Down)),
+            ("Split Left".into(), Command::Split(groups::Edge::Left)),
+            ("Split Up".into(), Command::Split(groups::Edge::Up)),
+            ("Move Tab to Next Split".into(), Command::TabToSplit(1)),
+            ("Move Tab to Previous Split".into(), Command::TabToSplit(-1)),
+            ("Focus Next Split".into(), Command::FocusSplit(1)),
+            ("Focus Previous Split".into(), Command::FocusSplit(-1)),
             ("Close Tab".into(), Command::CloseTab),
             (
                 "Close Other Tabs".into(),
@@ -1662,6 +1678,12 @@ impl Command {
             "move_tab" => Command::MoveTab(integer("by", 1)?),
             "move_tab_left" => Command::MoveTab(-1),
             "move_tab_right" => Command::MoveTab(1),
+            "split_right" => Command::Split(groups::Edge::Right),
+            "split_down" => Command::Split(groups::Edge::Down),
+            "split_left" => Command::Split(groups::Edge::Left),
+            "split_up" => Command::Split(groups::Edge::Up),
+            "move_tab_to_split" => Command::TabToSplit(integer("by", 1)?),
+            "focus_split" => Command::FocusSplit(integer("by", 1)?),
             "scroll_tabs" => Command::ScrollTabs(number("by", 1.0)?),
             "scroll_tabs_left" => Command::ScrollTabs(-2.0),
             "scroll_tabs_right" => Command::ScrollTabs(2.0),
@@ -2236,6 +2258,8 @@ impl Command {
             Command::CloseTab => Action::CloseTabs(tabs.to_vec()),
             Command::CloseOtherTabs { force } => Action::CloseOtherTabs { keep: tabs.to_vec(), force: *force },
             Command::ToggleTabPin => Action::PinTabs { tabs: tabs.to_vec(), is_pinned: !state.are_pinned(tabs) },
+            Command::Split(edge) => Action::SplitTabs { tabs: tabs.to_vec(), beside: *state.win().groups_of(tabs).first()?, edge: *edge },
+            Command::TabToSplit(by) => Action::TabsToGroup { tabs: tabs.to_vec(), group: split_after(state, *state.win().groups_of(tabs).first()?, *by)?, before: None },
             Command::TearOffTab if places().count() < state.win().tabs.len() => Action::TabsToNewWindow(tabs.to_vec()),
             // Those that are not saved. One without a file asks where it goes.
             Command::Save | Command::SaveNoFormat => {
@@ -2279,7 +2303,7 @@ impl Command {
         }
         // With the tab in front among those chosen, a key is about them all.
         if *target == Target::None
-            && matches!(self, Command::CloseTab | Command::ToggleTabPin | Command::TearOffTab)
+            && matches!(self, Command::CloseTab | Command::ToggleTabPin | Command::TearOffTab | Command::Split(_) | Command::TabToSplit(_))
             && let Some(Target::Tabs(tabs)) = state.win().active_tab.map(|index| state.win().tab_target(index))
         {
             return self.for_tabs(state, &tabs);
@@ -2448,6 +2472,8 @@ impl Command {
                 Action::TabToNewWindow(index?)
             }
             Command::DropTab => Action::DropTab(index?),
+            Command::Split(_) | Command::TabToSplit(_) => return self.for_tabs(state, &[tab?]),
+            Command::FocusSplit(by) => Action::FocusGroup(split_after(state, state.win().group(), *by)?),
             Command::Reload => Action::ReloadTab(index?),
 
             Command::Open => Action::OpenPaths(some_paths()?),
@@ -2582,18 +2608,18 @@ impl Command {
                 Action::PinSyntax(name.as_deref().map(std::sync::Arc::from))
             }
             Command::NextTab => {
-                let index = state.win().active_tab?;
-                Action::SelectTab((index + 1) % state.win().tabs.len().max(1))
+                let (strip, at) = strip_of(state, state.win().active_tab?)?;
+                Action::SelectTab(strip[(at + 1) % strip.len()])
             }
             Command::PrevTab => {
-                let index = state.win().active_tab?;
-                let count = state.win().tabs.len().max(1);
-                Action::SelectTab((index + count - 1) % count)
+                let (strip, at) = strip_of(state, state.win().active_tab?)?;
+                Action::SelectTab(strip[(at + strip.len() - 1) % strip.len()])
             }
             // 1-based from the left, or from the right when negative, which is
             // what makes `-1` mean "the last tab" without a second command.
             Command::SelectTab(nth) => {
-                let count = state.win().tabs.len();
+                let strip = state.win().tabs_in(state.win().group());
+                let count = strip.len();
                 let index = match nth {
                     n if *n > 0 => (*n as usize).saturating_sub(1),
                     n if *n < 0 => count.checked_sub(n.unsigned_abs())?,
@@ -2602,12 +2628,12 @@ impl Command {
                 if index >= count {
                     return None;
                 }
-                Action::SelectTab(index)
+                Action::SelectTab(strip[index])
             }
             Command::MoveTab(by) => {
                 let from = index?;
-                let last = state.win().tabs.len().checked_sub(1)?;
-                let to = (from as isize + by).clamp(0, last as isize) as usize;
+                let (strip, at) = strip_of(state, from)?;
+                let to = strip[at.saturating_add_signed(*by).min(strip.len() - 1)];
                 if to == from {
                     return None;
                 }
@@ -2616,6 +2642,7 @@ impl Command {
             // How far there is to go is the tab bar's to say, from the widths
             // it measures; it clamps the offset on the frame it draws.
             Command::ScrollTabs(by) => Action::ScrollTabs {
+                group: state.win().group(),
                 dx: by * state.theme().metrics.tab_min_width,
             },
             Command::Quit => Action::Quit,
@@ -3450,6 +3477,21 @@ fn query_shelf(state: &AppState) -> Option<TabId> {
 /// command means anything there.
 fn replacing_shelf(state: &AppState) -> Option<TabId> {
     find_shelf(state).or_else(|| buffer_shelf(state))
+}
+
+/// The strip a tab is in, and its place there.
+fn strip_of(state: &AppState, index: usize) -> Option<(Vec<usize>, usize)> {
+    let strip = state.win().tabs_in(state.win().tabs.get(index)?.group);
+    let at = strip.iter().position(|other| *other == index)?;
+    Some((strip, at))
+}
+
+/// The split that many after this one, round from the last to the first.
+fn split_after(state: &AppState, group: GroupId, by: isize) -> Option<GroupId> {
+    let groups = state.win().groups.ids();
+    let at = groups.iter().position(|other| *other == group)?;
+    let to = groups[(at as isize + by).rem_euclid(groups.len() as isize) as usize];
+    (to != group).then_some(to)
 }
 
 fn join(parts: impl Iterator<Item = String>) -> String {

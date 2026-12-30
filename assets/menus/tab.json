@@ -16,6 +16,8 @@
   { "caption": "{action}", "command": "toggle_tab_pin" },
   { "caption": "Clone", "command": "clone_tab" },
   { "caption": "Move to New Window", "command": "tear_off_tab" },
+  { "caption": "Split Right", "command": "split_right" },
+  { "caption": "Split Down", "command": "split_down" },
   { "caption": "-" },
   { "caption": "Reveal", "command": "reveal" },
   { "caption": "Locate", "command": "locate" },

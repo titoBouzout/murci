@@ -4,6 +4,7 @@ use crate::keymap::command::Target;
 use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::tab::TabId;
+use crate::ui::groups::{self, Landing, Spot};
 use crate::user::menus::MenuId;
 
 /// Below this a tab has no room for a name, so it does not try to draw one.
@@ -32,12 +33,17 @@ const SLIDE: f32 = 0.12;
 ///
 /// Everything here is proportional to the tabs in this window — what is on
 /// screen — and never to the documents behind them.
-pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+///
+/// One strip is drawn for each group of tabs, `spot` being where this one is and
+/// `spots` where they all are.
+pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
     let metrics = &theme.metrics;
     let full = ui.max_rect();
-    let count = state.win().tabs.len();
+    // Where the tabs of this strip are in the window's list.
+    let mine = state.win().tabs_in(spot.group);
+    let count = mine.len();
     // The strip is what the panel left us: `tabbar_padding` is already the
     // panel's inner margin, so `max_rect` is the padded rect and taking the
     // padding off a second time would leave a band of bar nothing draws in —
@@ -63,7 +69,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // against the corner of the screen (`ui::render` drops the strip's left
     // padding with the top one) and a border on both sides would be two gaps
     // between neighbours.
-    let flush = super::fills_screen(ui);
+    let flush = spot.is_title() && super::fills_screen(ui);
     let (gap, border) = match flush {
         true => (0.0, metrics.tab_spacing),
         false => (metrics.tab_spacing, 0.0),
@@ -113,15 +119,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // would be three icons that do what the three above them already do — but
     // the folders button stays, because nothing else on the desktop draws that
     // one.
-    let window_buttons = super::sidebar::window_buttons_shown(state);
+    let window_buttons = spot.has_corner && super::sidebar::window_buttons_shown(state);
     let at = |back: f32| corner_button(state, full, back);
     // The gear sits beside the folder list, one place further from the corner:
     // the two of them are what this bar carries about the *program* rather
     // than about the document, and the window's own three buttons stay in the
     // corner where a title bar would have put them.
     let corner_first = if window_buttons { 3.0 } else { 0.0 };
-    let settings = Some(at(corner_first + 1.0));
-    let folders = Some(at(corner_first));
+    let settings = spot.has_corner.then(|| at(corner_first + 1.0));
+    let folders = spot.has_corner.then(|| at(corner_first));
     // Where the row of tabs has to stop. The tabs never claim the blank the
     // grip needs, so a bar full of tabs is still a window you can move.
     let tail = settings
@@ -146,11 +152,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // tab is the same width whether the air beside it is outside or inside it.
     let reserved =
         metrics.tab_padding.horizontal() + metrics.tab_close_button + metrics.tab_padding.right + border;
-    let widths: Vec<f32> = state
-        .win()
-        .tabs
+    let widths: Vec<f32> = mine
         .iter()
-        .map(|tab| {
+        .map(|&index| {
+            let tab = &state.win().tabs[index];
             let cx = super::Ctx {
                 state,
                 tab: Some(tab.id),
@@ -193,12 +198,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         })
         .collect();
 
-    let active = state.win().active_tab;
+    // By its place in this strip.
+    let active = state.win().front(spot.group).and_then(|front| mine.iter().position(|index| *index == front));
     // `max_scroll` is how far there is to slide, and it also clamps the offset
     // already stored — a tab closing can leave the strip scrolled further than
     // there is strip.
     let max_scroll = (total - room).max(0.0);
-    let mut scroll = state.win().tab_scroll.clamp(0.0, max_scroll);
+    let scrolled = state.win().groups.scroll(spot.group);
+    let mut scroll = scrolled.clamp(0.0, max_scroll);
     // A tab that has just become the active one is brought on screen, by the
     // least the strip can move. Only then: the wheel and the arrows slide the
     // strip away from it, and revealing it every frame would undo them.
@@ -206,7 +213,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Off the exact slots, not the animated ones, so a tab still sliding into
     // place is revealed where it is going rather than where it is.
     let revealed = ui.scope_id().with(("tab_revealed", state.win().id));
-    let active_id = active.and_then(|index| state.win().tabs.get(index)).map(|tab| tab.id);
+    let active_id = active.map(|at| state.win().tabs[mine[at]].id);
     let is_whole = |scroll: f32| active.is_some_and(|index| slots[index] >= scroll - 0.5 && slots[index] + widths[index] <= scroll + room + 0.5);
     let is_new = match ui.data(|d| d.get_temp::<(Option<TabId>, f32, bool)>(revealed)) {
         // A strip made narrower does not take it away either.
@@ -217,11 +224,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         scroll = scroll.min(slots[index]).max(slots[index] + widths[index] - room).clamp(0.0, max_scroll);
     }
     ui.data_mut(|d| d.insert_temp(revealed, (active_id, room, is_whole(scroll))));
-    if state.win().tab_scroll != scroll {
-        actions.push(Action::ScrollTabs {
-            dx: scroll - state.win().tab_scroll,
-        });
+    if scrolled != scroll {
+        actions.push(Action::ScrollTabs { group: spot.group, dx: scroll - scrolled });
     }
+    if spots.len() > 1 {
+        let middles: Vec<(TabId, f32)> = (0..count).map(|at| (state.win().tabs[mine[at]].id, strip.left() - scroll + slots[at] + widths[at] * 0.5)).collect();
+        ui.data_mut(|d| d.insert_temp(groups::middles_id(state, spot.group), middles));
+    }
+    // The command slides the strip worked in, and what is pointed at is this one.
+    let slide = |command: crate::keymap::Command| match command.to_action(state) {
+        Some(Action::ScrollTabs { dx, .. }) => Some(Action::ScrollTabs { group: spot.group, dx }),
+        other => other,
+    };
     // Where the row of tabs ends on screen: hard against the last tab while
     // there is room, and against the end of the strip once the tabs have
     // filled it. Everything past it is blank bar.
@@ -251,7 +265,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             d
         });
         if notches != 0.0 {
-            actions.extend(crate::keymap::Command::ScrollTabs(1.0).scaled(notches).to_action(state));
+            actions.extend(slide(crate::keymap::Command::ScrollTabs(1.0).scaled(notches)));
         }
     }
 
@@ -282,16 +296,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if chosen.contains(&held) { Some(held) } else { chosen.first().copied() }
     });
 
-    for index in 0..count {
+    for (at, &index) in mine.iter().enumerate() {
         let tab = &state.win().tabs[index];
-        let width = widths[index];
+        let width = widths[at];
         // Only the slide is animated. Everything else about where a tab is —
         // the squeeze, the scroll — is exact, this frame, like the rest of the
         // state: `animate_value_with_time` keyed by the tab's own id, so a tab
         // closing takes its animation with it.
         let x = ui.ctx().animate_value_with_time(
             ui.scope_id().with(("tab_slot", tab.id)),
-            slots[index],
+            slots[at],
             SLIDE,
         ) - scroll
             + strip.left();
@@ -315,10 +329,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if is_down && !response.dragged() && count > 1 {
             let (now, since) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time)));
             if now - since >= HOLD && ui.data(|d| d.get_temp::<TabId>(choosing_id)) != Some(tab.id) {
-                let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
+                let from = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
                 ui.data_mut(|d| {
                     d.insert_temp(choosing_id, tab.id);
-                    d.insert_temp(over_id, (at, Some(index)));
+                    d.insert_temp(over_id, (from, Some(at)));
                 });
                 actions.push(Action::ChooseTabs(vec![tab.id]));
                 is_new = true;
@@ -331,7 +345,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             let faces: Vec<Rect> = (0..count)
                 .map(|at| Rect::from_min_size(Pos2::new(slots[at] - scroll + strip.left(), full.top()), Vec2::new(widths[at], h)).intersect(strip))
                 .collect();
-            let (from, over) = ui.data(|d| d.get_temp::<(Pos2, Option<usize>)>(over_id)).unwrap_or((rect.center(), Some(index)));
+            let (from, over) = ui.data(|d| d.get_temp::<(Pos2, Option<usize>)>(over_id)).unwrap_or((rect.center(), Some(at)));
             let path = pointer_path(ui, from);
             let (entered, over) = gone_over(&path, &faces, over);
             ui.data_mut(|d| d.insert_temp(over_id, (path.last().copied().unwrap_or(from), over)));
@@ -339,7 +353,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // Gone over once more, one is left out again.
                 let win = state.win();
                 let is_chosen = |at: usize, tab: &crate::state::tab::Tab| win.chosen.contains(&tab.id) != (entered.iter().filter(|one| **one == at).count() % 2 == 1);
-                actions.push(Action::ChooseTabs(win.tabs.iter().enumerate().filter(|(at, tab)| is_chosen(*at, tab)).map(|(_, tab)| tab.id).collect()));
+                actions.push(Action::ChooseTabs(mine.iter().map(|index| &win.tabs[*index]).enumerate().filter(|(at, tab)| is_chosen(*at, tab)).map(|(_, tab)| tab.id).collect()));
             }
         }
         let dragging = response.dragged() && !is_choosing;
@@ -353,7 +367,17 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let away = response.interact_pointer_pos().map_or(0.0, |p| {
             (full.top() - p.y).max(p.y - full.bottom()).max(0.0)
         });
-        let detached = away > detach;
+        let is_over_another = response.interact_pointer_pos().is_some_and(|p| groups::over_another(spots, spot.group, p));
+        let detached = away > detach || is_over_another;
+        let is_let_go = response.drag_stopped();
+        // Over this window, where letting go of it there would put it.
+        let landing = response
+            .interact_pointer_pos()
+            .filter(|p| detached && (dragging || is_let_go) && ui.ctx().viewport_rect().contains(*p))
+            .map(|p| (groups::landing(state, ui.ctx(), spots, spot.group, p), p));
+        if let Some(lit) = landing.filter(|_| dragging).and_then(|(landing, p)| landing.lit(spots, p)) {
+            super::light(state, ui, lit);
+        }
         let rect = match (dragging, response.interact_pointer_pos()) {
             (true, Some(pos)) => {
                 let grab = ui
@@ -398,7 +422,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 true => ghost = Some((index, rect, response.clone())),
                 false => carried = Some((index, rect, response.clone())),
             }
-            actions.extend(carrying(state, ui, &response, detached));
+            actions.extend(carrying(state, ui, &response, detached, landing.map(|(landing, _)| landing)));
         } else if visible {
             actions.extend(paint_tab(
                 state,
@@ -409,7 +433,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 rect,
                 strip,
                 border,
-                active == Some(index),
+                active == Some(at),
                 false,
                 &response,
             ));
@@ -449,26 +473,34 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // takes a moment to find out, so the gesture only says that it happened
         // and `DropTab` resolves it like every other gesture here.
         //
-        // Detached but still over this window it goes to a window of its own,
-        // now: the pointer has taken it out of the row — that is what the ghost
-        // following it says — and the window it is over is the one it came out
-        // of, which is the one place a drop cannot mean "put it there". So
-        // pulling a tab into the middle of the screen tears it off, without
-        // having to carry it over the window's edge to say so. `TearOffTab`,
+        // Detached but still over this window it splits the page whose side it
+        // is near, or joins the group it is over, both lit while it is there.
+        // In the middle of its own page there is nothing it could join, and it
+        // goes to a window of its own, now, without having to be carried over
+        // the window's edge to say so. `TearOffTab`,
         // the same command the menu has, which takes itself out for the only
         // tab of a window: tearing that one off would leave an empty shell
         // behind and a new window saying exactly what this one already said.
-        if response.drag_stopped() {
+        if is_let_go {
             ui.data_mut(|d| d.remove::<f32>(grab_id));
             let outside = response
                 .interact_pointer_pos()
                 .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
-            let command = match (outside, detached) {
+            let tabs = state.win().chosen_with(index);
+            let command = match (outside, landing.map(|(landing, _)| landing)) {
                 (true, _) => Some(crate::keymap::Command::DropTab),
-                (false, true) => Some(crate::keymap::Command::TearOffTab),
-                (false, false) => None,
+                (false, Some(Landing::Away)) => Some(crate::keymap::Command::TearOffTab),
+                (false, Some(Landing::Beside(beside, edge))) => {
+                    actions.push(Action::SplitTabs { tabs, beside, edge });
+                    None
+                }
+                (false, Some(Landing::In { group, before })) => {
+                    actions.push(Action::TabsToGroup { tabs, group, before });
+                    None
+                }
+                (false, None) => None,
             };
-            if command.is_none() && state.win().chosen_with(index).len() > 1 {
+            if !outside && !detached && state.win().chosen_with(index).len() > 1 {
                 actions.push(Action::GatherTabs(index));
             }
             if let Some(command) = command {
@@ -496,10 +528,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // Its neighbour's slot, measured the same way. One step per frame,
         // which is all a pointer can cross in one anyway, and it keeps the
         // reorder a single swap rather than a search.
-        if index > 0 && centre < slots[index - 1] + widths[index - 1] * 0.5 {
-            actions.push(Action::MoveTab { from: index, to: index - 1 });
-        } else if index + 1 < count && centre > slots[index + 1] + widths[index + 1] * 0.5 {
-            actions.push(Action::MoveTab { from: index, to: index + 1 });
+        let Some(at) = mine.iter().position(|other| *other == index) else { return actions };
+        if at > 0 && centre < slots[at - 1] + widths[at - 1] * 0.5 {
+            actions.push(Action::MoveTab { from: index, to: mine[at - 1] });
+        } else if at + 1 < count && centre > slots[at + 1] + widths[at + 1] * 0.5 {
+            actions.push(Action::MoveTab { from: index, to: mine[at + 1] });
         }
     }
 
@@ -557,9 +590,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // The left button only: the right one opens the menu below, and a
         // right-press that wandered a pixel would otherwise hand the window to
         // the compositor to drag while the menu was coming up.
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if spot.is_title() && response.drag_started_by(egui::PointerButton::Primary) {
             actions.push(Action::DragWindow(state.win().id));
             crate::ui::handed_over_drag(ui.ctx());
+        }
+        if state.win().group() != spot.group && response.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+            actions.push(Action::FocusGroup(spot.group));
         }
         // And double-clicking it opens an untitled tab, the way double-clicking
         // the strip does in every editor that has one. Not maximize, which is
@@ -588,7 +624,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (right, "tabbar_scroll_right", super::icon::CHEVRON_RIGHT, "Scroll tabs right", 2.0),
         ] {
             if super::button::icon_at(state, ui, rect, ui.scope_id().with(id), glyph, tip).clicked() {
-                actions.extend(crate::keymap::Command::ScrollTabs(by).to_action(state));
+                actions.extend(slide(crate::keymap::Command::ScrollTabs(by)));
             }
         }
     }
@@ -745,11 +781,13 @@ pub fn window_buttons(state: &AppState, ui: &egui::Ui, bar: Rect) -> Vec<Action>
 ///
 /// A detached tab still over this window is the same answer for the same
 /// reason: it is leaving the row either way, and only where it lands differs.
+/// `landing` is where, over this window.
 fn carrying(
     state: &AppState,
     ui: &egui::Ui,
     response: &egui::Response,
     detached: bool,
+    landing: Option<Landing>,
 ) -> Vec<Action> {
     let Some(pos) = response.interact_pointer_pos() else {
         return Vec::new();
@@ -762,9 +800,10 @@ fn carrying(
     // leaving an empty one behind. Worked out here and by `TearOffTab` from the
     // same two counts, because the cursor must not promise what the drop then
     // refuses.
-    let can_leave = match outside {
-        true => state.tab_can_leave(),
-        false => state.win().tabs.len() > 1,
+    let can_leave = match (outside, landing) {
+        (true, _) => state.tab_can_leave(),
+        (false, Some(Landing::Beside(..) | Landing::In { .. })) => true,
+        (false, _) => state.win().tabs.len() > 1,
     };
     ui.ctx().set_cursor_icon(match (outside || detached, can_leave) {
         (true, true) => egui::CursorIcon::Move,
@@ -890,11 +929,14 @@ fn paint_tab(
         // thing quietly, and it is still the accent — it moves when
         // `colors.json` moves it, rather than being a grey that happens to sit
         // where the accent used to.
-        painter.rect_filled(
-            Rect::from_min_size(face.left_top(), Vec2::new(face.width(), 2.0)),
-            metrics.top_rounding(metrics.tab_rounding),
-            page.lerp_to_gamma(theme.accent, 0.35),
-        );
+        // Only in the group worked in, where the window has several.
+        if carried || tab.group == state.win().group() {
+            painter.rect_filled(
+                Rect::from_min_size(face.left_top(), Vec2::new(face.width(), 2.0)),
+                metrics.top_rounding(metrics.tab_rounding),
+                page.lerp_to_gamma(theme.accent, 0.35),
+            );
+        }
     } else {
         painter.rect_filled(
             face,
@@ -1127,7 +1169,7 @@ mod tests {
         };
         assert!(shown(&mut state, 1400.0));
         assert!(shown(&mut state, 700.0), "narrower");
-        state.apply(Action::ScrollTabs { dx: -100_000.0 }, &w);
+        state.apply(Action::ScrollTabs { group: Default::default(), dx: -100_000.0 }, &w);
         assert!(!shown(&mut state, 700.0));
         assert!(!shown(&mut state, 600.0), "slid away from by hand");
     }

@@ -99,7 +99,7 @@ impl AppState {
         for window in self.opening.get(&path).cloned().unwrap_or_default() {
             // One the session brings back was not asked for now, and the person may be in the tree.
             if let Some(win) = self.win_by_mut(window)
-                && !win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if *at == path))
+                && !win.pending_order.iter().any(|slot| matches!(&slot.what, Restored::Path(at) if *at == path))
             {
                 win.pane = Pane::Editor;
             }
@@ -172,8 +172,8 @@ impl AppState {
         }
         let jumps = self.pending_goto.iter_mut().map(|goto| &mut goto.0);
         let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
-        let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match slot {
-            window::Restored::Path(at) => Some(at),
+        let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match &mut slot.what {
+            Restored::Path(at) | Restored::Copy { path: at, .. } => Some(at),
             _ => None,
         });
         for at in jumps.chain(after).chain(slots).chain(self.held.iter_mut().flat_map(|held| &mut held.files)) {
@@ -469,7 +469,7 @@ impl AppState {
         // And which tabs there are: a computer that stops brings back the ones
         // that were open, not the ones it started with.
         for win in &self.windows {
-            win.tabs.iter().for_each(|tab| tab.id.hash(&mut hasher));
+            win.tabs.iter().for_each(|tab| (tab.id, tab.group).hash(&mut hasher));
         }
         let now = hasher.finish();
         if self.journal.seen != Some(now) {
@@ -1286,7 +1286,7 @@ impl AppState {
         for win in &mut self.windows {
             let Some(Reopening { view, at, .. }) = self.reopening.remove(&(win.id, path.to_path_buf())) else { continue };
             let closed = session::ClosedSession { path: Some(path.to_path_buf()), git: None, view, at: at.unwrap_or(win.tabs.len()) };
-            match win.pending_order.iter().any(|slot| matches!(slot, window::Restored::Path(at) if at == path)) {
+            match win.pending_order.iter().any(|slot| matches!(&slot.what, Restored::Path(at) if at == path)) {
                 true => win.remember_closed(closed),
                 false if win.closed.len() < session::MAX_CLOSED => win.closed.insert(0, closed),
                 false => {}

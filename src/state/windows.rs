@@ -53,14 +53,7 @@ impl AppState {
         // so the next one goes after it. One reopened goes where it was.
         let content = crate::tabs::content_of(self.docs.get(doc));
         let at = was_at.or(self.win().active_tab.map(|index| index + 1)).unwrap_or(usize::MAX).min(self.win().tabs.len());
-        self.win_mut().tabs.insert(
-            at,
-            Tab {
-                id,
-                content,
-                is_pinned,
-            },
-        );
+        self.win_mut().insert_tab(at, Tab { id, content, is_pinned, group: GroupId::default() });
         self.win_mut().active_tab = Some(at);
     }
 
@@ -85,7 +78,7 @@ impl AppState {
 
         let to = self.open_window();
         self.window = to;
-        self.win_mut().tabs.push(tab);
+        self.win_mut().insert_tab(0, tab);
         self.win_mut().active_tab = Some(0);
     }
 
@@ -223,8 +216,9 @@ impl AppState {
         let empty = self.win().tabs.is_empty() && self.windows.len() > 1;
 
         self.window = to;
-        self.win_mut().tabs.push(tab);
-        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+        let last = self.win().tabs.len();
+        self.win_mut().insert_tab(last, tab);
+        self.win_mut().active_tab = Some(last);
         if empty {
             self.close_window(from, w);
         }
@@ -1021,9 +1015,11 @@ impl AppState {
                 // either. Both used to survive a tidy-up that was asked to take
                 // them, and the second one left the thing being tidied behind.
                 let front = self.win().active_tab_id().filter(|front| keep.contains(front)).or(keep.first().copied());
+                let groups = self.win().groups_of(keep);
                 for index in (0..self.win().tabs.len()).rev() {
-                    let Tab { id, is_pinned, .. } = self.win().tabs[index];
-                    if is_pinned || keep.contains(&id) {
+                    let Tab { id, is_pinned, group, .. } = self.win().tabs[index];
+                    // Those of another strip are not beside it.
+                    if is_pinned || keep.contains(&id) || !groups.contains(&group) {
                         continue;
                     }
                     if !force && self.would_lose_work(id) {

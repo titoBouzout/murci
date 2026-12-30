@@ -97,11 +97,13 @@ cd murci
 
     <h2 id="files">Tabs, windows and files</h2>
     <p>A tab is a view of a file, not a copy. However many tabs and windows show it, there is one text and one undo history, and each view keeps its own carets and its own place. <b>Clone Tab</b> in the palette opens one more view.</p>
+    <p>To <b>split</b> the window, drag a tab over the page to one of its sides, and let go when that half lights up. Do it again inside a part and only that part splits. A tab let go of on another tab bar, or in the middle of another page, moves there, and the line between two parts can be dragged. In the middle of its own page, a tab becomes a window. A split goes with its last tab.</p>
     <ul>
       <li><b>Changed by another program</b>: the tab follows the file. If you have unsaved text, Murci asks when you are in that tab: <b>Reload</b>, <b>Show Differences</b> or <b>Keep Mine</b>.</li>
       <li><b>Renamed or moved</b>: the tab goes along, with its unsaved text and its undo.</li>
       <li><b>Deleted</b>: a tab with unsaved text stays, and can be saved again.</li>
       <li><b>Closing Murci</b> keeps unsaved text for the next start.</li>
+      <li><b>Closing a file</b> keeps its selections, scroll, folds and undo history for when you open it again, after a restart too. Undo is let go of if another program changed the file, and the oldest makes room for the newest.</li>
     </ul>
 
     <h2 id="sidebar">The sidebar</h2>
@@ -130,6 +132,8 @@ cd murci
 <tr><td>Rename a symbol</td><td><kbd>Ctrl+F2</kbd></td><td><kbd>⌘F2</kbd></td></tr>
 <tr><td>Format the file</td><td><kbd>Ctrl+Shift+I</kbd></td><td><kbd>⌘⇧I</kbd></td></tr>
 <tr><td>Reopen a closed tab</td><td><kbd>Ctrl+Shift+T</kbd></td><td><kbd>⌘⇧T</kbd></td></tr>
+<tr><td>Split right, down</td><td><kbd>Ctrl+\</kbd> <kbd>Ctrl+Alt+\</kbd></td><td><kbd>⌘\</kbd> <kbd>⌥⌘\</kbd></td></tr>
+<tr><td>Go to the next split</td><td><kbd>F6</kbd></td><td><kbd>F6</kbd></td></tr>
 <tr><td>Show or hide the sidebar</td><td><kbd>Ctrl+B</kbd></td><td><kbd>⌘B</kbd></td></tr>
 </tbody></table></div>
 

@@ -30,6 +30,7 @@ pub mod expand;
 pub mod document;
 pub mod filetree;
 pub mod found;
+pub mod groups;
 pub mod fold;
 pub(crate) mod haystack;
 pub mod history;
@@ -93,7 +94,8 @@ use jumps::JUMP_LINES;
 use popup::{Popup, PopupKind};
 use shelf::Job;
 use settings_page::Group as SettingsGroup;
-use window::{Pane, Restored, Window, WindowId};
+use groups::GroupId;
+use window::{Pane, Restored, Slot, Window, WindowId};
 use needle::Needle;
 use linked::Linked;
 use tab::{Caret, Case, Copied, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transpose};
@@ -2771,10 +2773,12 @@ impl AppState {
             .map(|(id, _)| id)
     }
 
-    /// Where this window has a document: in front, or the first of its tabs.
+    /// Where this window has a document: in front, or the first tab of it.
     fn tab_of_doc(&self, doc: DocId) -> Option<usize> {
         let shows = |index: &usize| self.win().tabs.get(*index).and_then(|tab| self.views.get(&tab.id)).is_some_and(|view| view.doc == doc);
-        self.win().active_tab.filter(shows).or_else(|| (0..self.win().tabs.len()).find(shows))
+        let win = self.win();
+        // The group worked in before any other.
+        win.active_tab.filter(shows).or_else(|| win.tabs_in(win.group()).into_iter().find(shows)).or_else(|| (0..win.tabs.len()).find(shows))
     }
 
     /// The file a command about "this file's language server" means from a
@@ -2890,6 +2894,7 @@ impl AppState {
             }
             self.note_pane(pane);
             self.windows.iter_mut().for_each(Window::note_visit);
+            self.windows.iter_mut().for_each(Window::drop_empty_groups);
             self.sync_tree_order(w);
             self.settle_signature(w);
             // A caret that went into lines of a file not open yet opens it,
@@ -3341,10 +3346,14 @@ impl AppState {
                     self.win_mut().active_tab = Some(to);
                 }
             }
-            Action::ScrollTabs { dx } => {
-                let at = self.win().tab_scroll;
-                self.win_mut().tab_scroll = (at + dx).max(0.0);
+            Action::ScrollTabs { group, dx } => {
+                let groups = &mut self.win_mut().groups;
+                groups.set_scroll(group, (groups.scroll(group) + dx).max(0.0));
             }
+            Action::FocusGroup(group) => self.focus_group(group, w),
+            Action::SplitTabs { tabs, beside, edge } => self.split_tabs(&tabs, beside, edge, w),
+            Action::TabsToGroup { tabs, group, before } => self.move_to_group(&tabs, group, before, w),
+            Action::ShareSplit { after, share } => self.share_split(after, share),
             Action::NewFile => self.open_blank(),
             Action::ShowLog => self.show_log(),
             Action::ShowOutline(view) => self.show_outline(view, w),
@@ -4580,10 +4589,7 @@ impl AppState {
         self.windows.iter().flat_map(move |win| {
             // A pending index that no tab has yet means this window is showing
             // nothing it will still be showing a moment from now.
-            let on_show = match win.pending_active {
-                Some(_) => self.pending_tab(win),
-                None => win.active_tab_id(),
-            };
+            let on_show = self.on_show(win);
             let priority = match win.id == self.window {
                 true => Priority::Front,
                 false => Priority::Behind,
@@ -7069,6 +7075,9 @@ fn pane_of(action: &Action) -> Option<Pane> {
         | Action::SetShelfQuery { .. }
         | Action::RunShelf { .. }
         | Action::SelectTab(_)
+        | Action::FocusGroup(_)
+        | Action::SplitTabs { .. }
+        | Action::TabsToGroup { .. }
         | Action::PlaceCursor { .. }
         | Action::ExtendCursor { .. }
         | Action::ExtendCursorLines { .. }

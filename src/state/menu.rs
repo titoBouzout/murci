@@ -119,7 +119,10 @@ impl AppState {
                 now(matches!(status, Some(LspStatus::Running(_) | LspStatus::Starting(_))))
             }
             Action::ReopenClosedTab => now(!self.win().closed.is_empty()),
-            Action::CloseOtherTabs { keep, .. } => now(self.win().tabs.iter().any(|tab| !tab.is_pinned && !keep.contains(&tab.id))),
+            Action::CloseOtherTabs { keep, .. } => {
+                let groups = self.win().groups_of(keep);
+                now(self.win().tabs.iter().any(|tab| !tab.is_pinned && !keep.contains(&tab.id) && groups.contains(&tab.group)))
+            }
             Action::CloseAllTabs => now(self.win().tabs.iter().any(|tab| !tab.is_pinned)),
             Action::Each(actions) => now(actions.iter().any(|action| self.offers(action, about) == Offer::Yes)),
             Action::SaveAllTabs => now(self.win().tabs.iter().any(|tab| {

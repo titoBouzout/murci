@@ -50,12 +50,24 @@
   <section class="story wide">
     <div>
       <h2>One file is one buffer</h2>
-      <p>A tab is a view of a file, never a copy of it. Open a file in two tabs or two windows, each at its own place, and what you type in one is in the other, with one undo history.</p>
+      <p>A tab is a view of a file, never a copy of it. Open a file in two tabs, two splits or two windows, each at its own place, and what you type in one is in the other, with one undo history.</p>
       <p>No tab holds an older version that a save could put on top of your work. Starting Murci a second time does not make one either: the files go to the Murci that is running.</p>
     </div>
     <figure class="shot">
       <a href="/images/two-windows.webp"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" fetchpriority="high"></a>
     </figure>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Split it by dragging</h2>
+      <p>Drag a tab to a side of the page, and the page splits there with a tab bar of its own. Drag one to a side of the new part, and only that part splits, as many times as you want.</p>
+    </div>
+    <div class="sketch splits" role="img" aria-label="A window with one page along the top, and the bottom split in two columns, each with its own tabs">
+      <pre><b>main.rs</b>  tides.rs</pre>
+      <pre><b>harbor.rs</b></pre>
+      <pre><b>notes.md</b>  todo.md</pre>
+    </div>
   </section>
 
   <section class="story wide">
@@ -121,7 +133,8 @@ let table = Table::load(path)?;</pre>
         <div><dt>Another program changes the file</dt><dd>If you have unsaved text, Murci asks, and can show you the differences first. If you have none, the tab follows the file.</dd></div>
         <div><dt>The file is renamed or moved</dt><dd>Its tab goes along, with unsaved text, undo and carets. So does everything open under a folder that moves. Saving does not bring the old name back.</dd></div>
         <div><dt>The file is deleted</dt><dd>A tab with unsaved text stays open, because it is the only copy left.</dd></div>
-        <div><dt>You close Murci</dt><dd>Unsaved text is there when you start again, in its place, and you can still undo.</dd></div>
+        <div><dt>You close Murci</dt><dd>Unsaved text is there when you start again, in its place, with the splits and windows you had.</dd></div>
+        <div><dt>You close a file</dt><dd>Open it again next week and its selections, its scroll and its undo history are back. Undo is let go of only if another program changed the file, or to make room for newer files.</dd></div>
         <div><dt>You press Enter too soon</dt><dd>In a question, Enter is always the answer that loses nothing. Losing something takes choosing it.</dd></div>
         <div><dt>Something is slow</dt><dd>A disk, a server or Git that takes its time does not stop you typing. One list shows all that is running.</dd></div>
       </dl>

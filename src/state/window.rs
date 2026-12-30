@@ -14,6 +14,7 @@
 
 use crate::state::dialog::Dialog;
 use crate::state::filetree::FileTree;
+use crate::state::groups::{GroupId, Groups};
 use crate::state::jumps::Trail;
 use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
@@ -22,13 +23,32 @@ use crate::state::tab::{Tab, TabId};
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
-/// One tab of a restored session, as far as its place in the strip goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One tab of a session that is coming back, and where it was.
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub what: Restored,
+    pub group: GroupId,
+    /// Its group was showing it.
+    pub is_front: bool,
+    /// It has been put in its group.
+    pub is_placed: bool,
+}
+
+impl Slot {
+    pub fn is_awaited(&self) -> bool {
+        !self.is_placed && !matches!(self.what, Restored::Missing)
+    }
+}
+
+/// What came of one tab of a session.
+#[derive(Clone, Debug)]
 pub enum Restored {
     /// Already in the strip.
     Tab(crate::state::tab::TabId),
     /// A file on its way: the first tab onto it is this one.
     Path(std::path::PathBuf),
+    /// One more view of a file another slot is for, made once that is here.
+    Copy { path: std::path::PathBuf, view: crate::user::session::ViewSession, is_pinned: bool },
     /// Nothing came of it.
     Missing,
 }
@@ -92,7 +112,10 @@ pub const NAME: &str = "Murci";
 
 pub struct Window {
     pub id: WindowId,
+    /// Every tab here, whichever group it is in.
     pub tabs: Vec<Tab>,
+    /// How the window is split between groups of them.
+    pub groups: Groups,
     /// What each file open here is called on its tab: the shortest tail of its
     /// path that no other tab in this window shares, worked out for all of
     /// them at once.
@@ -138,13 +161,13 @@ pub struct Window {
     /// The restored tabs in the session's order. A tab made on the spot (git,
     /// find, a buffer with its own text) is in the strip before a file whose
     /// read is still on its way, so the order is put back once the last lands.
-    pub pending_order: Vec<Restored>,
-    /// And how far its strip was scrolled. It cannot simply be assigned: the
+    pub pending_order: Vec<Slot>,
+    /// And how far each strip was scrolled. It cannot simply be assigned: the
     /// tab bar clamps the offset to what the tabs it has actually take up, and
     /// a restored window has none of them yet — the first frame would clamp
     /// the remembered offset to zero. So it waits with `pending_active`, for
     /// the same reason and until the same moment.
-    pub pending_tab_scroll: Option<f32>,
+    pub pending_tab_scroll: Vec<(GroupId, f32)>,
     /// The command palette, while one is up over this window. There is no menu
     /// bar, so this is where commands are looked up by name.
     pub palette: Option<Palette>,
@@ -254,12 +277,6 @@ pub struct Window {
     /// The tabs chosen together, as they stand in the strip: what is done to one
     /// of them from its menu, or by dragging it, is done to all.
     pub chosen: Vec<TabId>,
-    /// How far the tab strip is scrolled, in points.
-    ///
-    /// Only ever non-zero once the tabs have shrunk as far as they may and
-    /// still do not fit — the bar has no scrollbar, so this is what the wheel
-    /// moves. It belongs to the window because the strip does.
-    pub tab_scroll: f32,
 }
 
 impl crate::state::AppState {
@@ -299,23 +316,23 @@ impl Window {
         }
     }
 
-    /// Take a tab out of the strip. The one in front stays there, and when it
-    /// is the one leaving, its neighbour comes forward, or the last one used.
+    /// Take a tab out of its strip. The one in front stays there, and when it
+    /// is the one leaving, its neighbour comes forward, or the last one used:
+    /// of its group, and of any once that has no other.
     pub fn take_tab(&mut self, index: usize, to_last_used: bool) -> Tab {
         let was_in_front = self.active_tab == Some(index);
         let tab = self.tabs.remove(index);
         self.visited.retain(|id| *id != tab.id);
         self.chosen.retain(|id| *id != tab.id);
-        let last_used = self.visited.iter().rev().find_map(|id| self.tabs.iter().position(|tab| tab.id == *id));
-        if let Some(at) = last_used.filter(|_| was_in_front && to_last_used) {
-            self.active_tab = Some(at);
+        if !was_in_front {
+            self.active_tab = self.active_tab.map(|at| if at > index { at - 1 } else { at });
             return tab;
         }
-        let last = self.tabs.len().checked_sub(1);
-        self.active_tab = match self.active_tab {
-            Some(at) if at > index => Some(at - 1),
-            at => at.and_then(|at| Some(at.min(last?))),
-        };
+        let beside = self.tabs_in(tab.group);
+        let last_used = self.last_visited(|at| beside.contains(at)).filter(|_| to_last_used);
+        let neighbour = beside.iter().copied().find(|at| *at >= index).or(beside.last().copied());
+        let anywhere = || self.last_visited(|_| true).or(self.tabs.len().checked_sub(1));
+        self.active_tab = last_used.or(neighbour).or_else(anywhere);
         tab
     }
 
@@ -337,6 +354,7 @@ impl Window {
         Window {
             id,
             tabs: Vec::new(),
+            groups: Groups::default(),
             labels: std::collections::HashMap::new(),
             labels_from: 0,
             active_tab: None,
@@ -350,7 +368,7 @@ impl Window {
             is_menu_due: false,
             pending_active: None,
             pending_order: Vec::new(),
-            pending_tab_scroll: None,
+            pending_tab_scroll: Vec::new(),
             palette: None,
             dialog: None,
             questions: Default::default(),
@@ -367,7 +385,6 @@ impl Window {
             placed: None,
             dropped: false,
             settings: None,
-            tab_scroll: 0.0,
         }
     }
 

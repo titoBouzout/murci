@@ -456,7 +456,8 @@ impl AppState {
         let shown: Vec<DocId> = self
             .windows
             .iter()
-            .filter_map(|win| self.views.get(&win.active_tab_id()?))
+            .flat_map(|win| win.fronts())
+            .filter_map(|tab| self.views.get(&tab))
             .filter(|view| view.prefs.show_changes(self.settings_for(self.syntax_of(view.doc))))
             .map(|view| view.doc)
             .collect();

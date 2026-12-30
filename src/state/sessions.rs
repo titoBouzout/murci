@@ -42,7 +42,7 @@ impl AppState {
             last_command: first.last_command,
             last_dir: first.last_dir,
             picked: first.picked,
-            tab_scroll: first.tab_scroll,
+            groups: first.groups,
             sidebar: first.sidebar,
             places: first.places,
             // The first window's, at the top level like the rest of its shape.
@@ -92,6 +92,7 @@ impl AppState {
     }
 
     pub(super) fn window_session(&self, win: &Window) -> session::WindowSession {
+        let fronts: Vec<TabId> = win.fronts().collect();
         let written: Vec<(usize, session::TabSession)> = win
             .tabs
             .iter()
@@ -203,7 +204,11 @@ impl AppState {
                     },
                 ))
             })
-            .map(|(index, tab)| (index, session::TabSession { is_pinned: win.tabs[index].is_pinned, ..tab }))
+            .map(|(index, tab)| {
+                let Tab { id, is_pinned, group, .. } = win.tabs[index];
+                let is_front = win.active_tab != Some(index) && fronts.contains(&id);
+                (index, session::TabSession { is_pinned, group, is_front, ..tab })
+            })
             .collect();
         // What was typed through a tab of results is in files nothing else
         // shows, and comes back as tabs of those files.
@@ -237,6 +242,7 @@ impl AppState {
                         text: Some(text),
                         disk: document.disk,
                         view: self.views.get(&hidden).map(|v| v.session(&document.text)).unwrap_or_default(),
+                        group: tab.group,
                         ..Default::default()
                     },
                 ));
@@ -246,6 +252,7 @@ impl AppState {
         // the only other copy of these is the session this one is written over.
         for path in self.opening.iter().filter(|(_, waiting)| waiting.contains(&win.id)).map(|(path, _)| path) {
             let (syntax, indent) = self.choices_wanted.get(path).cloned().unwrap_or_default();
+            let slot = win.pending_order.iter().find(|slot| matches!(&slot.what, Restored::Path(at) if at == path));
             written.push((
                 usize::MAX,
                 session::TabSession {
@@ -260,9 +267,17 @@ impl AppState {
                     view: self.reopening.get(&(win.id, path.clone())).map(|reopening| reopening.view.clone()).unwrap_or_default(),
                     is_pinned: self.reopening.get(&(win.id, path.clone())).is_some_and(|reopening| reopening.is_pinned),
                     is_held: self.reopening.get(&(win.id, path.clone())).is_some_and(|reopening| reopening.is_held),
+                    group: slot.map_or_else(|| win.group(), |slot| slot.group),
+                    is_front: slot.is_some_and(|slot| slot.is_front),
                     ..session::TabSession::default()
                 },
             ));
+        }
+        // And the other views of files that are.
+        for slot in &win.pending_order {
+            let Restored::Copy { path, view, is_pinned } = &slot.what else { continue };
+            let copy = session::TabSession { path: Some(path.clone()), view: view.clone(), is_pinned: *is_pinned, group: slot.group, is_front: slot.is_front, ..Default::default() };
+            written.push((usize::MAX, copy));
         }
         // Tab indices shift when a tab is not written at all, so remember the
         // position within the list we are actually writing.
@@ -330,7 +345,7 @@ impl AppState {
                 let doc = self.views.get(&view).and_then(|v| self.docs.get(v.doc))?;
                 Some((doc.path.clone()?, doc.line_of(pos)))
             }),
-            tab_scroll: win.tab_scroll,
+            groups: win.groups.clone(),
             // Where it was and how big — what the window is *built* with next
             // start, which is why it is read every frame rather than asked for
             // here: by the time the editor is exiting there is no window left
@@ -472,7 +487,7 @@ impl AppState {
                 last_command: session.last_command,
                 last_dir: session.last_dir,
                 picked: session.picked,
-                tab_scroll: session.tab_scroll,
+                groups: session.groups,
                 sidebar: session.sidebar,
                 places: session.places,
                 geometry: session.geometry,
@@ -567,11 +582,21 @@ impl AppState {
             }
             // Only meaningful once the strip has overflowed, which it cannot
             // do before the tabs are back — so it waits with `pending_active`.
-            self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
+            let mut groups = window.groups.checked();
+            let scrolled = groups.ids().into_iter().map(|group| (group, groups.scroll(group)));
+            self.win_mut().pending_tab_scroll = scrolled.filter(|(_, scroll)| *scroll > 0.0).collect();
+            groups.ids().into_iter().for_each(|group| groups.set_scroll(group, 0.0));
             for tab in window.tabs {
                 let before = self.win().tabs.len();
                 let path = tab.path.clone();
-                let is_pinned = tab.is_pinned;
+                let (is_pinned, group, is_front) = (tab.is_pinned, tab.group, tab.is_front);
+                let slot = |what| Slot { what, group, is_front, is_placed: false };
+                // One more view of a file already asked for waits for it.
+                if let Some(path) = path.as_deref().filter(|path| self.is_restoring(path)) {
+                    let what = Restored::Copy { path: path.to_path_buf(), view: tab.view, is_pinned };
+                    self.win_mut().pending_order.push(slot(what));
+                    continue;
+                }
                 self.restore_tab(tab, w);
                 let restored = match (self.win().tabs.len() > before, self.win().active_tab_id(), path) {
                     (true, Some(id), _) => Restored::Tab(id),
@@ -581,14 +606,26 @@ impl AppState {
                 if let Restored::Tab(id) = restored {
                     self.pin_tabs(&[id], is_pinned);
                 }
-                self.win_mut().pending_order.push(restored);
+                self.win_mut().pending_order.push(slot(restored));
             }
+            // Once every tab of it is known of: a group no tab is for goes.
+            self.win_mut().groups = groups;
         }
         self.window = first;
         // Nothing may be left over from a restore: a window whose tabs all
         // arrived synchronously has no read to land, so this is its only
         // chance to be pointed at the tab it was showing.
         self.settle_pending_active();
+    }
+
+    /// Whether a tab of this file is among those this window has had back or
+    /// asked for so far.
+    fn is_restoring(&self, path: &Path) -> bool {
+        self.win().pending_order.iter().any(|slot| match &slot.what {
+            Restored::Path(at) => at == path,
+            Restored::Tab(tab) => self.doc_of(*tab).and_then(|doc| doc.path.as_deref()) == Some(path),
+            Restored::Copy { .. } | Restored::Missing => false,
+        })
     }
 
     /// Whose file one outside every project on show is.
@@ -635,7 +672,6 @@ impl AppState {
                     if let Some(sender) = tab.sender.clone() {
                         self.senders.insert(path.clone(), sender);
                     }
-                    // Two tabs of one window onto one file come back as one, the first.
                     self.reopening.entry((self.window, path)).or_insert_with(|| Reopening { view: tab.view.clone(), at: None, is_pinned: tab.is_pinned, is_held: tab.is_held });
                 }
                 let pending = tab.path.is_none().then(|| tab.view.clone());
@@ -795,15 +831,18 @@ impl AppState {
         let ids: Vec<WindowId> = self
             .windows
             .iter()
-            .filter(|win| win.pending_active.is_some() || win.pending_tab_scroll.is_some() || !win.pending_order.is_empty())
+            .filter(|win| win.pending_active.is_some() || !win.pending_tab_scroll.is_empty() || !win.pending_order.is_empty())
             .map(|win| win.id)
             .collect();
         for id in ids {
+            self.place_restored(id);
             // Another file is still on its way into this window; the tab it
             // becomes may be the one that was active, so the answer waits.
             if self.opening.values().any(|waiting| waiting.contains(&id)) {
                 continue;
             }
+            self.restore_copies(id);
+            self.place_restored(id);
             let Some(win) = self.win_by(id) else { continue };
             let ranks = self.restored_ranks(win);
             let Some(win) = self.win_by_mut(id) else { continue };
@@ -821,6 +860,8 @@ impl AppState {
                 let active = index.and_then(|index| {
                     ranked.iter().rposition(|(rank, _)| *rank <= index).or((!ranked.is_empty()).then_some(0))
                 });
+                let is_front = |rank: &usize| order.get(*rank).is_some_and(|slot| slot.is_front);
+                win.visited.extend(ranked.iter().filter(|(rank, _)| is_front(rank)).map(|(_, tab)| tab.id));
                 win.tabs = ranked.into_iter().map(|(_, tab)| tab).collect();
                 if active.is_some() {
                     win.active_tab = active;
@@ -829,8 +870,8 @@ impl AppState {
             // The strip has its tabs now, so an offset means something again.
             // Whether it is more than they take up is the tab bar's to say,
             // and it clamps it on the frame it draws them.
-            if let Some(scroll) = win.pending_tab_scroll.take() {
-                win.tab_scroll = scroll;
+            for (group, scroll) in std::mem::take(&mut win.pending_tab_scroll) {
+                win.groups.set_scroll(group, scroll);
             }
         }
     }
@@ -846,10 +887,10 @@ impl AppState {
                 let path = self.views.get(&tab.id).and_then(|v| self.docs.get(v.doc)).and_then(|d| d.path.as_deref());
                 let found = order.iter().enumerate().position(|(at, slot)| {
                     !claimed[at]
-                        && match slot {
+                        && match &slot.what {
                             Restored::Tab(id) => *id == tab.id,
                             Restored::Path(want) => path == Some(want.as_path()),
-                            Restored::Missing => false,
+                            Restored::Copy { .. } | Restored::Missing => false,
                         }
                 });
                 match found {

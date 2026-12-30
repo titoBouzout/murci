@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::groups::{GroupId, Groups};
+
 /// Where a window was and how big it was, so it comes back the shape the user
 /// made it rather than the shape the program was compiled with.
 ///
@@ -152,7 +154,7 @@ pub struct Session {
     /// listed under. Here for the same reason as the other first-window
     /// fields; every window's is in its own entry.
     pub last_command: Option<String>,
-    /// The first window's last folder, tree selection and tab scroll. Beside
+    /// The first window's last folder, tree selection and splits. Beside
     /// the rest of the first window's shape, which is what this level of the
     /// file is; every other window's are in its own entry.
     #[serde(with = "names")]
@@ -160,7 +162,8 @@ pub struct Session {
     /// And the selection as rows, for the reason `open` gives.
     #[serde(with = "names")]
     pub picked: Vec<(PathBuf, PathBuf)>,
-    pub tab_scroll: f32,
+    /// See `WindowSession::groups`.
+    pub groups: Groups,
     /// See `WindowSession::sidebar`.
     pub sidebar: SidebarPrefs,
     /// The first window's trail; see `WindowSession::places`.
@@ -250,10 +253,9 @@ pub struct WindowSession {
     /// asked for. Bounded where it is kept.
     #[serde(with = "names")]
     pub places: Vec<(PathBuf, usize, bool)>,
-    /// How far this window's tab strip was scrolled, in points. Only ever
-    /// non-zero once the tabs no longer fit, and clamped to what fits on the
-    /// first frame back — a strip that fits comes back at zero either way.
-    pub tab_scroll: f32,
+    /// How this window was split, and how far each strip was scrolled: clamped
+    /// to what fits on the first frame back.
+    pub groups: Groups,
     /// Whether this window's sidebar was shown and how wide, where that is not
     /// what the settings say.
     pub sidebar: SidebarPrefs,
@@ -277,6 +279,12 @@ pub struct TabSession {
     pub path: Option<PathBuf>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_pinned: bool,
+    /// Which group of its window it was in, and whether that one was showing it
+    /// while another was worked in.
+    #[serde(skip_serializing_if = "GroupId::is_first")]
+    pub group: GroupId,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_front: bool,
     /// Its file is not followed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_held: bool,

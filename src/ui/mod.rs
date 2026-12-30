@@ -6,6 +6,7 @@ pub mod context_menu;
 pub mod dialog;
 #[cfg(target_os = "linux")]
 pub mod ghost_image;
+pub mod groups;
 pub mod icon;
 pub mod in_order;
 pub mod ink;
@@ -84,7 +85,11 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
 
 /// The whole window, lit as the place something let go of would land.
 fn light_window(state: &AppState, ui: &egui::Ui) {
-    let rect = ui.ctx().content_rect();
+    light(state, ui, ui.ctx().content_rect());
+}
+
+/// Part of it.
+fn light(state: &AppState, ui: &egui::Ui, rect: egui::Rect) {
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique(("drop-hint", state.win().id.0)),
@@ -334,73 +339,36 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 .fill(theme.tabbar)
                 .inner_margin(bar_padding.margin()),
         )
-        .show(ui, |ui| {
-            actions.extend(tabbar::ui(state, ui));
-        });
-    ui.data_mut(|d| d.insert_temp(tabs_id(win), tabs.response.rect));
+        .show(ui, |ui| ui.max_rect());
+    let (title, bar) = (tabs.inner, tabs.response.rect);
+    ui.data_mut(|d| d.insert_temp(tabs_id(win), bar));
 
     if !sidebar_first {
         actions.extend(sidebar::ui(state, ui));
     }
 
-    // Between the tabs and the text, because it is about the tab and acts on
-    // what is under it: an install waiting to be started, a fetch to watch.
-    // Only when the tab in front has one, which is nearly never — a window
-    // with no shelf pays one lookup a frame and the document keeps every pixel
-    // it has.
-    if let Some(view) = shelf::of_active(state) {
-        egui::Panel::top(egui::Id::unique(("shelf", win)))
-            .exact_size(shelf::height(state, ui.ctx(), view))
-            // No hairline. The band is its own colour against the page, which
-            // is what says where the text stops; egui's separator is drawn
-            // with the *parent's* painter, past the panel's edge, so it lands
-            // over the first line of the document — and would be a second edge
-            // a pixel from the first anyway. The status line goes the same way,
-            // for the same reason.
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(theme.chrome)
-                    .inner_margin(metrics.shelf_padding.margin()),
-            )
-            .show(ui, |ui| {
-                actions.extend(shelf::ui(state, ui, view));
-            });
-    }
-
+    // The strips after the sidebar: how wide the pages are is what it leaves,
+    // and a group along the top has its tabs over its own page.
+    let (spots, dividers) = groups::spots(state, title, ui.available_rect_before_wrap());
     let document_area = egui::CentralPanel::no_frame()
         .frame(egui::Frame::NONE.fill(state.scheme().globals().background))
-        .show(ui, |ui| match state.win().active_tab.and_then(|i| state.win().tabs.get(i)) {
-            Some(tab) => {
-                let cx = Ctx {
-                    state,
-                    tab: Some(tab.id),
-                    // A popup that was asked for has the keyboard: it is a
-                    // view like any other, and only one view can be typed into
-                    // at a time. Which popup that is — and that a transient one
-                    // is never it, so typing carries on into the document a
-                    // hover or a signature box appeared over — is
-                    // `Window::focus`'s answer and not a second one here.
-                    // — and neither does the tab have it while the palette is
-                    // up, which is a view of a different kind over the same
-                    // window.
-                    is_active_tab: state.focus() == Some(tab.id)
-                        && state.win().palette.is_none()
-                        && !blocked,
-                };
-                actions.extend(tab.content.ui(&cx, ui));
-            }
-            None => {
-                ui.painter().rect_filled(ui.max_rect(), 0.0, state.scheme().globals().background);
-                ui.centered_and_justified(|ui| {
-                    words::label(
-                        ui,
-                        egui::RichText::new(no_tabs(&state.keymaps, ui.ctx()))
-                            .color(state.scheme().globals().gutter_foreground),
-                    );
-                });
-            }
-        });
+        .show(ui, |_| {});
+    for spot in &spots {
+        if let Some(bar) = spot.bar {
+            ui.painter().rect_filled(bar, 0.0, theme.tabbar);
+        }
+        let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(("strip", win, spot.group)).max_rect(spot.strip));
+        actions.extend(tabbar::ui(state, &mut strip, spot, &spots));
+    }
+    actions.extend(spots.iter().find_map(|spot| groups::pressed(state, ui, spot)));
+    // The one worked in last: it takes the keyboard once the others let go of it.
+    let (here, others): (Vec<&groups::Spot>, Vec<&groups::Spot>) = spots.iter().partition(|spot| spot.group == state.win().group());
+    for spot in others.into_iter().chain(here) {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("page", win, spot.group)).max_rect(spot.page));
+        child.set_clip_rect(spot.page.intersect(ui.clip_rect()));
+        actions.extend(page(state, &mut child, spot.group, blocked));
+    }
+    actions.extend(groups::dividers(state, ui, &dividers));
 
     // Over everything, because it is over everything: the palette is how a
     // command with no chord is reached, so it has to be reachable from
@@ -419,6 +387,56 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         actions.push(Action::MenuShown);
     }
 
+    actions
+}
+
+/// What one group of tabs shows: the shelf of its tab in front, and that tab.
+fn page(state: &AppState, ui: &mut egui::Ui, group: crate::state::groups::GroupId, blocked: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = state.theme();
+    let Some(tab) = state.win().front(group).and_then(|index| state.win().tabs.get(index)) else {
+        // Beside other groups it is a file on its way that is waited for.
+        if state.win().tabs.is_empty() {
+            ui.centered_and_justified(|ui| {
+                words::label(
+                    ui,
+                    egui::RichText::new(no_tabs(&state.keymaps, ui.ctx()))
+                        .color(state.scheme().globals().gutter_foreground),
+                );
+            });
+        }
+        return actions;
+    };
+    // Between the tabs and the text, because it is about the tab and acts on
+    // what is under it: an install waiting to be started, a fetch to watch.
+    // Only when the tab in front has one, which is nearly never.
+    if state.shelves.contains_key(&tab.id) {
+        egui::Panel::top(egui::Id::unique(("shelf", state.win().id.0, group)))
+            .exact_size(shelf::height(state, ui.ctx(), tab.id))
+            // No hairline. The band is its own colour against the page, which
+            // is what says where the text stops; egui's separator is drawn
+            // with the *parent's* painter, past the panel's edge, so it lands
+            // over the first line of the document.
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme.chrome)
+                    .inner_margin(theme.metrics.shelf_padding.margin()),
+            )
+            .show(ui, |ui| actions.extend(shelf::ui(state, ui, tab.id)));
+    }
+    egui::CentralPanel::no_frame().show(ui, |ui| {
+        let cx = Ctx {
+            state,
+            tab: Some(tab.id),
+            // A popup that was asked for has the keyboard: it is a view like
+            // any other, and only one view can be typed into at a time. Which
+            // one is `Window::focus`'s answer and not a second one here. The
+            // palette and a question take it too, being over the same window.
+            is_active_tab: state.focus() == Some(tab.id) && state.win().palette.is_none() && !blocked,
+        };
+        actions.extend(tab.content.ui(&cx, ui));
+    });
     actions
 }
 

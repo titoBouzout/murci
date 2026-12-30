@@ -10,7 +10,7 @@ them, which every feature then gets for free.
 ### One file is one buffer
 
 A tab is a view of a file, never a copy of it. Open the same file in several tabs,
-in several windows, or by another name through a link, and there is one text with
+in several splits or windows, or by another name through a link, and there is one text with
 one undo history: what you type in one is in all of them, and each keeps its own
 carets and its own place. No tab holds an older version that a save could put on
 top of your work.
@@ -29,9 +29,24 @@ top of your work.
 - **Changed by another program** while you had unsaved text: Murci asks, and can show
   the differences first. It asks too when that happened while it was closed.
 - **Deleted** while you had unsaved text: the tab stays, since it is the only copy.
-- **Closed** with work in progress: it is there when you start again, and so is undo.
+- **Closed** with work in progress: it is there when you start again.
 - **Enter is always the safe answer** in a question. Losing something takes choosing
   it.
+
+### It remembers where you were
+
+Every file comes back as you left it: its selections, how far it was scrolled and
+what was folded. Its undo history comes back as well. That is not only for what was
+open when Murci closed, but for files whose tab you closed, today or last week, and
+after a restart. Undo is let go of when another program has changed the file since,
+because it would no longer fit the text, and the oldest makes room for the newest.
+
+### Split it any way you like
+
+Drag a tab to a side of the page and the page splits there, with a tab bar of its
+own. Drag one to a side of the new part and only that part splits, as many times as
+you want. A tab goes from one bar to another in the same way, and the splits come
+back when you start again.
 
 ### Popups are editors
 

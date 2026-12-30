@@ -166,7 +166,8 @@ impl AppState {
         let mut surfaced = 0;
         for (doc, view) in linked.views {
             if keep && self.unsaved_alone(doc, view) {
-                self.win_mut().tabs.push(Tab { id: view, content: Box::new(EditorTab { chrome: Chrome::FULL }), is_pinned: false });
+                let last = self.win().tabs.len();
+                self.win_mut().insert_tab(last, Tab { id: view, content: Box::new(EditorTab { chrome: Chrome::FULL }), is_pinned: false, group: GroupId::default() });
                 surfaced += 1;
             } else {
                 self.release_view(view, w);

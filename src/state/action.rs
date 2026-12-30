@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::state::document::{Channel, Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SelectMode};
+use crate::state::groups::{Edge, GroupId};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
@@ -441,7 +442,15 @@ pub enum Action {
     MoveTab { from: usize, to: usize },
     /// Slide the tab strip. How far it can go is the bar's to say — only it
     /// measures the tabs — and it clamps the offset on the frame it draws.
-    ScrollTabs { dx: f32 },
+    ScrollTabs { group: GroupId, dx: f32 },
+    /// Work in another group of tabs of this window.
+    FocusGroup(GroupId),
+    /// Split a group on one of its sides, with these tabs in the new part.
+    SplitTabs { tabs: Vec<TabId>, beside: GroupId, edge: Edge },
+    /// Move tabs to a group of this window, before one of its own or to the end.
+    TabsToGroup { tabs: Vec<TabId>, group: GroupId, before: Option<TabId> },
+    /// How much of a split the part before `after` has.
+    ShareSplit { after: GroupId, share: f32 },
     NewFile,
     /// Text the editor made rather than read: an answer that is worth a whole
     /// tab to look at, with a name in the strip and a syntax to colour it by.

@@ -4619,7 +4619,7 @@ delete::file(&a.join("one")).unwrap();
         let path = crate::testing::temp_root().join("late.txt");
         let found = || Action::PathFound { asked: path.clone(), path: path.clone(), folder: false, elsewhere: false };
         for (asked_again, pane) in [(false, Pane::Sidebar), (true, Pane::Editor)] {
-            state.win_mut().pending_order = vec![Restored::Path(path.clone())];
+            state.win_mut().pending_order = vec![Slot { what: Restored::Path(path.clone()), group: Default::default(), is_front: false, is_placed: false }];
             state.apply(Action::OpenPath(path.clone()), &w);
             state.apply(Action::FocusPane(Pane::Sidebar), &w);
             if asked_again {
@@ -13843,11 +13843,11 @@ fn main(el: DOMElement)
         assert!(!state.shelves.contains_key(&tab), "the file being read has nothing to offer");
 
         // Drawn over the tab it is about, and not over the other one.
-        assert_eq!(crate::ui::shelf::of_active(&state), Some(offer));
+        assert_eq!(state.active_shelf(), Some(offer));
         state.apply(Action::SelectTab(0), &w);
-        assert_eq!(crate::ui::shelf::of_active(&state), None);
+        assert_eq!(state.active_shelf(), None);
         state.apply(Action::SelectTab(1), &w);
-        assert_eq!(crate::ui::shelf::of_active(&state), Some(offer));
+        assert_eq!(state.active_shelf(), Some(offer));
 
         // Pressing what it offers runs the plan the tab is showing, once: the
         // shelf that offered it is replaced by the one that says it is running,
@@ -16150,7 +16150,7 @@ fn main(el: DOMElement)
             .win_mut()
             .tree
             .set_selection(vec![Place::new(here.clone(), inside.clone())]);
-        state.win_mut().tab_scroll = 120.0;
+        state.win_mut().groups.set_scroll(Default::default(), 120.0);
 
         // Through the file, comments and all, rather than the struct alone.
         let text = serde_json::to_string(&state.session()).unwrap();
@@ -16171,7 +16171,7 @@ fn main(el: DOMElement)
         );
         // The strip has no width in a test, so the offset waits rather than
         // being clamped to nothing by a bar that has not drawn a tab yet.
-        assert_eq!(back.win().tab_scroll, 120.0);
+        assert_eq!(back.win().groups.scroll(Default::default()), 120.0);
     }
 
     /// A selection nothing in the sidebar leads to is not restored: the user

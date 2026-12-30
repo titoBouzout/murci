@@ -83,6 +83,10 @@ A file already open is the same buffer, never read again into a second rope.
 - **A window is a shell.** `windows` holds tab bars, sidebars, status lines and
   folders; `docs` and `views` are one map each for the whole program. A second
   window is a viewport of this process, never a second process.
+- **A window's tabs are one list, split or not** (`src/state/groups.rs`): each says
+  which group it is in, and `Window::groups` is only where those go. `active_tab` is
+  the tab worked in; what is on *screen* is `Window::fronts`, one a group, and a
+  strip's own tabs are `Window::tabs_in`. A tab goes in with `Window::insert_tab`.
 - **Across processes too**: `ipc::handoff` runs before any window and hands the
   launch to a running instance. When two processes do exist, `open_path` claims
   each path through the ipc worker; a path another process holds is handed to
