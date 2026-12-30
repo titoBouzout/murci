@@ -171,6 +171,9 @@ pub enum Action {
         name: String,
         value: serde_json::Value,
     },
+    /// The same for the files of one syntax only. `None` leaves them to the
+    /// setting again.
+    SetSettingIn { syntax: String, name: String, value: Option<serde_json::Value> },
     /// Put everything in one of the four files — or in all of them — back to
     /// what the editor ships with, from the settings window.
     ///
@@ -596,7 +599,7 @@ pub enum Action {
     ToggleAutoEdit { syntax: String, setting: String },
     /// Flip whether a save lays out this language's files, in `not_on_save`.
     ToggleSyntaxFormat(String),
-    /// Flip whether this language's files wrap, in `view_by_syntax`.
+    /// Flip whether this language's files wrap, in `by_syntax`.
     ToggleSyntaxWrap(String),
     /// The same for whether they pin the headers of the blocks above.
     ToggleSyntaxStickyHeaders(String),

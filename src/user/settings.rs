@@ -12,6 +12,7 @@
 //! keeps the defaults for the rest.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::state::action::Side;
 use crate::user::colors::Shade;
@@ -25,6 +26,8 @@ pub struct Settings {
     /// Editor text size, in points.
     pub font_size: f32,
     pub tab_width: usize,
+    /// Tabs rather than spaces, in a file with nothing indented in it yet.
+    pub indent_with_tabs: bool,
     /// Whole-UI zoom factor.
     pub zoom: f32,
     /// The eight below — this one down to `folding` — are what a view draws
@@ -400,18 +403,6 @@ pub struct Settings {
     /// The bracket that closes a block moves what is in it to where it belongs.
     pub indent_closed_block: bool,
     pub text_replacements: bool,
-    /// Which of the automatic edits above are off in one language:
-    /// `{"Markdown": ["auto_indent"]}`.
-    ///
-    /// Everything is on, everywhere, and this is the list of what has turned
-    /// out to be a burden — the key a syntax's name exactly as the status bar
-    /// spells it, the values the names of the switches above. A language named
-    /// here loses those and keeps the rest; a switch turned off above is off
-    /// whatever this says.
-    ///
-    /// Set from the status bar's whitespace menu, under the language's own
-    /// name, and by the three "…Here" commands in the palette.
-    pub auto_edits_off: std::collections::BTreeMap<String, Vec<String>>,
     /// Whether a value that says a colour is drawn with that colour under it —
     /// a bar the width of the text, at the bottom of the row.
     ///
@@ -529,29 +520,16 @@ pub struct Settings {
     /// turned on to remove.
     pub trim_trailing_whitespace_on_save: bool,
     /// Whether saving gives a file with no final line terminator one, in its own
-    /// line ending. An automatic edit, so `auto_edits_off` turns it off per language.
+    /// line ending. An automatic edit, which a syntax may have off.
     pub ensure_newline_at_eof_on_save: bool,
     /// How lines end in a file that has none yet.
     pub new_line_ending: crate::state::document::LineEnding,
     /// Whether a project's `.editorconfig` is followed.
     pub editorconfig: bool,
-    /// What a language indents with, for the files that have not said:
-    /// `{"Go": {"tabs": true}, "Python": {"width": 4}}`.
-    ///
-    /// The key is a syntax's name exactly as the status bar spells it. `tabs`
-    /// answers a file with nothing indented in it yet — a file that *has* is
-    /// never argued with, and neither is a choice made from the status bar —
-    /// and `width` is how wide a tab is drawn in files of this syntax, which
-    /// is about looking at them rather than about what is in them, so it
-    /// answers whatever the file holds.
-    ///
-    /// Set from the status bar's whitespace menu, under the language's own
-    /// name. An entry that says neither is dropped rather than written.
-    pub indent_by_syntax: std::collections::BTreeMap<String, SyntaxIndent>,
-    /// How a view of a language's files draws, where it differs from the
-    /// settings: `{"Markdown": {"word_wrap": true}}`. A view's own toggle
-    /// still wins.
-    pub view_by_syntax: std::collections::BTreeMap<String, crate::user::session::ViewPrefs>,
+    /// What files of a syntax have instead of the settings above, by the
+    /// syntax's name as the status bar spells it. Read with
+    /// [`Preferences::of`], and changed with [`Settings::say_in`].
+    pub by_syntax: BySyntax,
     /// Which syntax to colour a file extension with, whatever the definitions
     /// would otherwise have picked. `{"json": "JSON (with comments)"}` says
     /// every `.json` is JSONC; the key is a bare extension, or a whole file
@@ -585,6 +563,7 @@ impl Default for Settings {
         Settings {
             font_size: 14.0,
             tab_width: 4,
+            indent_with_tabs: false,
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
@@ -683,9 +662,6 @@ impl Default for Settings {
             continue_comments: true,
             indent_closed_block: true,
             text_replacements: true,
-            // Two spaces at the end of a line are a line break in the first, and
-            // a blank is part of the line in the others.
-            auto_edits_off: ["Markdown", "MultiMarkdown", "Diff", "Diff (Basic)"].map(|name| (name.to_string(), vec![AutoEdits::TRIM.to_string()])).into(),
             color_preview: true,
             color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -704,11 +680,7 @@ impl Default for Settings {
             ensure_newline_at_eof_on_save: true,
             new_line_ending: Default::default(),
             editorconfig: true,
-            indent_by_syntax: std::collections::BTreeMap::new(),
-            // Their nesting is lists and quotes: nothing in it names where you are.
-            view_by_syntax: ["Markdown", "MultiMarkdown"]
-                .map(|name| (name.to_string(), crate::user::session::ViewPrefs { sticky_headers: Some(false), ..Default::default() }))
-                .into(),
+            by_syntax: built_in_by_syntax(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             window_decorations: false,
             display_server: None,
@@ -972,19 +944,172 @@ pub struct Read {
     pub unreadable: Vec<std::path::PathBuf>,
 }
 
-/// What one language indents with, where it has anything to say.
-///
-/// Two questions that live together because they are one row in the file and
-/// one menu: what a file of this syntax indents *with* when it has not said
-/// itself, and how wide a tab is *drawn* in it. `None` in either is the
-/// language saying nothing, which is what almost every language says.
+/// The answers of each syntax, by its name and then by the setting's own.
+pub type BySyntax = std::collections::BTreeMap<String, serde_json::Map<String, Value>>;
+
+/// The entry of `editor.json` they are in.
+const BY_SYNTAX: &str = "by_syntax";
+
+/// The settings a syntax may have an answer of its own to: those read with a
+/// document in hand. The rest are asked where there is none, or once for all.
+pub const SAID_BY_SYNTAX: &[&str] = &[
+    "tab_width",
+    "indent_with_tabs",
+    "rulers",
+    "word_wrap",
+    "minimap",
+    "minimap_scrollbar",
+    "minimap_border",
+    "current_line",
+    "show_whitespace",
+    "show_changes",
+    "indent_guides",
+    "show_gutter",
+    "show_line_numbers",
+    "sticky_headers",
+    "sticky_header_lines",
+    "inlay_hints",
+    "semantic_colors",
+    "folding",
+    "gutter_diagnostics",
+    "scroll_past_end",
+    "scroll_off",
+    "auto_close_tags",
+    "rename_tags",
+    "paste_indents",
+    AutoEdits::INDENT,
+    AutoEdits::DEDENT,
+    AutoEdits::PAIRS,
+    AutoEdits::CLOSE_BLOCKS,
+    AutoEdits::BRACKETS,
+    AutoEdits::REINDENT_PASTE,
+    AutoEdits::LISTS,
+    AutoEdits::COMMENTS,
+    AutoEdits::CLOSED_BLOCK,
+    "text_replacements",
+    "word_separators",
+    "bracket_match",
+    "bracket_pairs",
+    "match_scan_limit",
+    "match_tags",
+    AutoEdits::TRIM,
+    AutoEdits::FINAL_NEWLINE,
+];
+
+/// What the editor ships with for a syntax.
+fn built_in_by_syntax() -> BySyntax {
+    let off = |names: &[&str]| names.iter().map(|name| (name.to_string(), Value::Bool(false))).collect();
+    // Two spaces at the end of a line of Markdown are a line break, and its
+    // nesting names no place. A blank is part of the line in a patch.
+    let markdown = ["Markdown", "MultiMarkdown"].map(|syntax| (syntax.to_string(), off(&["sticky_headers", AutoEdits::TRIM])));
+    let diff = ["Diff", "Diff (Basic)"].map(|syntax| (syntax.to_string(), off(&[AutoEdits::TRIM])));
+    markdown.into_iter().chain(diff).collect()
+}
+
+fn built_in_in(syntax: &str, name: &str) -> Option<Value> {
+    built_in_by_syntax().get(syntax)?.get(name).cloned()
+}
+
+/// What is said that is not built in.
+fn beyond_built_in(said: &BySyntax) -> BySyntax {
+    let mut own = said.clone();
+    for (syntax, answers) in built_in_by_syntax() {
+        for (name, value) in answers {
+            if said.get(&syntax).and_then(|said| said.get(&name)) == Some(&value) {
+                put_in(&mut own, &syntax, &name, None);
+            }
+        }
+    }
+    own
+}
+
+/// Put one answer in, or take it out, and with it a syntax left saying nothing.
+fn put_in(by_syntax: &mut BySyntax, syntax: &str, name: &str, value: Option<Value>) {
+    let said = by_syntax.entry(syntax.to_string()).or_default();
+    match value {
+        Some(value) => {
+            said.insert(name.to_string(), value);
+        }
+        None => {
+            said.remove(name);
+        }
+    }
+    if said.is_empty() {
+        by_syntax.remove(syntax);
+    }
+}
+
+/// Whether a syntax may say this of this setting.
+fn is_answer(name: &str, value: &Value) -> bool {
+    SAID_BY_SYNTAX.contains(&name)
+        && serde_json::from_value::<Settings>(Value::Object([(name.to_string(), value.clone())].into_iter().collect())).is_ok()
+}
+
+/// What a file says of each syntax over what is said already, and what is wrong
+/// with it.
+fn say_over(said: &mut serde_json::Map<String, Value>, more: serde_json::Map<String, Value>) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (syntax, answers) in more {
+        let Value::Object(answers) = answers else {
+            errors.push(format!("{syntax} in {BY_SYNTAX} is not a set of settings"));
+            continue;
+        };
+        for (name, value) in &answers {
+            if !SAID_BY_SYNTAX.contains(&name.as_str()) {
+                errors.push(format!("{name} cannot be set for {syntax} alone"));
+            } else if !is_answer(name, value) {
+                errors.push(format!("{name} of {syntax} cannot be {value}"));
+            }
+        }
+        match said.get_mut(&syntax) {
+            Some(Value::Object(held)) => held.extend(answers),
+            _ => {
+                said.insert(syntax, Value::Object(answers));
+            }
+        }
+    }
+    errors
+}
+
+/// The settings in force, and what they come to in each syntax that has answers
+/// of its own: worked out when first asked, and again once anything is changed.
+#[derive(Default)]
+pub struct Preferences {
+    settings: Settings,
+    in_syntax: std::sync::OnceLock<std::collections::BTreeMap<String, Settings>>,
+}
+
+impl Preferences {
+    /// What a file of this syntax goes by.
+    pub fn of(&self, syntax: Option<&str>) -> &Settings {
+        let resolved = || self.settings.by_syntax.keys().map(|syntax| (syntax.clone(), self.settings.in_syntax(syntax))).collect();
+        syntax.and_then(|syntax| self.in_syntax.get_or_init(resolved).get(syntax)).unwrap_or(&self.settings)
+    }
+}
+
+impl std::ops::Deref for Preferences {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        &self.settings
+    }
+}
+
+impl std::ops::DerefMut for Preferences {
+    fn deref_mut(&mut self) -> &mut Settings {
+        self.in_syntax.take();
+        &mut self.settings
+    }
+}
+
+/// What a file is indented with, as far as somebody has said: its own lines,
+/// its project, or whoever chose by hand. `None` is nobody.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyntaxIndent {
-    /// Tabs, spaces, or no opinion. Read only for a file that has none of its
-    /// own — see [`crate::state::document::detect_indent`].
+    /// Tabs, or spaces. See [`crate::state::document::detect_indent`].
     pub tabs: Option<bool>,
-    /// How wide a tab is drawn in these files, overriding `tab_width`.
+    /// How wide a tab is drawn, and how many spaces a step is.
     pub width: Option<usize>,
 }
 
@@ -1004,8 +1129,7 @@ impl SyntaxIndent {
 /// follow the language's indentation rules on Return, move a line that closes
 /// a block as it is typed, carry a list marker down, end the file on save.
 ///
-/// Resolved by [`Settings::auto_edits`] from the switch and the per-language
-/// list together, and passed into the edit path the way the tab width and the
+/// Read by [`Settings::auto_edits`] from the settings of the file's syntax, and passed into the edit path the way the tab width and the
 /// word separators are — so the question "is this on here" is asked once, at
 /// the top, rather than by every place that acts on it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1035,10 +1159,7 @@ pub struct AutoEdits {
 }
 
 impl AutoEdits {
-    /// The names `auto_edits_off` lists, which are the names of the switches
-    /// themselves: a language named there loses the thing that setting is
-    /// about. One vocabulary rather than two, so a person editing the map is
-    /// writing something they have already read on the settings page.
+    /// The names of the settings each of these is.
     pub const INDENT: &'static str = "auto_indent";
     pub const DEDENT: &'static str = "auto_dedent";
     pub const CLOSE_BLOCKS: &'static str = "auto_close_blocks";
@@ -1134,23 +1255,41 @@ impl Settings {
         }
     }
 
-    /// What this language says about indentation, and nothing about the file:
-    /// the entry in `indent_by_syntax`, or the empty answer.
-    pub fn indent_of(&self, syntax: Option<&str>) -> SyntaxIndent {
-        syntax
-            .and_then(|syntax| self.indent_by_syntax.get(syntax))
-            .copied()
-            .unwrap_or_default()
+    /// What the file of settings and the built-in ones say of this in one syntax.
+    pub fn said_in(&self, syntax: &str, name: &str) -> Option<&Value> {
+        self.by_syntax.get(syntax)?.get(name)
     }
 
-    /// How wide a tab is drawn in a file of this syntax: the language's answer
-    /// where it has one, and the editor's otherwise.
-    ///
-    /// Clamped the way `tab_width` itself is, because a hand-edited entry is
-    /// the one place a zero can come from and a tab stop of zero is a divide
-    /// by it.
-    pub fn tab_width_for(&self, syntax: Option<&str>) -> usize {
-        self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end())
+    /// Whether that is somebody's doing, and not what the editor ships with.
+    pub fn is_moved_in(&self, syntax: &str, name: &str) -> bool {
+        self.said_in(syntax, name) != built_in_in(syntax, name).as_ref()
+    }
+
+    /// Say it for one syntax. `None` leaves it to what is built in for that
+    /// syntax, and else to the setting itself.
+    pub fn say_in(&mut self, syntax: &str, name: &str, value: Option<Value>) {
+        put_in(&mut self.by_syntax, syntax, name, value.or_else(|| built_in_in(syntax, name)));
+    }
+
+    /// Turn a switch the other way in one syntax, and hand back what it came
+    /// to. Nothing is said where that is what the setting says anyway, so the
+    /// syntax follows it from then on.
+    pub fn flip_in(&mut self, syntax: &str, name: &str) -> Option<bool> {
+        let switch = |settings: &Settings| serde_json::to_value(settings).ok()?.get(name)?.as_bool();
+        let on = !switch(&self.in_syntax(syntax))?;
+        let is_said = switch(self)? != on || built_in_in(syntax, name).is_some();
+        self.say_in(syntax, name, is_said.then_some(Value::Bool(on)));
+        Some(on)
+    }
+
+    /// The settings with what is said for one syntax over them, but for what is
+    /// no answer to the setting it names.
+    fn in_syntax(&self, syntax: &str) -> Settings {
+        let (Some(said), Ok(Value::Object(mut answers))) = (self.by_syntax.get(syntax), serde_json::to_value(self)) else {
+            return self.clone();
+        };
+        answers.extend(said.iter().filter(|(name, value)| is_answer(name, value)).map(|(name, value)| (name.clone(), value.clone())));
+        serde_json::from_value::<Settings>(Value::Object(answers)).map_or_else(|_| self.clone(), Settings::clamped)
     }
 
     /// How the folders of the sidebar are listed.
@@ -1158,29 +1297,21 @@ impl Settings {
         crate::state::filetree::Order { by: self.tree_order, is_mixed: !self.tree_folders_first, is_by_digit: !self.tree_natural_numbers }
     }
 
-    /// Which automatic edits a keystroke or a save in this document may make.
-    ///
-    /// Two answers in one place, so nothing downstream has to remember there
-    /// are two: the switch itself, and the languages it has been turned off in
-    /// (`auto_edits_off`). Resolved once per edit from the name the colourer
-    /// reported, which is the same name the status bar and the map's keys use.
-    pub fn auto_edits(&self, syntax: Option<&str>) -> AutoEdits {
-        let off = syntax.and_then(|syntax| self.auto_edits_off.get(syntax));
-        let on = |name: &str, global: bool| {
-            global && !off.is_some_and(|off| off.iter().any(|entry| entry == name))
-        };
+    /// Which automatic edits a keystroke or a save may make, asked of the
+    /// settings of the document's syntax.
+    pub fn auto_edits(&self) -> AutoEdits {
         AutoEdits {
-            indent: on(AutoEdits::INDENT, self.auto_indent),
-            dedent: on(AutoEdits::DEDENT, self.auto_dedent),
-            close_blocks: on(AutoEdits::CLOSE_BLOCKS, self.auto_close_blocks),
-            pairs: on(AutoEdits::PAIRS, self.auto_close_brackets),
-            brackets: on(AutoEdits::BRACKETS, self.indent_brackets),
-            reindent_paste: on(AutoEdits::REINDENT_PASTE, self.reindent_paste),
-            lists: on(AutoEdits::LISTS, self.continue_lists),
-            comments: on(AutoEdits::COMMENTS, self.continue_comments),
-            closed_block: on(AutoEdits::CLOSED_BLOCK, self.indent_closed_block),
-            final_newline: on(AutoEdits::FINAL_NEWLINE, self.ensure_newline_at_eof_on_save),
-            trim: on(AutoEdits::TRIM, self.trim_trailing_whitespace_on_save),
+            indent: self.auto_indent,
+            dedent: self.auto_dedent,
+            close_blocks: self.auto_close_blocks,
+            pairs: self.auto_close_brackets,
+            brackets: self.indent_brackets,
+            reindent_paste: self.reindent_paste,
+            lists: self.continue_lists,
+            comments: self.continue_comments,
+            closed_block: self.indent_closed_block,
+            final_newline: self.ensure_newline_at_eof_on_save,
+            trim: self.trim_trailing_whitespace_on_save,
         }
     }
 
@@ -1272,8 +1403,14 @@ impl Settings {
                 // A name this build does not know is dropped rather than kept:
                 // it would only be handed to a deserialiser that refuses it,
                 // taking the settings that *are* understood down with it.
-                if base.contains_key(&key) {
-                    base.insert(key, value);
+                match (base.get_mut(&key), value) {
+                    // One syntax and one answer at a time: saying something of
+                    // one leaves what was said of the others.
+                    (Some(Value::Object(said)), Value::Object(more)) if key == BY_SYNTAX => {
+                        errors.extend(say_over(said, more).into_iter().map(|why| format!("{name}: {why}")));
+                    }
+                    (Some(held), value) => *held = value,
+                    (None, _) => {}
                 }
             }
         }
@@ -1331,27 +1468,50 @@ impl Settings {
         docs: &[(&str, &str)],
     ) -> Result<Vec<(std::path::PathBuf, String)>, String> {
         let mut wrote = Vec::new();
-        let defaults = Settings::default();
+        let defaults = Settings { by_syntax: BySyntax::new(), ..Settings::default() };
+        // What is built in for a syntax is left to the binary, like a default.
+        let mut shared = Settings { by_syntax: beyond_built_in(&self.by_syntax), ..self.clone() };
         let said = std::fs::read_to_string(&over).ok().filter(|text| !super::jsonc::strip(text).trim().is_empty());
         let mut docs = docs.to_vec();
         if let Some(said) = said {
             let entries: serde_json::Map<String, serde_json::Value> = super::jsonc::from_str(&said).map_err(|err| format!("{of_system}: {err}"))?;
             let here: Vec<_> = docs.extract_if(.., |(field, _)| entries.contains_key(*field)).collect();
-            let held = Settings::from_files([(over.clone(), Ok(said.clone()))], &defaults).settings;
-            let text = super::changed_answers(&said, self, &held, None, &here).map_err(|err| format!("{of_system}: not written: {err}"))?;
+            let mut held = Settings::from_files([(over.clone(), Ok(said.clone()))], &defaults).settings;
+            let mut own = self.clone();
+            if let Some(answers) = entries.get(BY_SYNTAX).and_then(|said| serde_json::from_value::<BySyntax>(said.clone()).ok()) {
+                // Each answer of a syntax is a line of its own to the two files.
+                docs.extend(here.iter().filter(|(field, _)| *field == BY_SYNTAX));
+                let below = std::fs::read_to_string(&path).unwrap_or_default();
+                let below = beyond_built_in(&Settings::from_files([(path.clone(), Ok(below))], &defaults).settings.by_syntax);
+                own.by_syntax = answers.iter().map(|(syntax, said)| (syntax.clone(), self.now_said(syntax, said))).collect();
+                for (syntax, name) in answers.iter().flat_map(|(syntax, said)| said.keys().map(move |name| (syntax, name))) {
+                    put_in(&mut shared.by_syntax, syntax, name, below.get(syntax).and_then(|said| said.get(name)).cloned());
+                }
+                held.by_syntax = answers;
+            }
+            let text = super::changed_answers(&said, &own, &held, None, &here).map_err(|err| format!("{of_system}: not written: {err}"))?;
             if text != said {
                 wrote.push((over.clone(), super::write_user(Some(over), &text)?));
             }
         }
         // Nothing to say and no file to say it in: the exit path writes
         // whatever happened, and a file of nothing is not worth making.
-        if path.exists() || super::overrides(name, self, &defaults, &docs)? != super::overrides(name, &defaults, &defaults, &docs)? {
-            let text = super::save_answers(name, Some(path.clone()), self, &defaults, &docs, |text| {
-                Settings::from_files([(path.clone(), Ok(text.to_string()))], &defaults).settings
+        if path.exists() || super::overrides(name, &shared, &defaults, &docs)? != super::overrides(name, &defaults, &defaults, &docs)? {
+            let text = super::save_answers(name, Some(path.clone()), &shared, &defaults, &docs, |text| {
+                let held = Settings::from_files([(path.clone(), Ok(text.to_string()))], &defaults).settings;
+                Settings { by_syntax: beyond_built_in(&held.by_syntax), ..held }
             })?;
             wrote.push((path, text));
         }
         Ok(wrote)
+    }
+
+    /// These answers of a syntax, as they are now. One nobody says any more is
+    /// what the setting says.
+    fn now_said(&self, syntax: &str, answers: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+        let everywhere = serde_json::to_value(self).unwrap_or_default();
+        let now = |name: &String| self.said_in(syntax, name).or_else(|| everywhere.get(name)).cloned();
+        answers.iter().map(|(name, was)| (name.clone(), now(name).unwrap_or_else(|| was.clone()))).collect()
     }
 
     /// The color scheme of a look.
@@ -1565,6 +1725,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
 pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
     ("tab_width", "How many columns wide a tab character is drawn, and how many spaces Tab types. A file already indented with spaces says how many itself."),
+    ("indent_with_tabs", "Type tabs rather than spaces in a file with nothing indented in it yet. One that has goes on as it is."),
     ("font", "Font used for text: the name of an installed font, a file in fonts/, or a path to one. A file that holds several takes a number after it: \"msyh.ttc#2\" is its second. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts."),
     ("font_weight", "Weight of that font: 400 is regular, 700 is bold. The nearest one the font has is used. The built-in font has only one."),
     ("font_fallback", "Font for characters neither that font nor the built-in ones have, such as Chinese, named the same way. Empty lets the system choose."),
@@ -1615,7 +1776,6 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("continue_comments", "Go on with a comment when you press Return in one: \"// \" and what the language has like it, and the \" * \" of a /** comment. Return on an empty one ends it."),
     ("text_replacements", "On a Mac, replace what the system's settings say, under Keyboard and Text Replacements, once the word has ended: in plain text, Markdown, comments and strings, and never in code. One undo gives the word back."),
     ("indent_closed_block", "When you type the bracket that closes a block under lines already there, indent them one step inside it. What each has beyond that stays, and one undo takes it back."),
-    ("auto_edits_off", "Which of the automatic edits are off in one language: {\"Markdown\": [\"auto_indent\"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break, and in patches, where a blank is part of the line. Set from the status bar's whitespace menu, under the language's own name."),
     ("color_preview", "Underline color values in the text with the color they name."),
     ("color_scopes", "Where to look for color values, as a scope selector. The default covers CSS and its relatives. Empty turns the preview off."),
     ("word_separators", "Characters that end a word, besides whitespace."),
@@ -1625,12 +1785,11 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("match_tags", "Mark the tag name at the caret and the tag that matches it. Works in every language; match_scan_limit is how far it looks."),
     ("place_lines", "How many lines count as one place for Back and Forward. Moving within one adds no step. Larger values make fewer, coarser steps."),
     ("place_dwell_ms", "How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one."),
-    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving, but for those in a string. Can be turned off per language with auto_edits_off, as it is for Markdown."),
-    ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either. Can be turned off per language with auto_edits_off."),
+    ("trim_trailing_whitespace_on_save","Remove spaces and tabs at the end of lines when saving, but for those in a string. Off for Markdown and patches, in by_syntax."),
+    ("ensure_newline_at_eof_on_save", "End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either."),
     ("new_line_ending", "How lines end in a new file, and in one with a single line: \"lf\" as on Linux and macOS, \"crlf\" as on Windows. A file with more lines keeps the ending it has."),
     ("editorconfig", "Follow a project's .editorconfig: what its files indent with, how their lines end, what they are written in, and what saving tidies. What you choose for a file by hand comes first."),
-    ("view_by_syntax", "How a language's files are drawn where that differs from the settings above: {\"Markdown\": {\"word_wrap\": true, \"minimap\": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_changes, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name."),
-    ("indent_by_syntax", "What a language indents with, for the files that have not said: {\"Go\": {\"tabs\": true}, \"Python\": {\"width\": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name."),
+    ("by_syntax", "Settings for the files of one syntax only: {\"Markdown\": {\"word_wrap\": true}, \"Go\": {\"indent_with_tabs\": true, \"tab_width\": 8}}. The key is a syntax's name as the status bar spells it, Plain Text included, and inside are settings of this file by the same names. What you leave out is as in every file. Those about fonts, colors, the caret and popups, and those asked before a file has a syntax, cannot be set here. What a project's .editorconfig says, and what you choose in one view, come first. The settings window has them too, under the syntax picked above its list."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
 ];
 
@@ -1731,63 +1890,93 @@ mod tests {
         assert_eq!(Settings::default().tools_here().count(), 1);
     }
 
-    /// Everything is on, and a language is named only to lose something. The
-    /// switch is the wider answer: off there is off everywhere, whatever the
-    /// map says about a language.
+    /// A syntax says it either way, whatever the setting says for the rest.
     #[test]
-    fn an_automatic_edit_is_on_until_something_says_otherwise() {
-        let mut settings = Settings::default();
-        assert_eq!(settings.auto_edits(Some("Markdown")), AutoEdits { trim: false, ..AutoEdits::ALL });
-        assert_eq!(settings.auto_edits(None), AutoEdits::ALL, "and with no language");
+    fn an_automatic_edit_is_on_or_off_in_one_syntax() {
+        let mut settings = Preferences::default();
+        assert_eq!(settings.of(Some("Markdown")).auto_edits(), AutoEdits { trim: false, ..AutoEdits::ALL });
+        assert_eq!(settings.of(None).auto_edits(), AutoEdits::ALL, "and with no syntax");
 
-        settings
-            .auto_edits_off
-            .insert("Markdown".into(), vec![AutoEdits::INDENT.into()]);
-        let markdown = settings.auto_edits(Some("Markdown"));
-        assert!(!markdown.indent, "named, so it is off here");
-        assert!(markdown.dedent && markdown.lists, "and the rest are untouched");
-        assert_eq!(settings.auto_edits(Some("Rust")), AutoEdits::ALL, "another language");
+        assert_eq!(settings.flip_in("Markdown", AutoEdits::INDENT), Some(false));
+        assert_eq!(settings.of(Some("Markdown")).auto_edits(), AutoEdits { trim: false, indent: false, ..AutoEdits::ALL });
+        assert_eq!(settings.of(Some("Rust")).auto_edits(), AutoEdits::ALL, "another syntax");
 
         settings.continue_lists = false;
-        assert!(!settings.auto_edits(Some("Rust")).lists, "the switch is everywhere");
+        assert!(!settings.of(Some("Rust")).continue_lists && !settings.of(Some("Markdown")).continue_lists);
+        assert_eq!(settings.flip_in("Markdown", AutoEdits::LISTS), Some(true));
+        assert!(settings.of(Some("Markdown")).continue_lists && !settings.continue_lists, "on in the one");
+
+        // What agrees with the setting is not said, but over what is built in.
+        assert_eq!(settings.flip_in("Markdown", AutoEdits::LISTS), Some(false));
+        assert_eq!(settings.said_in("Markdown", AutoEdits::LISTS), None);
+        assert_eq!(settings.flip_in("Markdown", AutoEdits::TRIM), Some(true));
+        assert!(settings.of(Some("Markdown")).trim_trailing_whitespace_on_save);
+        settings.say_in("Markdown", AutoEdits::TRIM, None);
+        assert!(!settings.of(Some("Markdown")).trim_trailing_whitespace_on_save, "as it ships");
     }
 
-    /// A file that has said what it indents with is never argued with; a file
-    /// that has not takes the language's answer, and spaces where nobody has
-    /// one. The width is the other way round: it is about looking at the file,
-    /// so the language answers whatever the file holds.
+    /// Every setting a syntax may answer is one of `editor.json`, and no other
+    /// is taken; an answer out of its limits is brought within them.
     #[test]
-    fn a_language_answers_for_the_files_that_have_not() {
-        let mut settings = Settings::default();
-        assert_eq!(settings.indent_of(Some("Go")), SyntaxIndent::default());
-        assert_eq!(settings.tab_width_for(Some("Go")), settings.tab_width);
-
-        settings.indent_by_syntax.insert(
-            "Go".into(),
-            SyntaxIndent { tabs: Some(true), width: Some(8) },
-        );
-        assert_eq!(settings.indent_of(Some("Go")).tabs, Some(true));
-        assert_eq!(settings.tab_width_for(Some("Go")), 8);
-        assert_eq!(settings.tab_width_for(Some("Rust")), settings.tab_width, "another language");
-        assert_eq!(settings.tab_width_for(None), settings.tab_width, "and no language at all");
-
-        // A hand-edited zero is the one place a tab stop of nothing can come
-        // from, and a tab stop of nothing is a division by it.
-        settings.indent_by_syntax.insert("Odd".into(), SyntaxIndent { tabs: None, width: Some(0) });
-        assert_eq!(settings.tab_width_for(Some("Odd")), 1);
-    }
-
-    /// The names in that map are the names of the settings themselves, so a
-    /// person editing it is writing something the settings page has already
-    /// told them about. One vocabulary, and this is what says so.
-    #[test]
-    fn the_names_it_lists_are_the_names_of_the_settings() {
-        for name in AutoEdits::GROUPS.iter().flat_map(|group| group.iter()) {
-            assert!(
-                EDITOR_DOCS.iter().any(|(entry, _)| entry == name),
-                "`{name}` is not a setting in editor.json"
-            );
+    fn a_syntax_answers_only_what_it_may() {
+        for name in SAID_BY_SYNTAX {
+            assert!(EDITOR_DOCS.iter().any(|(entry, _)| entry == name), "`{name}` is not a setting in editor.json");
         }
+        let text = r#"{ "by_syntax": { "Go": { "tab_width": 0, "zoom": 3, "word_wrap": "yes", "minimap": false }, "Rust": 3 } }"#;
+        let read = Settings::from_files([(std::path::PathBuf::from("editor.json"), Ok(text.to_string()))], &Settings::default());
+        assert_eq!(read.errors.len(), 3, "{:?}", read.errors);
+        let mut settings = Preferences::default();
+        *settings = read.settings;
+        let go = settings.of(Some("Go"));
+        assert_eq!((go.tab_width, go.zoom, go.word_wrap, go.minimap), (1, 1.0, false, false));
+    }
+
+    /// Saying something of one syntax leaves what is built in for it and for
+    /// the others, and only what was said is written.
+    #[test]
+    fn what_is_said_of_a_syntax_is_put_over_what_is_built_in() {
+        let dir = crate::testing::temp_path("by-syntax");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shared, own) = (dir.join("editor.json"), dir.join("editor-here.json"));
+        let read = || {
+            let text = |path: &std::path::PathBuf| Some((path.clone(), Ok(std::fs::read_to_string(path).ok()?)));
+            let read = Settings::from_files([&shared, &own].into_iter().filter_map(text), &Settings::default());
+            assert!(read.errors.is_empty(), "{:?}", read.errors);
+            read.settings
+        };
+        let save = |settings: &Settings| {
+            settings.save_in((super::super::EDITOR, shared.clone()), (super::super::EDITOR_OS, own.clone()), EDITOR_DOCS).unwrap();
+            assert_eq!(read(), *settings);
+        };
+        let written = |path: &std::path::Path| -> Value {
+            let held: Value = crate::user::jsonc::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            held.get(BY_SYNTAX).cloned().unwrap_or_default()
+        };
+        std::fs::write(&shared, r#"{ "by_syntax": { "Markdown": { "word_wrap": true } } }"#).unwrap();
+        let mut settings = read();
+        let markdown = settings.in_syntax("Markdown");
+        assert!(markdown.word_wrap && !markdown.sticky_headers && !markdown.trim_trailing_whitespace_on_save);
+        assert!(!settings.in_syntax("Diff").trim_trailing_whitespace_on_save);
+
+        settings.say_in("Go", "tab_width", Some(8.into()));
+        save(&settings);
+        assert_eq!(written(&shared), serde_json::json!({ "Go": { "tab_width": 8 }, "Markdown": { "word_wrap": true } }));
+
+        // What the file of this system says is changed there, and the rest where it was.
+        std::fs::write(&own, r#"{ "by_syntax": { "Go": { "tab_width": 2 } } }"#).unwrap();
+        let mut settings = read();
+        settings.say_in("Go", "tab_width", Some(3.into()));
+        settings.say_in("Go", "word_wrap", Some(true.into()));
+        settings.say_in("Markdown", "word_wrap", None);
+        save(&settings);
+        assert_eq!(written(&own), serde_json::json!({ "Go": { "tab_width": 3 } }));
+        assert_eq!(written(&shared), serde_json::json!({ "Go": { "tab_width": 8, "word_wrap": true } }));
+
+        // Said no more, it is what the setting says, over what the shared one has.
+        settings.say_in("Go", "tab_width", None);
+        settings.save_in((super::super::EDITOR, shared.clone()), (super::super::EDITOR_OS, own.clone()), EDITOR_DOCS).unwrap();
+        assert_eq!(read().in_syntax("Go").tab_width, settings.tab_width);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// The template is the documentation, so it has to parse into exactly the

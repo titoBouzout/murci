@@ -2,7 +2,6 @@
 //! files of the user folder, keeping them, and writing back what changes here.
 
 use super::*;
-use crate::user::session::ViewPrefs;
 use crate::user::settings::Appearance;
 
 impl AppState {
@@ -656,7 +655,7 @@ impl AppState {
         // asked for.
         let first = !self.settings_read;
         let settings = settings.clamped();
-        let was = std::mem::replace(&mut self.settings, settings.clone());
+        let was = std::mem::replace(&mut *self.settings, settings.clone());
         self.settings_known = settings.clone();
         // Two of these are decided when a window is made, so the running
         // process has nowhere to put a new answer: what it can do is be a new
@@ -705,7 +704,7 @@ impl AppState {
     pub fn sync_settings(&mut self, w: &Workers) -> Option<std::time::Duration> {
         // Compared before it is copied: this runs every frame, and every frame
         // the answer is "nothing moved".
-        if self.settings != self.settings_known {
+        if *self.settings != self.settings_known {
             self.settings_known = self.settings.clone();
             self.settings_touched = Some(std::time::Instant::now());
         }
@@ -1246,24 +1245,9 @@ impl AppState {
 
     /// Flip one thing the views of a language's files draw, and say what it
     /// came to: "Markdown files now wrap".
-    pub(super) fn toggle_syntax_pref(
-        &mut self,
-        syntax: String,
-        pick: fn(&mut ViewPrefs) -> &mut Option<bool>,
-        resolve: fn(&ViewPrefs, &Settings, Option<&str>) -> bool,
-        does: &str,
-    ) {
-                // The resolved answer flipped, and written only where it
-                // differs from the settings; an entry left saying nothing goes.
-                let unsaid = ViewPrefs::default();
-                let on = !resolve(&unsaid, self.settings(), Some(&syntax));
-                let said = crate::user::session::opinion(on, resolve(&unsaid, self.settings(), None));
-                let entries = &mut self.settings_mut().view_by_syntax;
-                *pick(entries.entry(syntax.clone()).or_default()) = said;
-                if entries.get(&syntax).is_some_and(|prefs| prefs.is_empty()) {
-                    entries.remove(&syntax);
-                }
-                self.set_status(format!("{syntax} files {} {does}", if on { "now" } else { "no longer" }));
+    pub(super) fn toggle_syntax_pref(&mut self, syntax: String, setting: &str, does: &str) {
+        let Some(on) = self.settings_mut().flip_in(&syntax, setting) else { return };
+        self.set_status(format!("{syntax} files {} {does}", if on { "now" } else { "no longer" }));
     }
 
     /// Flip whether a save lays out a language's files.
@@ -1283,32 +1267,12 @@ impl AppState {
     }
 
     pub(super) fn toggle_auto_edit(&mut self, syntax: String, setting: String) {
-                // A flip of the *resolved* answer, like every other toggle: the
-                // language is listed when it should stop doing this and taken
-                // out again when it should. Nothing is written down to say a
-                // language agrees with the switch — that is the switch's job,
-                // and a language that agreed in writing would stop following it
-                // the day it moved.
-                let on = self.settings().auto_edits(Some(&syntax));
-                let Some(currently) = on.get(&setting) else {
-                    self.set_status(format!("no such setting: {setting}"));
-                    return;
-                };
-                let off = self.settings_mut().auto_edits_off.entry(syntax.clone()).or_default();
-                match currently {
-                    true => off.push(setting.clone()),
-                    false => off.retain(|entry| entry != &setting),
-                }
-                // A language with nothing to say about any of them is not an
-                // entry: an empty list in the file is a line that says nothing.
-                if off.is_empty() {
-                    self.settings_mut().auto_edits_off.remove(&syntax);
-                }
-                let now = match currently {
-                    true => "off",
-                    false => "on",
-                };
-                self.set_status(format!("{setting} is {now} in {syntax}"));
+        let is_one = self.settings().auto_edits().get(&setting).is_some();
+        let Some(on) = is_one.then(|| self.settings_mut().flip_in(&syntax, &setting)).flatten() else {
+            self.set_status(format!("no such setting: {setting}"));
+            return;
+        };
+        self.set_status(format!("{setting} is {} in {syntax}", if on { "on" } else { "off" }));
     }
 
     pub(super) fn font_read(&mut self, wanted: crate::workers::fonts::Wanted, faces: crate::workers::fonts::Faces) {

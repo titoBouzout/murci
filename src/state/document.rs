@@ -466,7 +466,7 @@ impl LineEnding {
 ///
 /// Nothing said in either is a file with nothing indented in it — a new one, a
 /// flat one — or one that does not settle it, and what answers instead is the
-/// language (`indent_by_syntax`) and the settings. A file that *has* said is
+/// settings of its syntax (`by_syntax`). A file that *has* said is
 /// never argued with, whatever the settings prefer.
 pub fn detect_indent(text: &Rope) -> SyntaxIndent {
     const LINES: usize = 1000;

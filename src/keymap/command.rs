@@ -1451,10 +1451,10 @@ impl Command {
     fn view_pref(
         state: &AppState,
         view: Option<TabId>,
-        read: fn(&crate::user::session::ViewPrefs, &crate::user::settings::Settings, Option<&str>) -> bool,
+        read: fn(&crate::user::session::ViewPrefs, &crate::user::settings::Settings) -> bool,
     ) -> Option<bool> {
         let view = state.views.get(&view?)?;
-        Some(read(&view.prefs, state.settings(), state.syntax_of(view.doc)))
+        Some(read(&view.prefs, state.settings_for(state.syntax_of(view.doc))))
     }
 
     /// What this row says when what it will do depends on what is under the
@@ -1545,14 +1545,14 @@ impl Command {
                     Some(syntax) => syntax.clone(),
                     None => state.active_doc().and_then(|doc| doc.syntax.as_deref())?.to_string(),
                 };
-                state.settings().auto_edits(Some(&syntax)).get(setting)?
+                state.settings_for(Some(&syntax)).auto_edits().get(setting)?
             }
             Command::ToggleSyntaxFormat { syntax } => state.format_settings.is_on_save(Some(&about(state, syntax)?)),
             Command::ToggleSyntaxWrap { syntax } => {
-                crate::user::session::ViewPrefs::default().word_wrap(state.settings(), Some(&about(state, syntax)?))
+                state.settings_for(Some(&about(state, syntax)?)).word_wrap
             }
             Command::ToggleSyntaxStickyHeaders { syntax } => {
-                crate::user::session::ViewPrefs::default().sticky_headers(state.settings(), Some(&about(state, syntax)?))
+                state.settings_for(Some(&about(state, syntax)?)).sticky_headers
             }
             Command::ToggleSidebar => state.sidebar_visible(),
             Command::ToggleFolding => Self::view_pref(state, view, crate::user::session::ViewPrefs::folding)?,

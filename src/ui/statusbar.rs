@@ -657,7 +657,9 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         // indentation in it answers for itself and none of these
                         // touch it, which is why the rows above are about *this*
                         // file and these are about the language.
-                        let says = state.settings().indent_of(Some(&syntax));
+                        let says = |name| state.settings().said_in(&syntax, name);
+                        let says_tabs = says("indent_with_tabs").and_then(serde_json::Value::as_bool);
+                        let says_width = says("tab_width").and_then(serde_json::Value::as_u64);
                         for (tabs, caption) in [
                             (None, "Indent Automatically"),
                             (Some(true), "Indent Using Tabs"),
@@ -665,7 +667,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         ] {
                             run(
                                 ui,
-                                Mark::Radio(says.tabs == tabs),
+                                Mark::Radio(says_tabs == tabs),
                                 caption,
                                 Command::SetSyntaxIndent { syntax: Some(syntax.to_string()), tabs },
                             );
@@ -681,7 +683,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                             };
                             run(
                                 ui,
-                                Mark::Radio(says.width == width),
+                                Mark::Radio(says_width == width.map(|width| width as u64)),
                                 &caption,
                                 Command::SetSyntaxTabWidth {
                                     syntax: Some(syntax.to_string()),

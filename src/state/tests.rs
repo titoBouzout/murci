@@ -1021,10 +1021,8 @@
     #[test]
     fn a_file_that_says_nothing_indents_the_way_its_language_does() {
         let mut state = AppState::default();
-        state.settings_mut().indent_by_syntax.insert(
-            "Go".into(),
-            crate::user::settings::SyntaxIndent { tabs: Some(true), width: Some(8) },
-        );
+        state.settings_mut().say_in("Go", "indent_with_tabs", Some(true.into()));
+        state.settings_mut().say_in("Go", "tab_width", Some(8.into()));
         let mut doc = Document::new(None, Rope::from_str("package main\n"));
         doc.syntax = Some(std::sync::Arc::from("Go"));
         assert_eq!(doc.indent.tabs, None, "nothing in it is indented");
@@ -1805,10 +1803,7 @@
 
         // Off in one language, and only there.
         state.docs.get_mut(doc).unwrap().syntax = Some("Odd".into());
-        state.settings_mut().auto_edits_off.insert(
-            "Odd".into(),
-            vec![crate::user::settings::AutoEdits::FINAL_NEWLINE.into()],
-        );
+        state.settings_mut().say_in("Odd", crate::user::settings::AutoEdits::FINAL_NEWLINE, Some(false.into()));
         set(&mut state, "a");
         state.tidy_for_save(tab, doc, None, &w);
         assert_eq!(state.docs[doc].text.to_string(), "a");
@@ -7375,7 +7370,7 @@ delete::file(&a.join("one")).unwrap();
         let (first, second) = (state.win().tabs[0].id, state.win().tabs[1].id);
         assert_eq!(state.views[&first].doc, state.views[&second].doc);
         let wraps = |state: &AppState, id: TabId| {
-            state.views[&id].prefs.word_wrap(state.settings(), None)
+            state.views[&id].prefs.word_wrap(state.settings())
         };
         assert!(!wraps(&state, first));
 
@@ -7418,12 +7413,12 @@ delete::file(&a.join("one")).unwrap();
         state.apply_settings(settings);
 
         // The one that never said anything follows the file, in both.
-        assert!(state.views[&first].prefs.word_wrap(state.settings(), None));
-        assert!(!state.views[&first].prefs.minimap(state.settings(), None));
+        assert!(state.views[&first].prefs.word_wrap(state.settings()));
+        assert!(!state.views[&first].prefs.minimap(state.settings()));
         // The one that did keeps what it said — which now agrees with the file
         // about wrapping, and still follows it about the minimap.
-        assert!(state.views[&second].prefs.word_wrap(state.settings(), None));
-        assert!(!state.views[&second].prefs.minimap(state.settings(), None));
+        assert!(state.views[&second].prefs.word_wrap(state.settings()));
+        assert!(!state.views[&second].prefs.minimap(state.settings()));
     }
 
     // ---- the settings window ---------------------------------------------
@@ -8716,7 +8711,7 @@ delete::file(&a.join("one")).unwrap();
         assert!(!state.views[&tab].folds.is_empty());
 
         state.apply(Action::ToggleFolding, &workers);
-        assert!(!state.views[&tab].prefs.folding(state.settings(), None));
+        assert!(!state.views[&tab].prefs.folding(state.settings()));
         assert!(state.views[&tab].folds.is_empty(), "nothing is hidden any more");
 
         // And a chord makes no new ones while it is off.
@@ -8724,7 +8719,7 @@ delete::file(&a.join("one")).unwrap();
         assert!(state.views[&tab].folds.is_empty());
 
         state.apply(Action::ToggleFolding, &workers);
-        assert!(state.views[&tab].prefs.folding(state.settings(), None));
+        assert!(state.views[&tab].prefs.folding(state.settings()));
         state.apply(Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold }, &workers);
         assert_eq!(state.views[&tab].folds.heads(), vec![0], "and works again after");
     }
@@ -8836,7 +8831,7 @@ delete::file(&a.join("one")).unwrap();
                 state.views.get_mut(&tab).unwrap().scroll_y = 0.0;
                 state.views.get_mut(&tab).unwrap().follow_cursor = true;
                 let (carets, bars) = settle(&mut state, height);
-                let wrap = state.views[&tab].prefs.word_wrap(state.settings(), None);
+                let wrap = state.views[&tab].prefs.word_wrap(state.settings());
                 let caret = *carets
                     .first()
                     .unwrap_or_else(|| panic!("no caret drawn at {height} (wrap {wrap})"));
@@ -20968,13 +20963,14 @@ fn the_names_on_screen_are_known_until_files_come_or_go() {
 fn a_language_can_have_its_headers_pinned_or_not() {
     let (w, _rx) = Workers::new();
     let mut state = AppState::default();
-    let pinned = |state: &AppState, syntax: &str| session::ViewPrefs::default().sticky_headers(state.settings(), Some(syntax));
+    let pinned = |state: &AppState, syntax: &str| state.settings_for(Some(syntax)).sticky_headers;
     assert!(!pinned(&state, "Markdown"));
     state.apply(Action::ToggleSyntaxStickyHeaders("Markdown".into()), &w);
     assert!(pinned(&state, "Markdown"));
-    assert!(!state.settings().view_by_syntax.contains_key("Markdown"), "it agrees with the settings");
     state.apply(Action::ToggleSyntaxStickyHeaders("Rust".into()), &w);
     assert!(!pinned(&state, "Rust") && pinned(&state, "Python"));
+    state.apply(Action::ToggleSyntaxStickyHeaders("Rust".into()), &w);
+    assert!(pinned(&state, "Rust") && !state.settings().by_syntax.contains_key("Rust"), "it agrees with the settings");
 }
 
     #[test]

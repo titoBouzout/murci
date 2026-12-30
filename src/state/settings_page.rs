@@ -84,6 +84,8 @@ pub struct SettingsPage {
     /// What this window has moved, by name. Cancel walks this and nothing
     /// else.
     pub touched: BTreeSet<(Group, String)>,
+    /// And for the files of one syntax: the syntax, and the name.
+    pub touched_in: BTreeSet<(String, String)>,
     /// The two settings that cannot be previewed, held until Save.
     ///
     /// `window_decorations` and `display_server` are decided when a window is
@@ -97,12 +99,12 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(was: Was) -> SettingsPage {
-        SettingsPage { was, touched: BTreeSet::new(), pending: BTreeMap::new() }
+        SettingsPage { was, touched: BTreeSet::new(), touched_in: BTreeSet::new(), pending: BTreeMap::new() }
     }
 
     /// Whether there is anything to keep or to throw away — what the close
     /// button has to ask about.
     pub fn dirty(&self) -> bool {
-        !self.touched.is_empty() || !self.pending.is_empty()
+        !self.touched.is_empty() || !self.touched_in.is_empty() || !self.pending.is_empty()
     }
 }

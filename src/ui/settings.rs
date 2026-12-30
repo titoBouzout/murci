@@ -62,6 +62,7 @@ use crate::state::action::Action;
 use crate::state::settings_page::Group;
 use crate::state::AppState;
 use crate::user::colors::{Colors, Shade};
+use crate::user::settings::SAID_BY_SYNTAX;
 
 /// One of the four files, as the page shows it: which struct it is part of,
 /// what it is called, the table it is documented by, and where its headings
@@ -222,20 +223,8 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // about — a map of extension to syntax name is a list this page has
         // nowhere to put and no list of syntaxes to offer.
         "syntax_by_extension" => Kind::Skip,
-        // Which automatic edits are off in which language: a map of syntax name
-        // to a list of switch names, which is a list this page has nowhere to
-        // put. Set from the status bar's whitespace menu, which is already
-        // about the file in front of the user and already about indentation —
-        // the three switches themselves are rows here, and this is the
-        // exception each of them is allowed in one language.
-        "auto_edits_off" => Kind::Skip,
-        // What each language indents with: a map of syntax name to two
-        // answers, set from the same menu and for the same reason — the rows
-        // there are radio buttons about the file in front of the user, which
-        // is not a shape this page has.
-        "indent_by_syntax" => Kind::Skip,
-        // Per language, each a view's own shape: edited in the file.
-        "view_by_syntax" => Kind::Skip,
+        // Its answers are rows, one syntax at a time: the one picked over the list.
+        "by_syntax" => Kind::Skip,
         "appearance" => Kind::Choice(&[("dark", "Dark"), ("light", "Light"), ("system", "Follow the System")]),
         "tree_order" => Kind::Choice(&[("name", "Name"), ("extension", "Extension"), ("modified", "Date, Newest First")]),
         "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
@@ -441,12 +430,51 @@ fn key(win: u64, what: &str) -> Id {
 /// on screen.
 type Marks = Vec<(String, f32, f32)>;
 
+/// What decides which rows there are: the search, and the syntax picked.
+type LaidOutFor = (String, Option<String>);
+
 /// What the search box holds, which is the only thing that decides what the
 /// list and the page are showing. In egui's memory with the rest of this
 /// window's shape: a search is about the window it was typed in, and the
 /// window next door is looking for something else — or for nothing.
 fn needle(ctx: &egui::Context, win: u64) -> String {
     ctx.data(|d| d.get_temp::<String>(key(win, "filter"))).unwrap_or_default()
+}
+
+/// The syntax whose answers the page is showing, or `None` for every file's.
+fn picked_syntax(ctx: &egui::Context, win: u64) -> Option<String> {
+    ctx.data(|d| d.get_temp::<Option<String>>(key(win, "syntax"))).flatten()
+}
+
+/// The syntaxes to pick from: those with an answer of their own, and those of
+/// the open files, which are what somebody has a mind to set.
+fn syntaxes_offered(state: &AppState) -> std::collections::BTreeSet<&str> {
+    let said = state.settings().by_syntax.keys().map(String::as_str);
+    said.chain(state.docs.values().filter_map(|doc| doc.syntax.as_deref())).collect()
+}
+
+/// Which files the page is about: all, or those of one syntax.
+fn syntax_choice(state: &AppState, ui: &mut egui::Ui, win: u64, picked: Option<&str>) {
+    const ALL: &str = "All Files";
+    let width = ui.available_width();
+    let mut now = None;
+    let choice = ui.scope(|ui| {
+        field_look(state, ui);
+        egui::ComboBox::from_id_salt(key(win, "syntaxes")).width(width).truncate().selected_text(picked.unwrap_or(ALL)).show_ui(ui, |ui| {
+            let offered = syntaxes_offered(state).into_iter().map(Some);
+            for syntax in std::iter::once(None).chain(offered) {
+                if ui.selectable_label(syntax == picked, syntax.unwrap_or(ALL)).clicked() {
+                    now = Some(syntax.map(str::to_string));
+                }
+            }
+        })
+    });
+    super::tooltip::on(state, &choice.inner.response, "Which files these settings are for: all, or those of one syntax. Open a file to have its syntax here.");
+    if let Some(syntax) = now {
+        ui.ctx().data_mut(|d| d.insert_temp(key(win, "syntax"), syntax));
+        let search = needle(ui.ctx(), win);
+        search_for(ui.ctx(), win, search);
+    }
 }
 
 /// Put `text` in the search box, and the page back at its top: what it was
@@ -576,6 +604,7 @@ fn wanted_by(needle: &str, row: &(&str, &str)) -> bool {
 fn shown(
     file: &File,
     needle: &str,
+    syntax: Option<&str>,
     values: &Value,
 ) -> Vec<(usize, Vec<&'static (&'static str, &'static str)>)> {
     let mut out = Vec::new();
@@ -595,6 +624,7 @@ fn shown(
                 Some(value) => !matches!(kind(file.group, row.0, value), Kind::Skip),
                 None => false,
             })
+            .filter(|row| syntax.is_none() || file.group == Group::Settings && SAID_BY_SYNTAX.contains(&row.0))
             .filter(|row| needle.is_empty() || whole || wanted_by(needle, row))
             .collect();
         if !rows.is_empty() {
@@ -612,10 +642,10 @@ struct Live<'a> {
 }
 
 impl<'a> Live<'a> {
-    fn of(state: &'a AppState, ctx: &egui::Context) -> Live<'a> {
+    fn of(state: &'a AppState, ctx: &egui::Context, syntax: Option<&str>) -> Live<'a> {
         Live {
             files: [
-                written(ctx, state.settings()),
+                written(ctx, state.settings_for(syntax)),
                 written(ctx, state.metrics()),
                 written(ctx, &*state.lsp_settings),
                 written(ctx, &*state.language_tool),
@@ -680,6 +710,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // showing. Read before anything is drawn, because both of them are built
     // from it.
     let mut search = needle(ui.ctx(), win).to_lowercase();
+    let syntax = picked_syntax(ui.ctx(), win);
+    let syntax = syntax.as_deref();
 
     // Escape closes the window, which asks before throwing anything away —
     // `close_window` is the judge of that, here as everywhere else. Not while
@@ -830,13 +862,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // leave a gap where the rows are.
     let marks: Marks = ui
         .ctx()
-        .data(|d| d.get_temp::<(String, Marks)>(key(win, "marks")))
-        .filter(|(was, _)| *was == search)
+        .data(|d| d.get_temp::<(LaidOutFor, Marks)>(key(win, "marks")))
+        .filter(|((search_was, syntax_was), _)| *search_was == search && syntax_was.as_deref() == syntax)
         .map(|(_, marks)| marks)
         .unwrap_or_default();
     let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
     let width = list_width(state, ui.ctx(), win);
-    let values = Live::of(state, ui.ctx());
+    let values = Live::of(state, ui.ctx(), syntax);
     egui::Panel::left(Id::unique(("settings-list", win)))
         .exact_size(width)
         // Fixed, and no rule down its edge: the list has a colour of its own,
@@ -900,6 +932,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
             }
             ui.add_space(metrics.dialog_padding.top);
+            syntax_choice(state, ui, win, syntax);
+            ui.add_space(metrics.dialog_padding.top);
             egui::ScrollArea::vertical()
                 .id_salt(("settings-list-scroll", win))
                 .show(ui, |ui| {
@@ -918,7 +952,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         // nowhere.
                         let mut first = true;
                         for file in FILES {
-                            let sections = shown(file, &search, values.get(file.group));
+                            let sections = shown(file, &search, syntax, values.get(file.group));
                             if sections.is_empty() {
                                 continue;
                             }
@@ -964,7 +998,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ..metrics.dialog_padding.margin()
             }),
         )
-        .show(ui, |ui| actions.extend(page(state, ui, win, &marks, &search, &values)));
+        .show(ui, |ui| actions.extend(page(state, ui, win, &marks, (&search, syntax), &values)));
 
     // The edge between the list and the page, dragged like the sidebar's — the
     // same strip of pointer, the same cursor, drawing nothing, because the two
@@ -1138,7 +1172,7 @@ fn page(
     ui: &mut egui::Ui,
     win: u64,
     marks: &Marks,
-    search: &str,
+    (search, syntax): (&str, Option<&str>),
     values: &Live,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -1199,7 +1233,7 @@ fn page(
         // Nothing at all matched: say so where the rows would have been,
         // rather than leaving a blank page that reads like a window that has
         // not finished loading.
-        if FILES.iter().all(|file| shown(file, search, values.get(file.group)).is_empty()) {
+        if FILES.iter().all(|file| shown(file, search, syntax, values.get(file.group)).is_empty()) {
             crate::ui::words::label(ui, 
                 RichText::new(format!("No settings match \u{201c}{search}\u{201d}"))
                     .size(state.ui_font_size())
@@ -1210,7 +1244,7 @@ fn page(
             // Only the sections a search left, and only the rows under them it
             // left — which is the whole of what the search does to the page.
             for (nth, (index, rows)) in
-                shown(file, search, values.get(file.group)).into_iter().enumerate()
+                shown(file, search, syntax, values.get(file.group)).into_iter().enumerate()
             {
                 let (at, heading) = file.sections[index];
                 let id = section_id(file, at);
@@ -1261,7 +1295,7 @@ fn page(
                 );
                 ui.add_space(size * 0.8);
                 for (name, doc) in rows {
-                    actions.extend(row(state, ui, file, name, doc, values.get(file.group)));
+                    actions.extend(row(state, ui, file, (name, doc), syntax, values.get(file.group)));
                 }
             }
             // A section's height is where the next one starts, and the last
@@ -1280,7 +1314,7 @@ fn page(
         if picked.is_none() {
             d.remove_temp::<String>(key(win, "picked"));
         }
-        d.insert_temp(key(win, "marks"), (search.to_string(), next));
+        d.insert_temp::<(LaidOutFor, Marks)>(key(win, "marks"), ((search.to_string(), syntax.map(str::to_string)), next));
     });
     if let Some(showing) = showing
         && ui.ctx().data(|d| d.get_temp::<String>(key(win, "showing"))).as_ref() != Some(&showing)
@@ -1321,8 +1355,8 @@ fn row(
     state: &AppState,
     ui: &mut egui::Ui,
     file: &File,
-    name: &str,
-    doc: &str,
+    (name, doc): (&str, &str),
+    syntax: Option<&str>,
     values: &Value,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -1347,9 +1381,13 @@ fn row(
         .and_then(|page| page.pending.get(name))
         .cloned();
     let shown = pending.clone().unwrap_or_else(|| value.clone());
+    let say = |value: Option<&Value>| match syntax {
+        Some(syntax) => Some(Action::SetSettingIn { syntax: syntax.to_string(), name: name.to_string(), value: value.cloned() }),
+        None => value.or(default).map(|value| Action::SetSetting { group, name: name.to_string(), value: value.clone() }),
+    };
 
     let size = state.ui_font_size();
-    ui.push_id(("row", file.name, name), |ui| {
+    ui.push_id(("row", file.name, name, syntax), |ui| {
         field_look(state, ui);
         ui.horizontal(|ui| {
             // Read as a caption, then spelled as the file spells it. Both,
@@ -1359,6 +1397,9 @@ fn row(
             // the same four files.
             crate::ui::words::label(ui, RichText::new(title_case(name)).size(size).color(theme.text).strong());
             crate::ui::words::label(ui, RichText::new(name).size(size * 0.9).color(theme.text_dim));
+            if let Some(syntax) = syntax.filter(|syntax| state.settings().said_in(syntax, name).is_some()) {
+                crate::ui::words::label(ui, RichText::new(format!("set for {syntax}")).size(size * 0.9).color(theme.accent));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Back to what the editor ships with. On every row, whatever
                 // the row says: a mark that appears only on the settings that
@@ -1366,7 +1407,10 @@ fn row(
                 // and looks like a mark that belongs to something else. It is
                 // live only where there is something to undo, and says which
                 // of the two it is.
-                let moved = default.is_some_and(|d| *d != shown);
+                let moved = match syntax {
+                    Some(syntax) => state.settings().is_moved_in(syntax, name),
+                    None => default.is_some_and(|d| *d != shown),
+                };
                 let restore = ui
                     .add_enabled(
                         moved,
@@ -1381,21 +1425,11 @@ fn row(
                         .frame(false),
                     );
                 super::tooltip::on(state, &restore, if moved { "Reset to default" } else { "Already the default" });
-                if restore.clicked()
-                    && let Some(default) = default
-                {
-                    actions.push(Action::SetSetting {
-                        group,
-                        name: name.to_string(),
-                        value: default.clone(),
-                    });
+                if restore.clicked() {
+                    actions.extend(say(None));
                 }
                 if let Some(value) = widget(state, ui, group, &kind, name, &shown) {
-                    actions.push(Action::SetSetting {
-                        group,
-                        name: name.to_string(),
-                        value,
-                    });
+                    actions.extend(say(Some(&value)));
                 }
             });
         });
@@ -1764,7 +1798,7 @@ mod tests {
         let all = |needle: &str| -> Vec<&'static str> {
             FILES
                 .iter()
-                .flat_map(|file| shown(file, needle, said.get(file.group)))
+                .flat_map(|file| shown(file, needle, None, said.get(file.group)))
                 .flat_map(|(_, rows)| rows)
                 .map(|(name, _)| *name)
                 .collect()
@@ -1787,6 +1821,37 @@ mod tests {
         assert!(all("minimap").len() > 1);
         // And a word nothing is called.
         assert!(all("xyzzy").is_empty());
+    }
+
+    /// With a syntax picked the page has what a syntax may say, what is set
+    /// there is for its files only, and Cancel takes it back.
+    #[test]
+    fn a_syntax_has_the_rows_it_may_answer() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let rows = |state: &AppState, syntax: Option<&str>| -> Vec<&'static str> {
+            let ctx = egui::Context::default();
+            let said = Live::of(state, &ctx, syntax);
+            FILES.iter().flat_map(|file| shown(file, "", syntax, said.get(file.group))).flat_map(|(_, rows)| rows).map(|(name, _)| *name).collect()
+        };
+        let (mut of_go, mut may) = (rows(&state, Some("Go")), SAID_BY_SYNTAX.to_vec());
+        of_go.sort_unstable();
+        may.sort_unstable();
+        assert_eq!(of_go, may);
+        assert!(rows(&state, None).contains(&"zoom"));
+        assert!(syntaxes_offered(&state).contains("Markdown"), "it has answers");
+
+        state.apply(Action::OpenSettings, &w);
+        let headers = |state: &AppState| state.settings_for(Some("Markdown")).sticky_headers;
+        for (syntax, name, value) in [("Go", "tab_width", 8.into()), ("Markdown", "sticky_headers", true.into())] {
+            state.apply(Action::SetSettingIn { syntax: syntax.into(), name: name.into(), value: Some(value) }, &w);
+        }
+        assert_eq!((state.settings_for(Some("Go")).tab_width, state.settings().tab_width), (8, 4));
+        assert!(headers(&state));
+        state.apply(Action::CloseSettings { keep: false }, &w);
+        assert_eq!(state.settings_for(Some("Go")).tab_width, 4);
+        assert!(!headers(&state));
+        assert_eq!(*state.settings(), Default::default());
     }
 
     /// Every file of ours that holds *answers* is on the page, and the ones
@@ -1878,9 +1943,7 @@ mod tests {
             skipped,
             vec![
                 "tools",
-                "auto_edits_off",
-                "view_by_syntax",
-                "indent_by_syntax",
+                "by_syntax",
                 "syntax_by_extension",
                 "complete_triggers",
                 "servers",
@@ -1893,13 +1956,13 @@ mod tests {
     fn answers_are_written_out_again_only_when_they_change() {
         let ctx = egui::Context::default();
         let mut state = AppState::default();
-        let first = Live::of(&state, &ctx);
+        let first = Live::of(&state, &ctx, None);
         let was: Vec<_> = first.files.to_vec();
-        let same = Live::of(&state, &ctx);
+        let same = Live::of(&state, &ctx, None);
         assert!(was.iter().zip(&same.files).all(|(a, b)| Arc::ptr_eq(a, b)));
 
         state.settings.word_wrap = !state.settings.word_wrap;
-        let after = Live::of(&state, &ctx);
+        let after = Live::of(&state, &ctx, None);
         assert_eq!(after.get(Group::Settings)["word_wrap"], Value::Bool(state.settings.word_wrap));
         assert_eq!(*after.get(Group::Settings), serde_json::to_value(state.settings()).unwrap());
         assert!(was.iter().zip(&after.files).skip(1).all(|(a, b)| Arc::ptr_eq(a, b)), "and the others are as they were");
@@ -2064,7 +2127,7 @@ mod tests {
         for step in 7..40 {
             out = frame(step as f64 * 0.1, 0.0);
         }
-        let last = FILES.iter().flat_map(|file| shown(file, "", Live::of(&state, &ctx).get(file.group)).into_iter().map(move |(index, _)| (file, index))).last();
+        let last = FILES.iter().flat_map(|file| shown(file, "", None, Live::of(&state, &ctx, None).get(file.group)).into_iter().map(move |(index, _)| (file, index))).last();
         let (file, index) = last.expect("a page with sections");
         let (field, heading) = file.sections[index];
         assert_eq!(ctx.data(|d| d.get_temp::<String>(key(win, "showing"))), Some(section_id(file, field)));

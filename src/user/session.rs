@@ -577,27 +577,24 @@ impl ViewPrefs {
     }
 
     /// The one that is a number, read like the others below.
-    pub fn sticky_header_lines(&self, settings: &crate::user::settings::Settings, syntax: Option<&str>) -> usize {
+    pub fn sticky_header_lines(&self, settings: &crate::user::settings::Settings) -> usize {
         let range = crate::user::settings::STICKY_HEADER_LINES;
         self.sticky_header_lines
-            .or_else(|| settings.view_by_syntax.get(syntax?)?.sticky_header_lines)
             .unwrap_or(settings.sticky_header_lines)
             .clamp(*range.start(), *range.end())
     }
 }
 
-/// Every one of them reads the same way: what this view said, else what its
-/// file's syntax says (`view_by_syntax`), else what the settings say. Written
+/// Every one of them reads the same way: what this view said, else what the
+/// settings of its file's syntax say (`AppState::settings_for`). Written
 /// out rather than generated because a preference is a field, and a field is
 /// what the rest of the editor asks for by name.
 macro_rules! view_prefs {
     ($($name:ident),* $(,)?) => {
         impl ViewPrefs {
             $(
-                pub fn $name(&self, settings: &crate::user::settings::Settings, syntax: Option<&str>) -> bool {
-                    self.$name
-                        .or_else(|| settings.view_by_syntax.get(syntax?)?.$name)
-                        .unwrap_or(settings.$name)
+                pub fn $name(&self, settings: &crate::user::settings::Settings) -> bool {
+                    self.$name.unwrap_or(settings.$name)
                 }
             )*
         }
@@ -862,19 +859,19 @@ mod tests {
         assert!(short.how.regex && !short.how.case && !short.reach.hidden && short.reach.gitignore);
     }
 
-    /// A view's own answer, then its language's, then the settings'.
+    /// A view's own answer, then its syntax's, then the settings'.
     #[test]
-    fn a_view_follows_its_language_before_the_settings() {
-        let mut settings = crate::user::settings::Settings::default();
-        assert!(!ViewPrefs::default().sticky_headers(&settings, Some("Markdown")), "off unless said");
-        assert!(ViewPrefs::default().sticky_headers(&settings, Some("Rust")));
-        settings.view_by_syntax.insert("Markdown".into(), ViewPrefs { word_wrap: Some(true), ..Default::default() });
+    fn a_view_follows_its_syntax_before_the_settings() {
+        let mut settings = crate::user::settings::Preferences::default();
         let unsaid = ViewPrefs::default();
-        assert!(unsaid.word_wrap(&settings, Some("Markdown")));
-        assert!(!unsaid.word_wrap(&settings, Some("Rust")));
-        assert!(!unsaid.word_wrap(&settings, None));
+        assert!(!unsaid.sticky_headers(settings.of(Some("Markdown"))), "off unless said");
+        assert!(unsaid.sticky_headers(settings.of(Some("Rust"))));
+        settings.say_in("Markdown", "word_wrap", Some(true.into()));
+        assert!(unsaid.word_wrap(settings.of(Some("Markdown"))));
+        assert!(!unsaid.word_wrap(settings.of(Some("Rust"))));
+        assert!(!unsaid.word_wrap(settings.of(None)));
         let said = ViewPrefs { word_wrap: Some(false), ..Default::default() };
-        assert!(!said.word_wrap(&settings, Some("Markdown")), "the view wins");
+        assert!(!said.word_wrap(settings.of(Some("Markdown"))), "the view wins");
     }
 
     /// A hand-edited file that mentions one field must not blank the rest, and

@@ -145,13 +145,19 @@ gutter, whitespace, folding, …) belongs to that view and is never written ther
 - **`AppState::settings()`** is the only way to read a preference
   (`metrics()` and `theme()` likewise). Changing one in any window
   changes it everywhere.
+- **A syntax may answer some of them for its own files**: `by_syntax` in
+  `editor.json`, by the settings' own names, merged one answer at a time over
+  what is built in. `SAID_BY_SYNTAX` lists which, and each of those is read
+  with the document in hand: `AppState::settings_for(syntax)` or
+  `settings_in(view)`, never `settings()`. A project's `.editorconfig` comes
+  over it, and what a view or a file was told by hand over both.
 - **A window has one answer of its own: its sidebar's**, shown or not and how
   wide (`Window::sidebar`, kept in `session.json`). `None` follows the
   settings, which toggling and dragging never write. Read with
   `AppState::sidebar_visible()` and `sidebar_width()`.
 - **A view's answers are `EditorView::prefs`** (`ViewPrefs`, all `Option`s).
   `None` means "follow the settings". Read with
-  `view.prefs.word_wrap(state.settings())`, never `settings().word_wrap` when a
+  `view.prefs.word_wrap(state.settings_in(view))`, never `settings().word_wrap` when a
   view is in hand.
 - **Toggles go through `AppState::toggle_pref`**: flip the resolved answer,
   store it only if it differs from the settings (`session::opinion`). Nothing
@@ -482,7 +488,8 @@ answers, and every colour function, are measured from Sublime
   of its own: downloaded by the user from who makes them, never shipped by us.
   It starts at the first text to check and stays until Murci ends.
 - **A preference**: a field on `Settings` and a line in `APP_DOCS` or
-  `EDITOR_DOCS`, then `MURCI_REGEN=1 cargo test`. Likewise the `DOCS` of the
+  `EDITOR_DOCS`, and in `SAID_BY_SYNTAX` if it is read with a document in hand,
+  then `MURCI_REGEN=1 cargo test`. Likewise the `DOCS` of the
   other files; gaps go on `Metrics`/`theme::DOCS`, colours on `Colors`. Never a
   literal padding, size or colour in a widget (a shade of a theme colour is
   fine).

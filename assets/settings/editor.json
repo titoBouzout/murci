@@ -5,6 +5,9 @@
   // How many columns wide a tab character is drawn, and how many spaces Tab types. A file already indented with spaces says how many itself.
   "tab_width": 4,
 
+  // Type tabs rather than spaces in a file with nothing indented in it yet. One that has goes on as it is.
+  "indent_with_tabs": false,
+
   // Font used for text: the name of an installed font, a file in fonts/, or a path to one. A file that holds several takes a number after it: "msyh.ttc#2" is its second. Empty uses the built-in font. Characters it lacks are drawn with the built-in fonts.
   "font": "",
 
@@ -152,22 +155,6 @@
   // When you type the bracket that closes a block under lines already there, indent them one step inside it. What each has beyond that stays, and one undo takes it back.
   "indent_closed_block": true,
 
-  // Which of the automatic edits are off in one language: {"Markdown": ["auto_indent"]}. The key is a syntax's name as the status bar spells it, the values the names of the switches: the ones above, trim_trailing_whitespace_on_save and ensure_newline_at_eof_on_save. Trimming starts off in Markdown, where two spaces at the end of a line are a line break, and in patches, where a blank is part of the line. Set from the status bar's whitespace menu, under the language's own name.
-  "auto_edits_off": {
-    "Diff": [
-      "trim_trailing_whitespace_on_save"
-    ],
-    "Diff (Basic)": [
-      "trim_trailing_whitespace_on_save"
-    ],
-    "Markdown": [
-      "trim_trailing_whitespace_on_save"
-    ],
-    "MultiMarkdown": [
-      "trim_trailing_whitespace_on_save"
-    ]
-  },
-
   // Underline color values in the text with the color they name.
   "color_preview": true,
 
@@ -195,10 +182,10 @@
   // How long the caret must rest somewhere before Back can return there, in milliseconds. Places you edited, or left by a jump, are always kept. 0 keeps every one.
   "place_dwell_ms": 900,
 
-  // Remove spaces and tabs at the end of lines when saving, but for those in a string. Can be turned off per language with auto_edits_off, as it is for Markdown.
+  // Remove spaces and tabs at the end of lines when saving, but for those in a string. Off for Markdown and patches, in by_syntax.
   "trim_trailing_whitespace_on_save": true,
 
-  // End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either. Can be turned off per language with auto_edits_off.
+  // End the file with a newline when saving, in the file's own line ending. Empty files stay empty. Off, formatting adds none either.
   "ensure_newline_at_eof_on_save": true,
 
   // How lines end in a new file, and in one with a single line: "lf" as on Linux and macOS, "crlf" as on Windows. A file with more lines keeps the ending it has.
@@ -207,18 +194,23 @@
   // Follow a project's .editorconfig: what its files indent with, how their lines end, what they are written in, and what saving tidies. What you choose for a file by hand comes first.
   "editorconfig": true,
 
-  // How a language's files are drawn where that differs from the settings above: {"Markdown": {"word_wrap": true, "minimap": false}}. Any of word_wrap, minimap, current_line, show_whitespace, indent_guides, show_changes, show_gutter, show_line_numbers, folding, sticky_headers, sticky_header_lines, inlay_hints and semantic_colors. A toggle in one view still wins in that view. Sticky headers start off in Markdown. Word wrap and sticky headers are set from the status bar's whitespace menu, under the language's own name.
-  "view_by_syntax": {
+  // Settings for the files of one syntax only: {"Markdown": {"word_wrap": true}, "Go": {"indent_with_tabs": true, "tab_width": 8}}. The key is a syntax's name as the status bar spells it, Plain Text included, and inside are settings of this file by the same names. What you leave out is as in every file. Those about fonts, colors, the caret and popups, and those asked before a file has a syntax, cannot be set here. What a project's .editorconfig says, and what you choose in one view, come first. The settings window has them too, under the syntax picked above its list.
+  "by_syntax": {
+    "Diff": {
+      "trim_trailing_whitespace_on_save": false
+    },
+    "Diff (Basic)": {
+      "trim_trailing_whitespace_on_save": false
+    },
     "Markdown": {
-      "sticky_headers": false
+      "sticky_headers": false,
+      "trim_trailing_whitespace_on_save": false
     },
     "MultiMarkdown": {
-      "sticky_headers": false
+      "sticky_headers": false,
+      "trim_trailing_whitespace_on_save": false
     }
   },
-
-  // What a language indents with, for the files that have not said: {"Go": {"tabs": true}, "Python": {"width": 4}}. The key is a syntax's name as the status bar spells it. tabs answers a file with nothing indented in it yet — a file that has is never argued with — and width is how wide a tab is drawn in files of this syntax. Set from the status bar's whitespace menu, under the language's own name.
-  "indent_by_syntax": {},
 
   // Which syntax to colour an extension with, whatever the definitions would pick: {"json": "JSON (with comments)"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu.
   "syntax_by_extension": {}

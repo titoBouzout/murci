@@ -461,7 +461,7 @@ impl AppState {
                     }
                     return;
                 }
-                let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&self.settings)
+                let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&*self.settings)
                 else {
                     return;
                 };
@@ -475,7 +475,7 @@ impl AppState {
                     return;
                 };
                 let scheme = next.scheme(self.theme.shade) != self.settings.scheme(self.theme.shade);
-                let was = std::mem::replace(&mut self.settings, next.clamped());
+                let was = std::mem::replace(&mut *self.settings, next.clamped());
                 self.recolour_since(&was, w);
                 // Which scheme the code is coloured with is a preference like
                 // any other, and it is the one that has something behind it to
@@ -571,6 +571,16 @@ impl AppState {
         self.touch_setting(group, name);
     }
 
+    /// The same for the files of one syntax. `None` takes back what was said.
+    pub(super) fn set_setting_in(&mut self, syntax: String, name: String, value: Option<serde_json::Value>) {
+        self.settings_mut().say_in(&syntax, &name, value);
+        if let Some(id) = self.settings_window()
+            && let Some(page) = self.win_by_mut(id).and_then(|win| win.settings.as_mut())
+        {
+            page.touched_in.insert((syntax, name));
+        }
+    }
+
     /// Everything in one file — or in all four — back to what the editor
     /// ships with. Every answer that actually moves is marked as this window's
     /// doing, so Cancel takes the whole thing back in one press.
@@ -580,7 +590,7 @@ impl AppState {
         let wanted = |g: SettingsGroup| group.is_none_or(|only| only == g);
         if wanted(SettingsGroup::Settings) {
             let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
-            let now = serde_json::to_value(&self.settings).unwrap_or_default();
+            let now = serde_json::to_value(&*self.settings).unwrap_or_default();
             for (name, value) in defaults.as_object().into_iter().flatten() {
                 // How big things are drawn is set by eye, for this screen, and
                 // is not what a reset is asking about. Their own rows still
@@ -697,7 +707,7 @@ impl AppState {
                 let was = self.settings.clone();
                 for (name, value) in page.pending {
                     let Ok(serde_json::Value::Object(mut map)) =
-                        serde_json::to_value(&self.settings)
+                        serde_json::to_value(&*self.settings)
                     else {
                         continue;
                     };
@@ -705,7 +715,7 @@ impl AppState {
                     if let Ok(next) =
                         serde_json::from_value::<Settings>(serde_json::Value::Object(map))
                     {
-                        self.settings = next.clamped();
+                        *self.settings = next.clamped();
                     }
                 }
                 // The same judgement `apply_settings` makes when the file is
@@ -731,6 +741,10 @@ impl AppState {
                 // Only while the scheme is the one the window opened on: the
                 // globals it held belong to that scheme's file.
                 let scheme = (page.was.scheme.0 == self.scheme.custom_name()).then_some(&page.was.scheme.1);
+                for (syntax, name) in &page.touched_in {
+                    let was = page.was.settings.said_in(syntax, name).cloned();
+                    self.settings_mut().say_in(syntax, name, was);
+                }
                 for (group, name) in &page.touched {
                     if *group == SettingsGroup::ColorScheme {
                         if let Some(said) = scheme {

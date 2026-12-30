@@ -156,7 +156,7 @@ impl AppState {
     pub(super) fn fold_level(&mut self, tab: TabId, level: usize, w: &Workers) {
         let Some(view) = self.views.get(&tab) else { return };
         let Some(doc) = self.docs.get(view.doc) else { return };
-        if !view.prefs.folding(self.settings(), self.syntax_of(view.doc)) {
+        if !view.prefs.folding(self.settings_for(self.syntax_of(view.doc))) {
             return;
         }
         let (text, version, tab_width, tx) = (doc.text.clone(), doc.version, self.tab_width(doc), w.actions.clone());

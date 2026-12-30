@@ -169,7 +169,7 @@ impl AppState {
     /// direction" shape, because it is the same gesture at a different
     /// grain. What a drag out of a double click means.
     pub(super) fn extend_cursor_words(&mut self, tab: TabId, pos: usize) {
-                let separators = self.settings().word_separators.clone();
+                let separators = self.settings_in(tab).word_separators.clone();
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let text = &doc.text;
@@ -219,7 +219,7 @@ impl AppState {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let pick = |pos: usize, primary: bool| {
-                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.settings().word_separators);
+                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.settings_for(doc.syntax.as_deref()).word_separators);
                         Caret {
                             anchor: start,
                             cursor: end,

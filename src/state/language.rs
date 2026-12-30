@@ -533,7 +533,7 @@ impl AppState {
         let Some(from) = self.popup_asked(view) else {
             return false;
         };
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
             return false;
         };
@@ -1681,7 +1681,7 @@ impl AppState {
     /// server that does not answer what a name is here, which is most of the
     /// older ones.
     pub(super) fn open_rename_on_word(&mut self, ask: &PendingAsk) {
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_for(self.syntax_of(ask.doc)).word_separators.clone();
         let Some(doc) = self.docs.get(ask.doc) else { return };
         let at = ask.anchor.min(doc.len_chars());
         let (start, end) = word_at(&doc.text, at, &separators);
@@ -2383,7 +2383,7 @@ impl AppState {
             return;
         };
         let doc = document;
-        let word = word_at(&doc.text, anchor, &self.settings().word_separators);
+        let word = word_at(&doc.text, anchor, &self.settings_for(doc.syntax.as_deref()).word_separators);
         // TypeScript answers a caret in a template with the whole of it, and
         // no name is on more than one line.
         let ranges = spans
@@ -2414,7 +2414,7 @@ impl AppState {
         let editor = self.views.get(&view)?;
         let doc = self.docs.get(editor.doc)?;
         let at = editor.cursor().min(doc.len_chars());
-        let separators = &self.settings().word_separators;
+        let separators = &self.settings_for(doc.syntax.as_deref()).word_separators;
         let word = run_around(&doc.text, at, WORD_REACH, |c| is_word_char(c, separators));
         (word.1 > word.0).then_some(word)
     }
@@ -2434,7 +2434,7 @@ impl AppState {
         let doc = self.docs.get(editor.doc)?;
         let found = editor.matches.get()?;
         let asking = !shelf.query().is_empty()
-            && found.asks(&buffer.query(shelf.query()), &self.settings().word_separators)
+            && found.asks(&buffer.query(shelf.query()), &self.settings_for(doc.syntax.as_deref()).word_separators)
             && !editor.matches.is_stale(doc.version);
         asking.then_some(found)
     }
@@ -2518,7 +2518,7 @@ impl AppState {
         if view.cursor() != ask.anchor {
             return;
         }
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_for(self.syntax_of(doc_id)).word_separators.clone();
         let Some(doc) = self.docs.get(doc_id) else {
             return;
         };
@@ -2687,7 +2687,7 @@ impl AppState {
         };
         let doc_id = editor.doc;
         let caret = editor.cursor();
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_for(self.syntax_of(doc_id)).word_separators.clone();
         let Some(doc) = self.docs.get(doc_id) else {
             return;
         };
@@ -2848,7 +2848,7 @@ impl AppState {
         let goes_on = item.goes_on && !past;
         let extra = item.extra.clone();
         let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_for(self.syntax_of(doc_id)).word_separators.clone();
         let Some(document) = self.docs.get(doc_id) else {
             return;
         };
@@ -3385,7 +3385,7 @@ impl AppState {
     /// the text the hint follows.
     fn keep_hints(&mut self, ask: &PendingAsk, hints: Vec<crate::workers::lsp::Hint>) {
         let Some(doc) = self.docs.get(ask.doc) else { return };
-        let separators = &self.settings().word_separators;
+        let separators = &self.settings_for(doc.syntax.as_deref()).word_separators;
         let kept = hints
             .into_iter()
             .map(|hint| {

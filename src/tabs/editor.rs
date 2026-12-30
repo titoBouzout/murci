@@ -431,7 +431,7 @@ fn draw(
     // settings everywhere it has not. Read once: it is asked for all over the
     // layout, and a view that never toggled anything must follow a default
     // that moves while it is on screen.
-    let wraps = view.prefs.word_wrap(state.settings(), state.syntax_of(view.doc));
+    let wraps = view.prefs.word_wrap(state.settings_for(state.syntax_of(view.doc)));
 
     let metrics = &theme.metrics;
     let font = FontId::monospace(state.settings().font_size);
@@ -464,8 +464,8 @@ fn draw(
     // that never had a chrome to begin with — a hover popup. Numbers can go
     // while the strip stays: what is left is the band that says which lines
     // the carets are on, which is the smallest thing the gutter is for.
-    let has_gutter = chrome.gutter && view.prefs.show_gutter(state.settings(), state.syntax_of(view.doc));
-    let numbers = has_gutter && view.prefs.show_line_numbers(state.settings(), state.syntax_of(view.doc));
+    let has_gutter = chrome.gutter && view.prefs.show_gutter(state.settings_for(state.syntax_of(view.doc)));
+    let numbers = has_gutter && view.prefs.show_line_numbers(state.settings_for(state.syntax_of(view.doc)));
     // The column the fold arrows live in, between the numbers and the text —
     // the side of the gutter the blocks they open are on. It is part of the
     // gutter, so a click in it is a click on a line and not on a character.
@@ -477,7 +477,7 @@ fn draw(
     // Sized off the code, not off a number of points: the gutter is read
     // beside the line numbers, so a mark the size of a digit at one font size
     // has to be the size of a digit at every other one.
-    let fold_w = if has_gutter && view.prefs.folding(state.settings(), state.syntax_of(view.doc)) {
+    let fold_w = if has_gutter && view.prefs.folding(state.settings_for(state.syntax_of(view.doc))) {
         metrics.fold_scale * state.settings().font_size
     } else {
         0.0
@@ -487,7 +487,7 @@ fn draw(
     // read down the edge of the window as a shape — where the problems are —
     // and a mark that moved with the width of the line number would not be a
     // column at all. Zero takes it away with the preference.
-    let diag_w = if has_gutter && state.settings().gutter_diagnostics {
+    let diag_w = if has_gutter && state.settings_for(doc.syntax.as_deref()).gutter_diagnostics {
         metrics.diagnostic_scale * state.settings().font_size
     } else {
         0.0
@@ -606,7 +606,7 @@ fn draw(
     // which that bound does not count, turn out to bring one.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
-    let minimap = (view.prefs.minimap(state.settings(), state.syntax_of(view.doc)) && chrome.minimap)
+    let minimap = (view.prefs.minimap(state.settings_for(state.syntax_of(view.doc))) && chrome.minimap)
         .then_some(state.metrics().minimap_width);
     // Room after the last line is for a window you are *writing* in — it puts
     // the line you are working on up where you can see it. A popup is an answer
@@ -614,7 +614,7 @@ fn draw(
     // that scrolls away to nothing in the hand. `AppState` already refuses it
     // when it clamps a scroll; this is the same answer where the bound is
     // *worked out*, so the wheel, the rail and the clamp agree.
-    let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
+    let past_end = state.settings_for(doc.syntax.as_deref()).scroll_past_end && !state.is_popup(tab);
     let bound_rows = scroll_bound_rows(rows_fit, past_end);
     let coarse = visible_count.saturating_sub(bound_rows) as f64;
     // The minimap and the bar are two strips, not two spellings of one: with
@@ -623,7 +623,7 @@ fn draw(
     // the desktop puts it, and the diagram is beside it rather than under it.
     // Without a minimap the bar is all there is, which is the only thing that
     // can say the document is longer than the window.
-    let with_bar = minimap.is_none() || state.settings().minimap_scrollbar;
+    let with_bar = minimap.is_none() || state.settings_for(doc.syntax.as_deref()).minimap_scrollbar;
     // Both strips at a given scroll bound. The bar's own existence — is there
     // anything to scroll — is `Rail::layout`'s answer, and the map is inset by
     // whatever the bar took.
@@ -745,7 +745,7 @@ fn draw(
         visible_rows,
         wrap,
         scroll_x + view_cols,
-        view.prefs.show_whitespace(state.settings(), state.syntax_of(view.doc)),
+        view.prefs.show_whitespace(state.settings_for(state.syntax_of(view.doc))),
     );
 
     // The lines this frame will read colours for: the rows of text, and the
@@ -880,7 +880,7 @@ fn draw(
     let banding = if state.is_popup(tab) {
         state.settings().popup_current_line
     } else {
-        view.prefs.current_line(state.settings(), state.syntax_of(view.doc))
+        view.prefs.current_line(state.settings_for(state.syntax_of(view.doc)))
     };
 
     // The brackets to mark: the one each caret is touching, and the one that
@@ -896,7 +896,7 @@ fn draw(
     // Each is a walk of up to `match_scan_limit` characters, and nothing it
     // reads has moved while the carets and the text have not: a blinking caret
     // must not cost one a frame.
-    let settings = state.settings();
+    let settings = state.settings_for(doc.syntax.as_deref());
     let near: Vec<usize> = match cx.is_active_tab {
         true => matching_carets(carets, layout.span(), settings.match_scan_limit).map(|c| c.cursor).collect(),
         false => Vec::new(),
@@ -946,9 +946,9 @@ fn draw(
     //
     // Never more than half the view, so a short one still shows its text.
     let sticky_most = match chrome.gutter
-        && view.prefs.sticky_headers(state.settings(), state.syntax_of(view.doc))
+        && view.prefs.sticky_headers(state.settings_for(state.syntax_of(view.doc)))
     {
-        true => view.prefs.sticky_header_lines(state.settings(), state.syntax_of(view.doc)).min(rows_fit / 2),
+        true => view.prefs.sticky_header_lines(state.settings_for(state.syntax_of(view.doc))).min(rows_fit / 2),
         false => 0,
     };
     let sticky: Vec<usize> = match sticky_most {
@@ -976,7 +976,7 @@ fn draw(
         && ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
         && state.win().pane == crate::state::window::Pane::Editor
         && ui.memory(|mem| mem.focused()).is_none_or(|id| id == response.id);
-    let shows_changes = !doc.against.is_same() && view.prefs.show_changes(state.settings(), state.syntax_of(view.doc));
+    let shows_changes = !doc.against.is_same() && view.prefs.show_changes(state.settings_for(state.syntax_of(view.doc)));
     let page = Page {
         state,
         theme,
@@ -1068,7 +1068,7 @@ fn draw(
             state.tab_width(doc),
             carets,
             banding,
-            state.settings().minimap_border,
+            state.settings_for(doc.syntax.as_deref()).minimap_border,
             doc.highlights.get().and_then(|h| h.palette(state.scheme().key)),
         );
     }
@@ -1116,7 +1116,7 @@ fn draw(
         if handle.hovered() || handle.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
-        let most = view.prefs.sticky_header_lines(state.settings(), state.syntax_of(view.doc));
+        let most = view.prefs.sticky_header_lines(state.settings_for(state.syntax_of(view.doc)));
         let began = handle.id.with("began");
         if handle.drag_started_by(egui::PointerButton::Primary) {
             ui.data_mut(|d| d.insert_temp(began, (sticky.len(), most)));
@@ -1687,15 +1687,15 @@ impl Page<'_> {
     /// the folded blocks are marked, at most one a row.
     fn rows(&self, marks: &Marks) -> Vec<(Rect, usize)> {
         let Page { state, scheme, g, view, doc, layout, m, font, painter, carets, highlights, rect, gutter_edge, row_h, char_w, top, frac, lead, scroll_x, tab_width, has_keyboard, .. } = *self;
-        let guides = view.prefs.indent_guides(state.settings(), state.syntax_of(view.doc)).then(|| indents(layout));
+        let guides = view.prefs.indent_guides(state.settings_for(state.syntax_of(view.doc))).then(|| indents(layout));
         let tab_stop = tab_width.max(1) as u32;
         let active = guides.as_deref().map(|guides| active_guides(layout, guides, carets, tab_stop)).unwrap_or_default();
-        let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
-        let hints: &[(usize, String)] = match view.prefs.inlay_hints(settings, syntax) {
+        let settings = state.settings_for(state.syntax_of(view.doc));
+        let hints: &[(usize, String)] = match view.prefs.inlay_hints(settings) {
             true => &view.hints,
             false => &[],
         };
-        let meant: &[Meant] = match view.prefs.semantic_colors(settings, syntax) {
+        let meant: &[Meant] = match view.prefs.semantic_colors(settings) {
             true => &view.meant,
             false => &[],
         };
@@ -2290,7 +2290,7 @@ impl Page<'_> {
             rect.max,
         ));
         let ruled = painter.with_clip_rect(text_area);
-        let rulers = &state.settings().rulers;
+        let rulers = &state.settings_for(doc.syntax.as_deref()).rulers;
         let of_project = doc.config.max_line_length.filter(|col| !rulers.contains(col));
         for col in rulers.iter().copied().chain(of_project) {
             let x = (m.text_x0 + col as f32 * char_w).round() + 0.5;
@@ -3253,7 +3253,7 @@ impl Page<'_> {
     // click near an edge leaves the text exactly where the user aimed at it;
     // bounded by half of what the headers can leave clear, because a margin that
     // reaches both edges at once would have no scroll that satisfies it.
-    let margin = state.settings().scroll_off.min(rows.saturating_sub(1 + most) / 2);
+    let margin = state.settings_for(doc.syntax.as_deref()).scroll_off.min(rows.saturating_sub(1 + most) / 2);
     // The caret's visual row, counted from the top edge of the text. `None` is
     // a caret that was not laid out at all — above the first row or past the
     // last — and `frac` is what the top row is scrolled up by, so a row half
@@ -3917,7 +3917,7 @@ fn decoration_watch(
     if state.is_popup(tab) || doc.path.is_none() {
         return Vec::new();
     }
-    let (settings, syntax) = (state.settings(), state.syntax_of(view.doc));
+    let settings = state.settings_for(state.syntax_of(view.doc));
     let block = rows_fit.max(1);
     let about: About = (doc.version, (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
     let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
@@ -3925,9 +3925,9 @@ fn decoration_watch(
     let whole: About = (about.0, about.1, 0, 0);
     let able = state.able(tab);
     let wanted = [
-        (Ask::Hints, view.prefs.inlay_hints(settings, syntax), about, DECORATION_REST),
-        (Ask::Tokens, view.prefs.semantic_colors(settings, syntax), about, DECORATION_REST),
-        (Ask::Blocks, able.is_some_and(|able| able.blocks) && view.prefs.folding(settings, syntax), whole, WHOLE_FILE_REST),
+        (Ask::Hints, view.prefs.inlay_hints(settings), about, DECORATION_REST),
+        (Ask::Tokens, view.prefs.semantic_colors(settings), about, DECORATION_REST),
+        (Ask::Blocks, able.is_some_and(|able| able.blocks) && view.prefs.folding(settings), whole, WHOLE_FILE_REST),
         (Ask::Colors, able.is_some_and(|able| able.colors) && settings.color_preview, whole, WHOLE_FILE_REST),
     ];
     let mut actions = Vec::new();
@@ -7307,7 +7307,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let at = |rows: f32| Pos2::new(400.0, line + rows * row_h);
-        let resolved = |state: &crate::state::AppState| state.views[&tab].prefs.sticky_header_lines(state.settings(), None);
+        let resolved = |state: &crate::state::AppState| state.views[&tab].prefs.sticky_header_lines(state.settings());
         frame(&mut state, vec![egui::Event::PointerMoved(at(0.0))]);
         frame(&mut state, vec![button(at(0.0), true)]);
         // And back to where it began, which is what it was.

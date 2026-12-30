@@ -26,7 +26,7 @@ impl AppState {
 
     /// What a keystroke or a save may do by itself in this file.
     pub(super) fn auto_edits(&self, doc: &document::Document) -> AutoEdits {
-        let auto = self.settings().auto_edits(doc.syntax.as_deref());
+        let auto = self.settings_for(doc.syntax.as_deref()).auto_edits();
         let config = self.config_of(doc);
         AutoEdits {
             trim: config.and_then(|config| config.trim).unwrap_or(auto.trim),

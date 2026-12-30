@@ -285,7 +285,7 @@ impl AppState {
     /// status line, once, here, and then there is nothing to look for.
     pub(super) fn buffer_search(&mut self, view: TabId) -> Option<needle::Search> {
         let query = self.buffer_query(view)?;
-        match query.search(&self.settings().word_separators) {
+        match query.search(&self.settings_in(view).word_separators) {
             Ok(search) => Some(search),
             Err(err) => {
                 self.set_status(format!("not a pattern: {err}"));
@@ -537,7 +537,7 @@ impl AppState {
     /// five calls to one function all step to their own next occurrence, and
     /// the primary stays the primary so the view still follows one place.
     pub(super) fn find_step(&mut self, view: TabId, forward: bool, w: &Workers) {
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         let asked = self.buffer_query(view).is_some();
         let from_row = match asked {
             true => self.buffer_search(view),
@@ -615,7 +615,7 @@ impl AppState {
     }
 
     pub(super) fn select_occurrence(&mut self, view: TabId, mode: Occurrence, w: &Workers) {
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         self.find_carets(view, w, move |text, editor| {
             occurrences(text, editor, mode, &separators).map(|(carets, whole_word)| Ok(Landing::Gather(carets, whole_word)))
         });
@@ -624,7 +624,7 @@ impl AppState {
     /// Select the next place `text` is written after the caret the view follows,
     /// wrapping, whatever its case: it is one place to go to and look at.
     pub(super) fn find_in_view(&mut self, view: TabId, text: &str, w: &Workers) {
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         let wanted = text.to_string();
         self.find_carets(view, w, move |text, editor| {
             let needle = needle::Needle::new(&wanted, false, false, &separators);
@@ -864,7 +864,7 @@ impl AppState {
         let Some(doc) = self.docs.get(editor.doc) else {
             return false;
         };
-        let (query, separators) = (buffer.query(shelf.query()), &self.settings().word_separators);
+        let (query, separators) = (buffer.query(shelf.query()), &self.settings_in(view).word_separators);
         let answered = !editor.matches.is_stale(doc.version)
             && editor.matches.get().is_some_and(|m| m.asks(&query, separators));
         let from = self.seek_from(view);
@@ -888,7 +888,7 @@ impl AppState {
         let Some(query) = self.buffer_query(view) else {
             return;
         };
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         let from = self.seek_from(view);
         let Some(editor) = self.views.get(&view) else {
             return;
@@ -932,7 +932,7 @@ impl AppState {
         if found.at.is_empty() {
             // A pattern that does not compile finds nothing, and has already
             // said why; "no match" would say something else.
-            let broken = found.query.pattern(&self.settings().word_separators).is_err();
+            let broken = found.query.pattern(&self.settings_in(view).word_separators).is_err();
             if !broken {
                 self.set_status("no match");
             }
@@ -1053,7 +1053,7 @@ impl AppState {
                 let Some(query) = self.buffer_query(view) else {
                     return;
                 };
-                if !matches.asks(&query, &self.settings().word_separators) {
+                if !matches.asks(&query, &self.settings_in(view).word_separators) {
                     return;
                 }
                 if let Some(editor) = self.views.get_mut(&view) {

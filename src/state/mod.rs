@@ -63,7 +63,7 @@ use crate::tabs::editor::{Chrome, EditorTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
-use crate::user::settings::{Settings, FONT_SIZE, ZOOM};
+use crate::user::settings::{Preferences, Settings, FONT_SIZE, ZOOM};
 use crate::user::colors::Shade;
 use crate::user::color_scheme::ColorScheme;
 
@@ -732,7 +732,7 @@ pub struct AppState {
     /// second opinion about the editor. What genuinely belongs to one view of
     /// one file (word wrap, the minimap, the gutter) is not here at all: it is
     /// `EditorView::prefs`, where `None` means "whatever this says".
-    pub settings: Settings,
+    pub settings: Preferences,
     /// How it is dressed: the geometry from `theme.json` and the interface's
     /// colours from `colors.json`.
     pub theme: Theme,
@@ -1486,7 +1486,7 @@ impl Default for AppState {
             formats: HashMap::new(),
             format_complaints: std::collections::HashSet::new(),
             user_marks: HashMap::new(),
-            settings: Settings::default(),
+            settings: Preferences::default(),
             settings_known: Settings::default(),
             shown_told: HashMap::new(),
             warm_told: Vec::new(),
@@ -1579,33 +1579,32 @@ impl AppState {
         &self.settings
     }
 
-    /// Whether this file indents with tabs, both answers put together: what
-    /// the file itself said or the user chose, and — for a file with nothing
-    /// indented in it yet — what the language says (`indent_by_syntax`).
+    /// The settings a file of this syntax goes by: every one with a document in
+    /// hand is read here (`by_syntax`).
+    pub fn settings_for(&self, syntax: Option<&str>) -> &Settings {
+        self.settings.of(syntax)
+    }
+
+    /// The same, for the file in this view.
+    pub fn settings_in(&self, view: TabId) -> &Settings {
+        self.settings_for(self.doc_of(view).and_then(|doc| doc.syntax.as_deref()))
+    }
+
+    /// Whether this file indents with tabs: what the file itself said or the
+    /// user chose, and else what the settings of its syntax say.
     ///
     /// The one place the two meet, so nothing else has to know there are two.
-    /// Spaces where neither has an opinion, which is what the editor has always
-    /// done.
     pub fn indent_tabs(&self, doc: &Document) -> bool {
         self.indent_said(doc)
             .tabs
-            .or_else(|| self.settings().indent_of(doc.syntax.as_deref()).tabs)
-            .unwrap_or(false)
+            .unwrap_or_else(|| self.settings_for(doc.syntax.as_deref()).indent_with_tabs)
     }
 
     /// How wide a tab is drawn in this document, and how many spaces one step in
-    /// is: what the file itself said or the user chose, else the language's
-    /// answer where it has one, and the editor's otherwise.
+    /// is: what the file itself said or the user chose, and else what the
+    /// settings of its syntax say.
     pub fn tab_width(&self, doc: &Document) -> usize {
-        self.indent_said(doc).width.unwrap_or_else(|| self.settings().tab_width_for(doc.syntax.as_deref()))
-    }
-
-    /// Drop a language's entry once it says nothing: an empty one in the file
-    /// is a line saying a language has an opinion, and it does not.
-    fn forget_empty_indent(&mut self, syntax: &str) {
-        if self.settings().indent_of(Some(syntax)).is_empty() {
-            self.settings_mut().indent_by_syntax.remove(syntax);
-        }
+        self.indent_said(doc).width.unwrap_or_else(|| self.settings_for(doc.syntax.as_deref()).tab_width)
     }
 
     /// The colours the editor draws with.
@@ -1917,7 +1916,7 @@ impl AppState {
     }
 
     fn grow_selection(&mut self, view: TabId) {
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(view).word_separators.clone();
         let Some(v) = self.views.get(&view) else { return };
         let Some(doc) = self.docs.get(v.doc) else { return };
         let tab_width = self.tab_width(doc);
@@ -3048,6 +3047,7 @@ impl AppState {
             Action::UserFoldersMade => w.fs.rewatch(),
             Action::OpenSettings => self.open_settings(),
             Action::SetSetting { group, name, value } => self.set_setting(group, name, value, w),
+            Action::SetSettingIn { syntax, name, value } => self.set_setting_in(syntax, name, value),
             Action::ResetSettings { group } => self.reset_settings(group, w),
             Action::CloseSettings { keep } => self.close_settings(keep, w),
             Action::FoldersChanged(folders) => self.folders_changed(folders, w),
@@ -3448,16 +3448,15 @@ impl AppState {
             Action::SetSyntax(name) => self.set_syntax(name, w),
             Action::PinSyntax(name) => self.pin_syntax(name, w),
             Action::ToggleSyntaxWrap(syntax) => {
-                self.toggle_syntax_pref(syntax, |p| &mut p.word_wrap, session::ViewPrefs::word_wrap, "wrap")
+                self.toggle_syntax_pref(syntax, "word_wrap", "wrap")
             }
             Action::ToggleSyntaxStickyHeaders(syntax) => {
-                self.toggle_syntax_pref(syntax, |p| &mut p.sticky_headers, session::ViewPrefs::sticky_headers, "pin their headers")
+                self.toggle_syntax_pref(syntax, "sticky_headers", "pin their headers")
             }
             Action::ToggleSyntaxFormat(syntax) => self.toggle_syntax_format(syntax, w),
             Action::ToggleAutoEdit { syntax, setting } => self.toggle_auto_edit(syntax, setting),
             Action::SetSyntaxIndent { syntax, tabs } => {
-                self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().tabs = tabs;
-                self.forget_empty_indent(&syntax);
+                self.settings_mut().say_in(&syntax, "indent_with_tabs", tabs.map(Into::into));
                 self.set_status(match tabs {
                     Some(true) => format!("{syntax} files indent with tabs"),
                     Some(false) => format!("{syntax} files indent with spaces"),
@@ -3465,9 +3464,7 @@ impl AppState {
                 });
             }
             Action::SetSyntaxTabWidth { syntax, width } => {
-                self.settings_mut().indent_by_syntax.entry(syntax.clone()).or_default().width =
-                    width.map(|width| width.clamp(1, 16));
-                self.forget_empty_indent(&syntax);
+                self.settings_mut().say_in(&syntax, "tab_width", width.map(|width| width.clamp(1, 16).into()));
                 self.set_status(match width {
                     Some(width) => format!("a tab is {width} columns in {syntax} files"),
                     None => format!("a tab in {syntax} files is as wide as anywhere else"),
@@ -3932,9 +3929,12 @@ impl AppState {
             }
             Action::SetTabWidth { view, width } => {
                 let width = width.clamp(1, 16);
-                // A file that says its own width is the one this is about.
+                // A file that says its own width, or whose syntax does, is the one this is about.
                 let doc = view.and_then(|view| self.views.get(&view)).map(|view| view.doc);
-                let doc = doc.filter(|doc| self.docs.get(*doc).is_some_and(|doc| self.indent_said(doc).width.is_some()));
+                let doc = doc.filter(|doc| self.docs.get(*doc).is_some_and(|doc| {
+                    let of_syntax = doc.syntax.as_deref().and_then(|syntax| self.settings().said_in(syntax, "tab_width"));
+                    self.indent_said(doc).width.is_some() || of_syntax.is_some()
+                }));
                 match doc.and_then(|doc| self.docs.get_mut(doc)) {
                     Some(doc) => doc.chosen.indent.width = Some(width),
                     None => self.settings_mut().tab_width = width,
@@ -4364,13 +4364,12 @@ impl AppState {
     fn toggle_pref(
         &mut self,
         pick: fn(&mut crate::user::session::ViewPrefs) -> &mut Option<bool>,
-        resolve: fn(&crate::user::session::ViewPrefs, &Settings, Option<&str>) -> bool,
+        resolve: fn(&crate::user::session::ViewPrefs, &Settings) -> bool,
         name: &str,
     ) -> Option<(TabId, bool)> {
         let id = self.focus()?;
         // What this view would draw with nothing said: its syntax's answer, else the settings'.
-        let syntax = self.views.get(&id).and_then(|v| self.syntax_of(v.doc));
-        let default = resolve(&Default::default(), self.settings(), syntax);
+        let default = resolve(&Default::default(), self.settings_in(id));
         let said = pick(&mut self.views.get_mut(&id)?.prefs);
         let on = !said.unwrap_or(default);
         *said = crate::user::session::opinion(on, default);
@@ -4380,8 +4379,7 @@ impl AppState {
 
     /// The view's own, like a toggle: the settings are not touched.
     fn set_sticky_header_lines(&mut self, id: TabId, lines: usize) {
-        let syntax = self.views.get(&id).and_then(|view| self.syntax_of(view.doc));
-        let default = session::ViewPrefs::default().sticky_header_lines(self.settings(), syntax);
+        let default = session::ViewPrefs::default().sticky_header_lines(self.settings_in(id));
         let Some(view) = self.views.get_mut(&id) else { return };
         view.prefs.sticky_header_lines = session::opinion(lines, default);
         self.set_status(format!("sticky headers: up to {lines} {}", if lines == 1 { "line" } else { "lines" }));
@@ -6515,7 +6513,7 @@ impl AppState {
         let Some(width) = self.wrap_width(view) else {
             return 0;
         };
-        let past_end = self.settings().scroll_past_end && !self.is_popup(tab);
+        let past_end = self.settings_in(tab).scroll_past_end && !self.is_popup(tab);
         let fits = crate::tabs::editor::scroll_bound_rows(view.rows, past_end);
         crate::tabs::editor::tail_row(doc, &view.folds, self.tab_width(doc), width, fits, max_line)
     }
@@ -6538,7 +6536,7 @@ impl AppState {
     /// The width the widget last wrapped this view at, while it wraps: with
     /// wrap off a line is a row, and nothing about rows needs a width.
     fn wrap_width(&self, view: &EditorView) -> Option<usize> {
-        (view.prefs.word_wrap(self.settings(), self.syntax_of(view.doc)) && view.cols > 0).then_some(view.cols)
+        (view.prefs.word_wrap(self.settings_for(self.syntax_of(view.doc))) && view.cols > 0).then_some(view.cols)
     }
 
     /// The furthest first-line a view may scroll to.
@@ -6574,7 +6572,7 @@ impl AppState {
         // room to scroll past it is room to scroll the answer off the top and
         // be left looking at an empty box. The preference is about a document
         // you are typing in, and a popup is something you are reading.
-        let past_end = self.settings().scroll_past_end && !self.is_popup(tab);
+        let past_end = self.settings_in(tab).scroll_past_end && !self.is_popup(tab);
         // What the widget measured, when it has: only it knows where the text
         // wraps, and a wrapped line is several rows, so stopping a window's
         // worth of *lines* from the end would leave the last one below the
@@ -6676,7 +6674,7 @@ impl AppState {
             .filter(|id| {
                 self.views
                     .get(id)
-                    .is_some_and(|view| !view.prefs.folding(self.settings(), self.syntax_of(view.doc)))
+                    .is_some_and(|view| !view.prefs.folding(self.settings_for(self.syntax_of(view.doc))))
             })
             .collect();
         for id in off {
@@ -6806,7 +6804,7 @@ impl AppState {
         let folds = self
             .views
             .get(&tab)
-            .is_some_and(|view| view.prefs.folding(self.settings(), self.syntax_of(view.doc)));
+            .is_some_and(|view| view.prefs.folding(self.settings_for(self.syntax_of(view.doc))));
         if !folds {
             return;
         }
@@ -6947,7 +6945,7 @@ impl AppState {
         // different number, so it is not the one to carry across here.
         let tab_width = self.tab_width(doc);
         let column = crate::tabs::editor::column_at(doc, tab_width, line, edge.cursor - doc.text.line_to_char(line));
-        let goal = match view.prefs.word_wrap(self.settings(), self.syntax_of(view.doc)) {
+        let goal = match view.prefs.word_wrap(self.settings_for(self.syntax_of(view.doc))) {
             true => column,
             false => edge.goal_col.unwrap_or(column),
         };

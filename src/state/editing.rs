@@ -360,7 +360,7 @@ impl AppState {
             view.carets(),
             &op,
             false,
-            self.settings().match_scan_limit,
+            self.settings_for(doc.syntax.as_deref()).match_scan_limit,
         );
         let len = doc.text.len_chars();
         let mut budget = LINES;
@@ -433,7 +433,7 @@ impl AppState {
         };
         let op = match &op {
             EditOp::Paste(text) => {
-                let indented = asked.unwrap_or(self.settings().paste_indents);
+                let indented = asked.unwrap_or(self.settings_in(tab).paste_indents);
                 match self.copied_for(tab, text) {
                     Some(copied) => EditOp::PasteCopied { copied, indented },
                     None if indented => EditOp::PasteIndented(text.clone()),
@@ -503,15 +503,13 @@ impl AppState {
             .get(doc_id)
             .map_or_else(|| self.settings().tab_width, |doc| self.tab_width(doc));
         let tags = TagEdits {
-            close: self.settings().auto_close_tags,
-            scan: self.settings().match_scan_limit,
+            close: self.settings_in(tab).auto_close_tags,
+            scan: self.settings_in(tab).match_scan_limit,
         };
-        let separators = self.settings().word_separators.clone();
+        let separators = self.settings_in(tab).word_separators.clone();
         let separators = separators.as_str();
-        // What a keystroke here may do by itself, asked once: the switches and
-        // the languages they have been turned off in, resolved against the
-        // syntax the colourer reported for this document. A document with no
-        // colours yet has no name to look up and gets the switches alone.
+        // What a keystroke here may do by itself, asked once, of the syntax the
+        // colourer reported. A document with no colours yet has none.
         let Some(auto) = self.docs.get(doc_id).map(|doc| self.auto_edits(doc)) else { return };
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
         let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
@@ -656,7 +654,7 @@ impl AppState {
     /// ended, in prose: text that is no code, a comment or a string. An undo step
     /// of its own, which gives the word back.
     fn replace_typed(&mut self, tab: TabId, op: &EditOp, w: &Workers) {
-        if self.text_replacements.is_empty() || !self.settings.text_replacements {
+        if self.text_replacements.is_empty() || !self.settings_in(tab).text_replacements {
             return;
         }
         let ended = match op {
@@ -737,7 +735,7 @@ impl AppState {
             EditOp::Delete | EditOp::DeleteWord { forward: true, .. } => (false, true),
             _ => return Vec::new(),
         };
-        let settings = self.settings();
+        let settings = self.settings_in(tab);
         let Some(view) = self.views.get(&tab).filter(|_| settings.rename_tags) else { return Vec::new() };
         let Some(doc) = self.docs.get(view.doc).filter(|doc| !doc.read_only && doc.linked.is_none()) else { return Vec::new() };
         let known = view.renaming.as_ref().filter(|(version, _)| *version == doc.version).map_or(&[][..], |(_, names)| names);
@@ -1240,7 +1238,7 @@ impl AppState {
         // to speak of yet.
         let wrap = view
             .prefs
-            .word_wrap(self.settings(), doc.syntax.as_deref())
+            .word_wrap(self.settings_for(doc.syntax.as_deref()))
             .then_some(view.cols)
             .filter(|cols| *cols > 0);
         let tab_width = self.tab_width(doc);
@@ -1272,7 +1270,7 @@ impl AppState {
                     motion,
                     wrap,
                     tab_width,
-                    &self.settings.word_separators,
+                    &self.settings_for(doc.syntax.as_deref()).word_separators,
                 );
                 Caret {
                     cursor: pos,
