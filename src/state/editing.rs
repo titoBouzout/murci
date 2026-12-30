@@ -742,16 +742,15 @@ impl AppState {
         let Some(doc) = self.docs.get(view.doc).filter(|doc| !doc.read_only && doc.linked.is_none()) else { return Vec::new() };
         let known = view.renaming.as_ref().filter(|(version, _)| *version == doc.version).map_or(&[][..], |(_, names)| names);
         let carets = view.carets();
+        // Each name with the other of its pair, in the order they are written.
+        let mut known: Vec<tab::TagNames> = known.iter().flat_map(|&(here, there)| [(here, there), (there, here)]).collect();
+        known.sort_unstable();
         // Each with whether every caret in it stays in it.
         let mut names: Vec<(tab::TagNames, bool)> = Vec::new();
         for caret in carets {
             let (from, to) = caret.range();
             let holds = |(start, end): (usize, usize)| start <= from && to <= end;
-            let either = known.iter().find_map(|&(here, there)| match (holds(here), holds(there)) {
-                (true, _) => Some((here, there)),
-                (_, true) => Some((there, here)),
-                _ => None,
-            });
+            let either = known[..known.partition_point(|(here, _)| here.0 <= from)].last().copied().filter(|(here, _)| holds(*here));
             let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, settings.match_scan_limit, &|at| doc.place_of(at)));
             let Some((here, there)) = pair.filter(|(here, _)| holds(*here)) else { continue };
             // With nothing selected, what goes is beside the caret.
@@ -759,7 +758,7 @@ impl AppState {
             let outside = bare && (before && from == here.0 || after && to == here.1);
             // Carets are sorted and disjoint, so the first to reach it decides.
             let reached = carets.get(carets.partition_point(|c| c.range().1 < there.0)).is_some_and(|c| c.range().0 <= there.1);
-            match names.iter_mut().find(|((had, _), _)| *had == here) {
+            match names.last_mut().filter(|((had, _), _)| *had == here) {
                 Some((_, stays)) => *stays &= !outside,
                 None => names.push(((here, there), !outside && !reached)),
             }

@@ -440,7 +440,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             state,
             &response,
             MenuId::Tab,
-            state.win().tab_target(index),
+            || state.win().tab_target(index),
             asked,
             &mut actions,
         );
@@ -596,7 +596,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // rather than a tab index: nothing here was pointed at, so every entry
         // falls back to the active tab, and the ones that need a tab when
         // there is none take themselves out.
-        super::context_menu::attach(state, &response, MenuId::Tab, Target::None, None, &mut actions);
+        super::context_menu::attach(state, &response, MenuId::Tab, || Target::None, None, &mut actions);
     }
 
     // Commands, so a chord and the palette reach the same slide.

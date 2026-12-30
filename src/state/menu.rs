@@ -50,7 +50,7 @@ impl AppState {
         };
         let in_conflict = view.and_then(|view| Some((view, self.docs.get(view.doc)?))).is_some_and(|(view, doc)| {
             let line = |caret: &Caret| doc.text.char_to_line(caret.cursor.min(doc.len_chars()));
-            view.carets().iter().any(|caret| conflict::block_at(&doc.text, line(caret)).is_some())
+            conflict::is_any_inside(&doc.text, view.carets().iter().map(line))
         });
         if is_about_git
             && let Some(Action::GitRun { op, paths, .. }) = Command::Git(Op::Status).to_action_for(self, &target)

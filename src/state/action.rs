@@ -942,6 +942,8 @@ pub enum Action {
     /// more letter of the last, which is what makes pressing the same key again
     /// step to the next match instead of finding the same row.
     TreeSeek { prefix: String, restart: bool },
+    /// What was looked for through a text too big to do it in a frame.
+    CaretsFound { view: TabId, version: u64, was: Vec<super::tab::Caret>, found: Result<super::file_search::Landing, String> },
     /// What the keyboard's modifiers are, as the frame loop read them. Applied
     /// once a pass, before anything is drawn, and only when they changed: a
     /// command that means a second thing while Shift is down — copy the whole

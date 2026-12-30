@@ -393,6 +393,65 @@ pub struct Row {
     pub root: usize,
 }
 
+/// The rows under one of them, as they are asked for. Where it is in each folder
+/// is kept, so a step costs the step and not the folder.
+struct Below<'a> {
+    tree: &'a FileTree,
+    cache: &'a TreeCache,
+    at: Place,
+    /// The place among the roots of the one `at` is under.
+    root: Option<usize>,
+    /// The folders `at` is in, outermost first, and which entry it is in or is.
+    inside: Vec<(PathBuf, Option<usize>)>,
+}
+
+impl<'a> Below<'a> {
+    fn of(tree: &'a FileTree, cache: &'a TreeCache, at: Place) -> Below<'a> {
+        let mut inside = Vec::new();
+        let mut path = at.path.as_path();
+        let mut root = tree.roots.iter().position(|root| *root == at.root);
+        while path != at.root {
+            let Some(parent) = path.parent() else {
+                root = None;
+                break;
+            };
+            let index = cache.listing(parent).and_then(|listing| listing.entries.iter().position(|entry| entry.path == path));
+            inside.push((parent.to_path_buf(), index));
+            path = parent;
+        }
+        inside.reverse();
+        Below { tree, cache, at, root, inside }
+    }
+}
+
+impl Iterator for Below<'_> {
+    type Item = Place;
+
+    fn next(&mut self) -> Option<Place> {
+        // Into it first: the row under an open folder is its first child.
+        let first = self.cache.listing(&self.at.path).and_then(|listing| listing.entries.first());
+        if let Some(first) = first.filter(|_| self.tree.is_expanded(&self.at.root, &self.at.path)) {
+            let folder = std::mem::replace(&mut self.at.path, first.path.clone());
+            self.inside.push((folder, Some(0)));
+            return Some(self.at.clone());
+        }
+        // Then along: the next sibling, at whatever level has one.
+        while let Some((folder, index)) = self.inside.last_mut() {
+            let next = index.map(|index| index + 1);
+            if let Some(entry) = next.and_then(|next| self.cache.listing(folder)?.entries.get(next)) {
+                *index = next;
+                self.at.path = entry.path.clone();
+                return Some(self.at.clone());
+            }
+            self.inside.pop();
+        }
+        // And off the bottom of this root into the one below it.
+        self.root = self.root.map(|root| root + 1);
+        self.at = Place::root(self.tree.roots.get(self.root?)?.clone());
+        Some(self.at.clone())
+    }
+}
+
 impl FileTree {
     /// Which row a bare path means, for everything that names one without
     /// having pointed at it: a command, a menu entry, a locate, a session.
@@ -559,24 +618,7 @@ impl FileTree {
     /// the same question by flattening everything open, which is the loop the
     /// first rule is about — a keypress is not a reason to walk a project.
     pub fn next_row(&self, from: &Place, cache: &TreeCache) -> Option<Place> {
-        // Into it first: the row under an open folder is its first child.
-        if self.is_expanded(&from.root, &from.path)
-            && let Some(first) = cache.listing(&from.path).and_then(|l| l.entries.first())
-        {
-            return Some(Place::new(from.root.clone(), &first.path));
-        }
-        // Then along: the next sibling, at whatever level has one.
-        let mut path = from.path.clone();
-        while path != from.root {
-            let parent = path.parent()?.to_path_buf();
-            if let Some(next) = self.sibling(&parent, &path, 1, cache) {
-                return Some(Place::new(from.root.clone(), next));
-            }
-            path = parent;
-        }
-        // And off the bottom of this root into the one below it.
-        let index = self.roots.iter().position(|root| *root == from.root)?;
-        self.roots.get(index + 1).map(|root| Place::root(root.clone()))
+        Below::of(self, cache, from.clone()).next()
     }
 
     /// The row above this one: the previous thing beside it with all of its
@@ -633,35 +675,15 @@ impl FileTree {
         };
         // `from` need not be a row at all — a file deleted under the cursor, a
         // row inside a folder since shut — so the lap is ended by the wrap too.
-        let mut wrapped = false;
-        let mut at = match after {
-            true => match self.next_row(from, cache) {
-                Some(next) => next,
-                None => {
-                    wrapped = true;
-                    self.first_row()?
-                }
-            },
-            false => from.clone(),
-        };
-        // Round the list once and no more: the row started from is the last one
-        // tried, so a prefix only it answers to still finds it.
-        loop {
-            if matches(&at).is_some() {
-                return Some(at);
-            }
-            at = match self.next_row(&at, cache) {
-                Some(next) => next,
-                None if wrapped => return None,
-                None => {
-                    wrapped = true;
-                    self.first_row()?
-                }
-            };
-            if at == *from {
-                return matches(&at).map(|()| at);
-            }
-        }
+        // Once round the list: the row started from is the last one tried, so a
+        // prefix only it answers to still finds it.
+        let top = self.first_row()?;
+        let here = (!after).then(|| from.clone());
+        let on = Below::of(self, cache, from.clone());
+        let round = std::iter::once(top.clone()).chain(Below::of(self, cache, top));
+        let mut is_over = false;
+        let lap = round.take_while(|place| !std::mem::replace(&mut is_over, place == from));
+        here.into_iter().chain(on).chain(lap).find(|place| matches(place).is_some())
     }
 
     /// The row a folder holds this one in, or `None` at a root — what Left
@@ -1726,6 +1748,13 @@ mod tests {
             seek!(at("/p"), "c", true),
             Some(PathBuf::from("/p/Cargo.toml"))
         );
+
+        // Every row there is, once each, from any of them.
+        let rows = |from: &str| Below::of(&tree, &cache, at(from)).map(|place| place.path).collect::<Vec<_>>();
+        let all = rows("/p");
+        for (index, path) in all.iter().enumerate() {
+            assert_eq!(rows(path.to_str().unwrap()), all[index + 1..]);
+        }
 
         // A prefix nothing answers to finds nothing, having tried every row
         // exactly once.

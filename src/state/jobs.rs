@@ -778,12 +778,11 @@ impl AppState {
             s.end_line = s.end_line.min(from);
             s.start_line < s.end_line
         });
-        doc.segments.push(Segment {
-            start_line: from,
-            end_line: doc.len_lines(),
-            language: Language::PlainText,
-                    ..Default::default()
-        });
+        let end_line = doc.len_lines();
+        match doc.segments.last_mut().filter(|last| last.end_line == from && last.language == Language::PlainText) {
+            Some(last) => last.end_line = end_line,
+            None => doc.segments.push(Segment { start_line: from, end_line, language: Language::PlainText, ..Default::default() }),
+        }
         // Follow the output the way a console does — through the caret, which
         // is what the editor already knows how to scroll to.
         let end = doc.len_chars();

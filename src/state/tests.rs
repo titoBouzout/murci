@@ -21476,6 +21476,13 @@ fn a_file_that_is_not_followed_stays_as_it_is() {
     assert_eq!(text(&state, &paths[0]), "one\n");
     let session = state.session();
     assert_eq!(session.tabs.iter().map(|tab| tab.is_held).collect::<Vec<_>>(), [0, 1].map(|at| at == index));
+    // Nor when what changed was lost track of, and everything is looked at.
+    paths.iter().for_each(|path| std::fs::write(path, "lost\n").unwrap());
+    state.apply(Action::FsLostTrack, &w);
+    assert!(pump(&mut state, &w, &rx, |state| text(state, &paths[1]) == "lost\n"));
+    assert_eq!(text(&state, &paths[0]), "one\n");
+    written(&mut state, "two\n");
+    assert!(pump(&mut state, &w, &rx, |state| text(state, &paths[1]) == "two\n"));
     // Asked for, it is read.
     state.apply(Action::ReloadTab(index), &w);
     assert!(pump(&mut state, &w, &rx, |state| text(state, &paths[0]) == "two\n"));
@@ -21489,6 +21496,9 @@ fn a_file_that_is_not_followed_stays_as_it_is() {
     assert!(pump(&mut again, &w, &rx, |state| state.windows()[0].tabs.len() == 2));
     assert!(again.docs[again.doc_by_path(&paths[0]).unwrap()].is_held);
     assert!(!again.docs[again.doc_by_path(&paths[1]).unwrap()].is_held);
+    // Changed by another program under what was typed, it is no question.
+    again.apply(Action::FileDiffers { path: paths[0].clone(), disk: Some(1) }, &w);
+    assert!(again.conflicts.is_empty());
     let _ = crate::workers::delete::dir_all(&root);
 }
 

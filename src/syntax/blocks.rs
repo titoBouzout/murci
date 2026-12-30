@@ -203,18 +203,32 @@ pub fn last_line(text: &Rope, head: usize, end: usize) -> Option<usize> {
     (head + 1..end).rev().find(|line| !is_blank(text, *line))
 }
 
+/// How far in each line of a window starts, in characters; none for a blank one.
+/// Read in one go, since a rope takes longest to find a line.
+pub fn starts(text: &Rope, first: usize, count: usize) -> Vec<Option<u32>> {
+    let start = |line: ropey::RopeSlice<'_>| line.chars().position(|c| !c.is_whitespace()).map(|at| at as u32);
+    text.lines_at(first.min(text.len_lines())).take(count).map(start).collect()
+}
+
 /// The lines of a window that open a block with something in it, ascending.
-pub fn heads(marker: &mut Marker, first: usize, lines: &[Box<[Span]>], stacks: &[Box<[Scope]>], text: &Rope) -> Vec<usize> {
+/// `starts` says where each of them does.
+pub fn heads(marker: &mut Marker, first: usize, lines: &[Box<[Span]>], stacks: &[Box<[Scope]>], text: &Rope, starts: &[Option<u32>]) -> Vec<usize> {
+    let hides = |range: Range<usize>| {
+        range.take(BLANKS).any(|line| match starts.get(line - first) {
+            Some(start) => start.is_some(),
+            None => !is_blank(text, line),
+        })
+    };
     let mut blocks = Blocks::default();
     let mut heads = Vec::new();
     for (line, marks) in marker.read(first, lines, stacks) {
         blocks.read(line, marks, |open| {
-            if hides(text, open.line + 1..line) {
+            if hides(open.line + 1..line) {
                 heads.push(open.line);
             }
         });
     }
-    let below = blocks.iter().map(|open| open.line).filter(|line| hides(text, line + 1..text.len_lines()));
+    let below = blocks.iter().map(|open| open.line).filter(|line| hides(line + 1..text.len_lines()));
     heads.extend(below);
     heads.sort_unstable();
     heads.dedup();

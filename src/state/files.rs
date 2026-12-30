@@ -1709,20 +1709,7 @@ impl AppState {
                 // really changed: what is read *from* it changes with it. The
                 // buffer and the setting are the same file and follow it
                 // together, which is the sixth rule read the other way round.
-                let own = self.own_name(&path).to_path_buf();
-                if let Some(kind) = crate::user::user_file(&own) {
-                    let ours = disk.is_some() && self.user_marks.get(&own).copied() == disk;
-                    if let Some(mark) = disk {
-                        self.user_marks.insert(own, mark);
-                    }
-                    // Our own write reaches the tab — the buffer above followed
-                    // it — and stops there: the settings it holds are already
-                    // what was written, and reading them back would throw away
-                    // everything derived from them to arrive where we are.
-                    if !ours {
-                        self.reload_user_file(kind, w);
-                    }
-                }
+                self.own_file_read(&path, disk, w);
                 // In the window that is showing it, which is not necessarily
                 // the one being typed in.
                 let was = self.window;
@@ -1731,6 +1718,61 @@ impl AppState {
                 }
                 self.set_status(format!("reloaded {}", path.display()));
                 self.window = was;
+    }
+
+    /// Have a file that may have changed read, if whoever shows it follows the
+    /// disk: a buffer, or one of the editor's own files.
+    fn look_again(&self, path: &Path, doc: Option<&Document>, w: &Workers) {
+                    // A write of ours still in flight settles this itself: its
+                    // reply says what the file holds, and reading it half
+                    // written would answer about neither version.
+                    //
+                    // Whether the file is still there is not asked here — that
+                    // is a `stat` per path on the UI thread, and the worker is
+                    // about to open it anyway. A file that has gone answers
+                    // with silence, because `known` says this read came from a
+                    // notification rather than from somebody asking.
+                    if self.is_saving(path) || doc.is_some_and(|doc| doc.is_held) {
+                        return;
+                    }
+                    if doc.is_some_and(|doc| doc.picture.is_some()) {
+                        w.fs.read_picture(path.to_path_buf());
+                        return;
+                    }
+                    // What we last agreed this file held — the buffer's, or,
+                    // for a file of ours with no tab on it, what we last wrote
+                    // or read. The worker answers only if the file has moved
+                    // on from it.
+                    let known = match doc {
+                        Some(d) => d.known(),
+                        None => self.user_marks.get(self.own_name(path)).copied(),
+                    };
+                    // Edited, not dirty: a buffer whose file went away with
+                    // nothing typed into it follows the file when it comes back.
+                    let dirty = doc.is_some_and(|d| d.edited());
+                    let encoding = doc.and_then(|d| d.encoding);
+                    match doc.is_some() && !dirty {
+                        // A buffer with nothing to lose follows what is on
+                        // disk, so the text itself is what is wanted.
+                        true => w.fs.reload_file(path.to_path_buf(), self.reads_binaries(), encoding, doc.map(|d| d.text.clone()), known),
+                        // A buffer that has been edited here, or a file of ours
+                        // with no tab on it: what is wanted is only whether it
+                        // changed. One is a question for the user, the other is
+                        // a re-read of a setting.
+                        false => w.fs.check_file(path.to_path_buf(), self.reads_binaries(), encoding, known),
+                    }
+    }
+
+    /// One of the editor's own files holds this now. What is read from it changes
+    /// with it, unless it is what the editor wrote: reading that back would put
+    /// it over whatever was changed since.
+    fn own_file_read(&mut self, path: &Path, disk: Option<u64>, w: &Workers) {
+        let own = self.own_name(path).to_path_buf();
+        let Some(kind) = crate::user::user_file(&own) else { return };
+        let was = disk.and_then(|mark| self.user_marks.insert(own, mark));
+        if disk.is_none() || was != disk {
+            self.reload_user_file(kind, w);
+        }
     }
 
     /// The worker read the file and it is not what this buffer had —
@@ -1752,21 +1794,9 @@ impl AppState {
                 // window's. The listings are shared, so this is one call per
                 // folder however many windows are showing it.
                 self.list_shown(|_| true, w);
-                let open: Vec<(PathBuf, bool, Option<u64>, Option<encoding::Enc>)> = self
-                    .docs
-                    .values()
-                    .filter_map(|d| Some((d.path.clone()?, d.edited(), d.known(), d.encoding)))
-                    // A write of ours in flight will say what that file holds.
-                    .filter(|(path, _, _, _)| !self.is_saving(path))
-                    .collect();
-                let binaries = self.reads_binaries();
-                for (path, dirty, known, encoding) in open {
-                    match dirty {
-                        false => {
-                            let was = self.text_of(&path);
-                            w.fs.reload_file(path, binaries, encoding, was, known)
-                        }
-                        true => w.fs.check_file(path, binaries, encoding, known),
+                for doc in self.docs.values() {
+                    if let Some(path) = &doc.path {
+                        self.look_again(path, Some(doc), w);
                     }
                 }
                 // And everything in the user folder, which is in force whether or
@@ -1789,24 +1819,12 @@ impl AppState {
                 if self.is_saving(&path) {
                     return;
                 }
-                let own = self.own_name(&path).to_path_buf();
-                if let Some(kind) = crate::user::user_file(&own) {
-                    // Differs from what the *buffer* had, but it may still be
-                    // exactly what the editor wrote a moment ago — a tab open
-                    // on `settings.json` while a chord changed a preference.
-                    // The tab follows the disk either way, below; what must not
-                    // happen is reading the settings back out of our own write.
-                    let ours = disk.is_some() && self.user_marks.get(&own).copied() == disk;
-                    if let Some(mark) = disk {
-                        self.user_marks.insert(own, mark);
-                    }
-                    // The one read of it that reaches this thread, and only on
-                    // a change somebody else made.
-                    if !ours {
-                        self.reload_user_file(kind, w);
-                    }
-                }
+                self.own_file_read(&path, disk, w);
                 let Some(id) = self.doc_by_path(&path) else { return };
+                // Told to stop following it: nobody is asked.
+                if self.docs.get(id).is_some_and(|doc| doc.is_held) {
+                    return;
+                }
                 // It differs, so it is there.
                 let mut is_back = false;
                 if let Some(doc) = self.docs.get_mut(id) {
@@ -2090,52 +2108,13 @@ impl AppState {
                 // was wrong in both directions: a notification delivered late
                 // read our own write back, and a hand edit landing inside the
                 // window was swallowed as if it had been ours.
+                let open = self.docs_by_path();
                 for path in paths.iter().chain(&within) {
-                    let doc = self
-                        .doc_by_path(path)
-                        .and_then(|id| self.docs.get(id).map(|d| (id, d)));
-                    let ours = crate::user::user_file(self.own_name(path)).is_some();
-                    if doc.is_none() && !ours {
+                    let doc = open.get(path.as_path()).copied();
+                    if doc.is_none() && crate::user::user_file(self.own_name(path)).is_none() {
                         continue;
                     }
-                    // A write of ours still in flight settles this itself: its
-                    // reply says what the file holds, and reading it half
-                    // written would answer about neither version.
-                    //
-                    // Whether the file is still there is not asked here — that
-                    // is a `stat` per path on the UI thread, and the worker is
-                    // about to open it anyway. A file that has gone answers
-                    // with silence, because `known` says this read came from a
-                    // notification rather than from somebody asking.
-                    if self.is_saving(path) || doc.is_some_and(|(_, doc)| doc.is_held) {
-                        continue;
-                    }
-                    if doc.is_some_and(|(_, doc)| doc.picture.is_some()) {
-                        w.fs.read_picture(path.clone());
-                        continue;
-                    }
-                    // What we last agreed this file held — the buffer's, or,
-                    // for a file of ours with no tab on it, what we last wrote
-                    // or read. The worker answers only if the file has moved
-                    // on from it.
-                    let known = match doc {
-                        Some((_, d)) => d.known(),
-                        None => self.user_marks.get(self.own_name(path)).copied(),
-                    };
-                    // Edited, not dirty: a buffer whose file went away with
-                    // nothing typed into it follows the file when it comes back.
-                    let dirty = doc.is_some_and(|(_, d)| d.edited());
-                    let encoding = doc.and_then(|(_, d)| d.encoding);
-                    match doc.is_some() && !dirty {
-                        // A buffer with nothing to lose follows what is on
-                        // disk, so the text itself is what is wanted.
-                        true => w.fs.reload_file(path.clone(), self.reads_binaries(), encoding, self.text_of(path), known),
-                        // A buffer that has been edited here, or a file of ours
-                        // with no tab on it: what is wanted is only whether it
-                        // changed. One is a question for the user, the other is
-                        // a re-read of a setting.
-                        false => w.fs.check_file(path.clone(), self.reads_binaries(), encoding, known),
-                    }
+                    self.look_again(path, doc, w);
                 }
                 // Relist only what is actually on screen. A change in a folder
                 // watched for an open file's sake, or remembered as expanded

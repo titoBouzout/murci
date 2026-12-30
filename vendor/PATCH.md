@@ -103,7 +103,9 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    the whole of the behaviour. `enter` accepts `text/uri-list`, asks for copy,
    reads the list and pushes one `HoveredFile` per path; `leave` pushes
    `HoveredFileCancelled`; `drop_performed` reads the list again, pushes
-   `DroppedFile` per path and then `finish`es the offer. Also an empty
+   `DroppedFile` per path and then `finish`es the offer. The paths are handed
+   on as they are written, never resolved on the thread that draws; the X11
+   backend's `dnd.rs` is changed to do the same. Also an empty
    `DataSourceHandler`, because one macro delegates the whole protocol and the
    trait has to exist even though we never offer anything.
 

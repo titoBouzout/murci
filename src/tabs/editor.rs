@@ -7,7 +7,7 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
-use crate::state::AppState;
+use crate::state::{AppState, WORD_REACH};
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
 use crate::state::tab::{Caret, Copied, EditOp, EditorView, Matches, Meant, TabId};
@@ -1431,7 +1431,7 @@ fn draw(
     if let Some(pos) = caret {
         ui.data_mut(|d| d.insert_temp(menu_at, pos));
     }
-    crate::ui::context_menu::attach(state, &response, menu, target, under.map(crate::ui::context_menu::Asked::ByKey), &mut actions);
+    crate::ui::context_menu::attach(state, &response, menu, || target, under.map(crate::ui::context_menu::Asked::ByKey), &mut actions);
 
     // And not while the *sidebar* has the keyboard: the tree's map claims the
     // chords it wants, but a letter is not a chord — held on to here it would
@@ -2920,7 +2920,7 @@ impl Page<'_> {
                     if let Some(action) = command.to_action_for(state, &clicked) {
                         let places = match action {
                             Action::AddCaret { pos, .. } => self.view.taken_away(pos).is_none(),
-                            Action::PlaceCursor { .. } | Action::SelectWord { .. } | Action::SelectLine { .. } | Action::ExtendCursorLines { .. } => true,
+                            Action::PlaceCursor { .. } | Action::ExtendCursor { .. } | Action::SelectWord { .. } | Action::SelectLine { .. } | Action::ExtendCursorLines { .. } => true,
                             _ => false,
                         };
                         ui.data_mut(|d| d.insert_temp(placed, places));
@@ -4272,22 +4272,10 @@ fn glyphs(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, font: &F
     }
 }
 
-/// How far either way a word is read. Nothing longer is a name.
-const WORD_REACH: usize = 1024;
-
 /// The run of identifier characters around a character index; nothing at
 /// `at` when it goes on past `WORD_REACH`, since this is asked every frame.
 pub fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
-    let at = at.min(doc.len_chars());
-    let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
-    let run = |chars: &mut dyn Iterator<Item = char>| chars.take(WORD_REACH + 1).take_while(is_word).count();
-    let mut back = doc.text.chars_at(at);
-    let before = run(&mut std::iter::from_fn(|| back.prev()));
-    let after = run(&mut doc.text.chars_at(at));
-    match before.max(after) > WORD_REACH {
-        true => (at, at),
-        false => (at - before, at + after),
-    }
+    crate::state::run_around(&doc.text, at, WORD_REACH, |c| c.is_alphanumeric() || c == '_')
 }
 
 /// One logical line, laid out for the screen.
@@ -7403,6 +7391,8 @@ mod tests {
             (add, (14, 18), vec![(0, 3), (9, 12), (14, 18)]),
             (egui::Modifiers::NONE, (14, 18), vec![(9, 12)]),
             (unbound, (14, 18), vec![(0, 3), (14, 18)]),
+            // From the caret that was last to where the button goes up.
+            (egui::Modifiers::SHIFT, (14, 14), vec![(0, 3), (12, 14)]),
         ] {
             let (workers, _rx) = crate::workers::Workers::new();
             let ctx = egui::Context::default();
@@ -7411,8 +7401,8 @@ mod tests {
             let tab = state.active_tab_id().unwrap();
             let doc = state.views[&tab].doc;
             state.docs[doc].text = ropey::Rope::from_str("one two three four five\n");
-            let place = |(anchor, cursor)| Caret { anchor, ..Caret::at(cursor) };
-            state.views.get_mut(&tab).unwrap().set_carets(vec![place((0, 3)), place(second)]);
+            let place = |(anchor, cursor), primary| Caret { anchor, primary, ..Caret::at(cursor) };
+            state.views.get_mut(&tab).unwrap().set_carets(vec![place((0, 3), false), place(second, true)]);
             let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
                 let raw = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),

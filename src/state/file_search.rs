@@ -22,6 +22,40 @@ fn origin_of(editor: &EditorView) -> shelf::Origin {
     }
 }
 
+/// The longest text, in characters, looked through without leaving the frame.
+const AT_ONCE: usize = 4 << 20;
+
+/// Where the carets go once what was looked for is found.
+#[derive(Clone, Debug)]
+pub enum Landing {
+    /// The carets of the next, or every, occurrence, and whether whole words are taken.
+    Gather(Vec<Caret>, bool),
+    Step(Vec<Caret>),
+    /// One place, in the middle of the view.
+    Center(usize, usize),
+}
+
+/// Each caret on its next match, or the one before it. From `known`, every match
+/// there is, when that is in hand; otherwise several carets share one walk, and
+/// one costs the distance to its match.
+fn stepped(text: &Rope, carets: &[Caret], search: &needle::Search, known: Option<&[(usize, usize)]>, forward: bool) -> Result<Vec<Caret>, String> {
+    let every: Option<std::borrow::Cow<[(usize, usize)]>> = match known {
+        Some(known) => Some(known.into()),
+        None if carets.len() > 1 => Some(search.every(text, usize::MAX, &|| true).into()),
+        None => None,
+    };
+    let step = |caret: &Caret| {
+        let from = needle::step_from(caret, text.len_chars(), forward, search.pattern.is_of_places());
+        let (anchor, cursor) = match (&every, forward) {
+            (Some(every), _) => needle::step_among(every, from, forward),
+            (None, true) => search.next(text, from, &|| true),
+            (None, false) => search.previous(text, from),
+        }?;
+        Some(Caret { anchor, cursor, goal_col: None, primary: caret.primary })
+    };
+    carets.iter().map(|caret| step(caret).ok_or_else(|| "no match".to_string())).collect()
+}
+
 impl AppState {
     /// Put the find-and-replace row over this view.
     ///
@@ -474,7 +508,8 @@ impl AppState {
     /// when it answers. One caret going on is a look from its end, which is
     /// answered before the list.
     fn waits_for_matches(&mut self, view: TabId, search: &needle::Search, waiting: shelf::Waiting, w: &Workers) -> bool {
-        if !matches!(search.pattern, needle::Pattern::Regex { .. }) || self.find_matches(view).is_some() {
+        let is_quick = !matches!(search.pattern, needle::Pattern::Regex { .. }) && self.doc_of(view).is_none_or(|doc| doc.len_chars() <= AT_ONCE);
+        if is_quick || self.find_matches(view).is_some() {
             return false;
         }
         let is_look = waiting == shelf::Waiting::Step { forward: true }
@@ -512,15 +547,8 @@ impl AppState {
         if asked && from_row.is_none() {
             return;
         }
-        let Some(editor) = self.views.get(&view) else {
-            return;
-        };
-        let Some(doc) = self.docs.get(editor.doc) else {
-            return;
-        };
-        let search = match from_row {
-            Some(search) => search,
-            None => {
+        let Some(search) = from_row else {
+            return self.find_carets(view, w, move |text, editor| {
                 // What the caret is on: the selection when there is one, and
                 // the word it is standing in when there is not. Capitals count
                 // and a word matches whole words — both read off the text
@@ -529,16 +557,17 @@ impl AppState {
                 let primary = editor.primary();
                 let (start, end) = match primary.has_selection() {
                     true => primary.range(),
-                    false => word_at(&doc.text, primary.cursor.min(doc.len_chars()), &separators),
+                    false => word_at(text, primary.cursor.min(text.len_chars()), &separators),
                 };
                 if end <= start {
-                    return;
+                    return None;
                 }
-                let whole_word = word_bounded(&doc.text, start, end, &separators)
-                    && doc.text.slice(start..end).chars().all(|c| is_word_char(c, &separators));
-                let needle = Needle::of(&doc.text, start, end, true, whole_word, &separators);
-                needle::Search::everywhere(needle::Pattern::Plain(needle))
-            }
+                let whole_word = word_bounded(text, start, end, &separators)
+                    && text.slice(start..end).chars().all(|c| is_word_char(c, &separators));
+                let needle = Needle::of(text, start, end, true, whole_word, &separators);
+                let search = needle::Search::everywhere(needle::Pattern::Plain(needle));
+                Some(stepped(text, editor.carets(), &search, None, forward).map(Landing::Step))
+            });
         };
         if self.waits_for_matches(view, &search, shelf::Waiting::Step { forward }, w) {
             return;
@@ -552,38 +581,73 @@ impl AppState {
         //
         // From the worker's list when it is all there; otherwise several
         // carets share one walk, and one costs the distance to its match.
-        let known = self.find_matches(view).filter(|found| asked && !found.truncated);
-        let every: Option<std::borrow::Cow<[(usize, usize)]>> = match known {
-            Some(found) => Some(found.at.as_slice().into()),
-            None if editor.carets().len() > 1 => {
-                Some(search.every(&doc.text, usize::MAX, &|| true).into())
+        let known = self.find_matches(view).filter(|found| !found.truncated).map(|found| found.at.as_slice());
+        let found = stepped(&doc.text, editor.carets(), &search, known, forward).map(Landing::Step);
+        self.land(view, found, w);
+    }
+
+    /// Look through a view's text for where its carets go: here, or by a thread
+    /// where the text is too big for a frame. `None` is nothing to look for.
+    fn find_carets(&mut self, view: TabId, w: &Workers, find: impl FnOnce(&Rope, &EditorView) -> Option<Result<Landing, String>> + Send + 'static) {
+        let Some(editor) = self.views.get(&view) else { return };
+        let Some(doc) = self.docs.get(editor.doc) else { return };
+        if doc.len_chars() <= AT_ONCE {
+            if let Some(found) = find(&doc.text, editor) {
+                self.land(view, found, w);
             }
-            None => None,
+            return;
+        }
+        let (text, editor, version, actions) = (doc.text.clone(), editor.clone(), doc.version, w.actions.clone());
+        std::thread::spawn(move || {
+            let _task = progress::Work::new("Finding text").start(&actions);
+            if let Some(found) = find(&text, &editor) {
+                let _ = actions.send(Action::CaretsFound { view, version, was: editor.carets().to_vec(), found });
+            }
+        });
+    }
+
+    /// Nothing, when the text or the carets are others by now.
+    pub(super) fn carets_found(&mut self, view: TabId, version: u64, was: &[Caret], found: Result<Landing, String>, w: &Workers) {
+        let is_same = self.views.get(&view).is_some_and(|editor| editor.carets() == was);
+        if is_same && self.doc_of(view).is_some_and(|doc| doc.version == version) {
+            self.land(view, found, w);
+        }
+    }
+
+    pub(super) fn select_occurrence(&mut self, view: TabId, mode: Occurrence, w: &Workers) {
+        let separators = self.settings().word_separators.clone();
+        self.find_carets(view, w, move |text, editor| {
+            occurrences(text, editor, mode, &separators).map(|(carets, whole_word)| Ok(Landing::Gather(carets, whole_word)))
+        });
+    }
+
+    /// Select the next place `text` is written after the caret the view follows,
+    /// wrapping, whatever its case: it is one place to go to and look at.
+    pub(super) fn find_in_view(&mut self, view: TabId, text: &str, w: &Workers) {
+        let separators = self.settings().word_separators.clone();
+        let wanted = text.to_string();
+        self.find_carets(view, w, move |text, editor| {
+            let needle = needle::Needle::new(&wanted, false, false, &separators);
+            let start = needle.next(text, editor.cursor());
+            Some(start.map(|start| Landing::Center(start, start + needle.width())).ok_or_else(|| format!("not in this file: {wanted}")))
+        });
+    }
+
+    fn land(&mut self, view: TabId, found: Result<Landing, String>, w: &Workers) {
+        let landing = match found {
+            Ok(landing) => landing,
+            Err(why) => return self.set_status(why),
         };
-        let mut carets: Vec<Caret> = Vec::with_capacity(editor.carets().len());
-        for caret in editor.carets() {
-            let from = needle::step_from(caret, doc.len_chars(), forward, search.pattern.is_of_places());
-            let found = match (&every, forward) {
-                (Some(every), _) => needle::step_among(every, from, forward),
-                (None, true) => search.next(&doc.text, from, &|| true),
-                (None, false) => search.previous(&doc.text, from),
-            };
-            let Some((at, to)) = found else {
-                self.set_status("no match");
+        let Some(editor) = self.views.get_mut(&view) else { return };
+        let carets = match landing {
+            Landing::Gather(carets, whole_word) => return editor.gather(carets, whole_word),
+            Landing::Center(anchor, cursor) => {
+                editor.set_carets(vec![Caret { anchor, cursor, goal_col: None, primary: true }]);
+                editor.center_cursor = true;
                 return;
-            };
-            carets.push(Caret {
-                anchor: at,
-                cursor: to,
-                goal_col: None,
-                primary: caret.primary,
-            });
-        }
-        if carets.is_empty() {
-            return;
-        }
-        let Some(editor) = self.views.get_mut(&view) else {
-            return;
+            }
+            Landing::Step(carets) if carets.is_empty() => return,
+            Landing::Step(carets) => carets,
         };
         editor.set_carets(carets);
         editor.follow_cursor = true;

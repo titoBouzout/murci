@@ -884,7 +884,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 folding.retain(|job| job.req.text.doc != req.doc || job.req.text.version == req.version);
                 let (doc, version, view, at, ask) =
                     (req.doc, req.version, req.view, req.at, req.ask);
-                let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req);
+                let mut told = Work::new("Reading the scopes").passing().once_slow(&actions);
+                let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req, &mut |line| told.advance(1, || format!("line {line}")));
                 if actions
                     .send(Action::ScopeAt {
                         doc,
@@ -1156,13 +1157,11 @@ fn highlight(
     let again = req.clone();
     match window(syntaxes, docs, req, walk, lines, out_of_time) {
         Pass::Preview { mut map, syntax, rules, req, walk } => {
-            mark_heads(docs, &again, &mut map);
-            mark_comments(syntaxes, docs, &again, &mut map);
+            mark(syntaxes, docs, &again, &mut map);
             Pass::Preview { map, syntax, rules, req, walk }
         }
         Pass::Done(mut map, Some(syntax), Some(rules)) => {
-            mark_heads(docs, &again, &mut map);
-            mark_comments(syntaxes, docs, &again, &mut map);
+            mark(syntaxes, docs, &again, &mut map);
             match pin(syntaxes, docs, &again, &mut map, out_of_time) {
                 true => Pass::Done(map, Some(syntax), Some(rules)),
                 // The window is kept line by line: the next pass takes it as it is.
@@ -1173,11 +1172,18 @@ fn highlight(
     }
 }
 
+/// Say what is said of the lines of a window as a whole.
+fn mark(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: &mut HighlightMap) {
+    let Some(cache) = docs.get_mut(&req.doc) else { return };
+    let starts = blocks::starts(&req.text, map.first, map.lines.len());
+    mark_heads(cache, &req.text, &starts, map);
+    mark_comments(syntaxes, cache, &starts, map);
+}
+
 /// Say which lines of the window open a block, and take the line breaks that
 /// were kept for it (`runs_of`) out of what is drawn.
-fn mark_heads(docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: &mut HighlightMap) {
-    let Some(cache) = docs.get_mut(&req.doc) else { return };
-    map.heads = blocks::heads(&mut cache.marker, map.first, &map.lines, &map.stacks, &req.text);
+fn mark_heads(cache: &mut DocCache, text: &Rope, starts: &[Option<u32>], map: &mut HighlightMap) {
+    map.heads = blocks::heads(&mut cache.marker, map.first, &map.lines, &map.stacks, text, starts);
     for line in &mut map.lines {
         if let [visible @ .., last] = &line[..] && last.start == last.end {
             *line = visible.into();
@@ -1191,12 +1197,10 @@ const COMMENTS_KEPT: usize = 4096;
 /// Say which lines of the window start in a language whose comments are not the
 /// file's: the script of a page, the code in a Markdown fence. By the first
 /// character that is no blank, as Sublime Text asks.
-fn mark_comments(syntaxes: &Syntaxes, docs: &mut HashMap<DocId, DocCache>, req: &HighlightRequest, map: &mut HighlightMap) {
-    let Some(cache) = docs.get_mut(&req.doc) else { return };
+fn mark_comments(syntaxes: &Syntaxes, cache: &mut DocCache, starts: &[Option<u32>], map: &mut HighlightMap) {
     let mut by_stack: Vec<Option<std::sync::Arc<Comments>>> = vec![None; map.stacks.len()];
-    for (line, spans) in (map.first..).zip(&map.lines) {
-        let Some(text) = req.text.get_line(line) else { break };
-        let start = text.chars().take_while(|c| c.is_whitespace()).count() as u32;
+    for ((line, spans), start) in (map.first..).zip(&map.lines).zip(starts) {
+        let Some(start) = *start else { continue };
         let Some(span) = spans.get(spans.partition_point(|span| span.end <= start)) else { continue };
         let comments = by_stack[span.scope as usize].get_or_insert_with(|| {
             let stack = &map.stacks[span.scope as usize];
@@ -1991,6 +1995,8 @@ fn scope_at(
     syntaxes: &Syntaxes,
     docs: &mut HashMap<DocId, DocCache>,
     req: ScopeRequest,
+    // Told each line read on the way there.
+    passed: &mut dyn FnMut(usize),
 ) -> (Vec<String>, Option<std::sync::Arc<str>>) {
     let ScopeRequest {
         doc,
@@ -2031,6 +2037,7 @@ fn scope_at(
     let mut inner_held: Vec<InnerHeld> = Vec::new();
 
     for n in from..line {
+        passed(n);
         if cache.due(n, &state, &inner) {
             cache.lay(n, &state, &stack, shift, &inner);
         }
@@ -3367,6 +3374,7 @@ mod tests {
                     ask: crate::state::action::ScopeAsk::Show,
                     embeds: self.embeds.clone(),
                 },
+                &mut |_| (),
             )
             .0
         }

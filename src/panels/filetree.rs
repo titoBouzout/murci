@@ -452,6 +452,7 @@ impl Panel for FileTreePanel {
             true => owed,
             false => 0.0,
         };
+        let unsaved = state.unsaved_paths();
         let out = area.show_rows(ui, row_h, rows.len(), |ui, range| {
             if settle != 0.0 {
                 ui.scroll_with_delta(Vec2::new(0.0, -settle));
@@ -529,7 +530,7 @@ impl Panel for FileTreePanel {
                     response.hovered(),
                     glow_of(row),
                     unlisted.is_some() || state.is_cut(&row.entry.path),
-                    state.is_unsaved(&row.entry.path),
+                    unsaved.contains(row.entry.path.as_path()),
                     metrics,
                     theme,
                 );
@@ -750,7 +751,7 @@ impl Panel for FileTreePanel {
                         false,
                         glow_of(row),
                         state.is_cut(&row.entry.path),
-                        state.is_unsaved(&row.entry.path),
+                        unsaved.contains(row.entry.path.as_path()),
                         metrics,
                         theme,
                     );
@@ -794,7 +795,7 @@ impl Panel for FileTreePanel {
                         response.hovered(),
                         glow_of(row),
                         state.is_cut(&row.entry.path),
-                        state.is_unsaved(&row.entry.path),
+                        unsaved.contains(row.entry.path.as_path()),
                         metrics,
                         theme,
                     );
@@ -1089,7 +1090,7 @@ fn order_button(state: &AppState, ui: &mut egui::Ui, list: egui::Rect, row_h: f3
     let rect = egui::Rect::from_min_max(egui::pos2(right - row_h, list.top()), egui::pos2(right, list.top() + row_h));
     ui.painter().rect_filled(rect, state.theme().metrics.rounding(state.theme().metrics.row_rounding), state.theme().sidebar);
     let response = crate::ui::button::icon_at(state, ui, rect, ui.scope_id().with("tree-order"), crate::ui::icon::SORT, "Order of the files");
-    crate::ui::context_menu::show(state, egui::Popup::menu(&response), MenuId::Order, &Target::None, &mut actions);
+    crate::ui::context_menu::show(state, egui::Popup::menu(&response), MenuId::Order, || Target::None, &mut actions);
     actions
 }
 
@@ -1217,7 +1218,7 @@ fn row_input(
         state,
         response,
         MenuId::Tree,
-        Target::Paths(carried_paths(state, row, selected)),
+        || Target::Paths(carried_paths(state, row, selected)),
         is_asked.then(|| crate::ui::context_menu::Asked::ByKey(rect.left_bottom() + Vec2::new(indent, 0.0))),
         actions,
     );

@@ -72,6 +72,18 @@ pub fn block_at(text: &Rope, line: usize) -> Option<Block> {
     None
 }
 
+/// Whether any of these lines, ascending, is inside a conflict. What was read for
+/// one is not read again for the next.
+pub fn is_any_inside(text: &Rope, lines: impl IntoIterator<Item = usize>) -> bool {
+    let mut outside: Option<usize> = None;
+    lines.into_iter().any(|line| {
+        // With none starting in between, it is as far outside as the one before.
+        let may_be = outside.is_none_or(|was| line - was > SCAN || (was + 1..=line).any(|at| marker(text, at, '<')));
+        outside = Some(line);
+        may_be && block_at(text, line).is_some()
+    })
+}
+
 /// What taking `keep` of `block` replaces: where it starts, the text it
 /// removes and the text it leaves.
 pub fn resolve(text: &Rope, block: &Block, keep: Keep) -> (usize, String, String) {
@@ -123,6 +135,24 @@ mod tests {
         }
         assert_eq!(taken(FILE, 3, Keep::Theirs).as_deref(), Some("a\ntheirs\nb\n"));
         assert_eq!(taken(FILE, 4, Keep::Both).as_deref(), Some("a\nmine\ntheirs\nb\n"));
+    }
+
+    /// Many lines asked about at once are answered as each would be.
+    #[test]
+    fn any_line_inside_is_found_among_many() {
+        let halves = [FILE, "a\n", "<<<<<<< a\nx\n>>>>>>> b\n", "<<<<<<< a\n=======\n", ">>>>>>> b\n"];
+        for first in halves {
+            for second in halves {
+                let text = Rope::from_str(&format!("{first}{second}{first}"));
+                let lines: Vec<usize> = (0..text.len_lines()).collect();
+                for from in 0..lines.len() {
+                    for step in 1..4 {
+                        let asked = || lines[from..].iter().copied().step_by(step);
+                        assert_eq!(is_any_inside(&text, asked()), asked().any(|line| block_at(&text, line).is_some()), "{text} from {from} by {step}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

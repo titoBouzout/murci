@@ -21,7 +21,7 @@ pub mod source;
 
 use std::io::Read;
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tracing::warn;
@@ -367,7 +367,8 @@ fn readable(fd: std::os::fd::BorrowedFd<'_>, budget: Duration) -> bool {
 
 /// `text/uri-list` to the paths in it, a link not being one: percent-decoded, `file://` only, and
 /// each of them a path that exists — the same reading the X11 backend gives
-/// the same bytes, so a drop means the same thing on both.
+/// the same bytes, so a drop means the same thing on both. As they are written:
+/// this is the thread that draws, and the disk they are on may never answer.
 fn parse_uri_list(data: &[u8]) -> Vec<PathBuf> {
     let Ok(decoded) = percent_encoding::percent_decode(data).decode_utf8() else {
         warn!("the dragged files are not valid UTF-8");
@@ -385,7 +386,7 @@ fn parse_uri_list(data: &[u8]) -> Vec<PathBuf> {
                 warn!("ignoring a dragged file on another host: {uri}");
                 return None;
             }
-            Path::new(path).canonicalize().ok()
+            Some(PathBuf::from(path))
         })
         .collect()
 }

@@ -59,6 +59,7 @@ fn save(state: &mut AppState, w: &Workers) {
     state.apply(Action::SaveTab { index, format: false }, w);
 }
 
+mod bounds;
 mod names;
 
 #[test]

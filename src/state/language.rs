@@ -2412,7 +2412,8 @@ impl AppState {
         let editor = self.views.get(&view)?;
         let doc = self.docs.get(editor.doc)?;
         let at = editor.cursor().min(doc.len_chars());
-        let word = word_at(&doc.text, at, &self.settings().word_separators);
+        let separators = &self.settings().word_separators;
+        let word = run_around(&doc.text, at, WORD_REACH, |c| is_word_char(c, separators));
         (word.1 > word.0).then_some(word)
     }
 

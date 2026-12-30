@@ -185,7 +185,7 @@ pub fn menu(state: &AppState, ui: &Ui, actions: &mut Vec<Action>) {
         .style(egui::containers::menu::menu_style)
         .open_memory(None);
     let before = actions.len();
-    super::context_menu::show(state, popup, asked.which, &asked.target, actions);
+    super::context_menu::show(state, popup, asked.which, || asked.target.clone(), actions);
     // What was chosen is done to the box as it was when it was asked about.
     let is_chosen = actions[before..].iter().any(|action| !matches!(action, Action::MenuOpened { .. }));
     if let Target::Field(field) = &asked.target

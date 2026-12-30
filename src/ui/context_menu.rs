@@ -42,7 +42,8 @@ pub fn attach(
     state: &AppState,
     response: &egui::Response,
     id: MenuId,
-    target: Target,
+    // Asked for only while the menu is up: this is called for every row there is.
+    target: impl FnOnce() -> Target,
     // What opens it on this frame, when something did.
     asked: Option<Asked>,
     actions: &mut Vec<Action>,
@@ -68,7 +69,7 @@ pub fn attach(
     if let Some(at) = ctx.data(|d| d.get_temp::<egui::Pos2>(stands)) {
         popup = popup.at_position(at);
     }
-    show(state, popup, id, &target, actions);
+    show(state, popup, id, target, actions);
 }
 
 /// What a key can find of the menu that is up, if one is.
@@ -113,7 +114,7 @@ pub fn takes_keys(ctx: &egui::Context) -> bool {
 }
 
 /// What is in one of the menus, in a popup the caller opened.
-pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Target, actions: &mut Vec<Action>) {
+pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: impl FnOnce() -> Target, actions: &mut Vec<Action>) {
     popup
         // At the pointer: its top-left corner exactly where the click landed,
         // which is where every menu on this desktop comes up and the only
@@ -138,6 +139,7 @@ pub fn show(state: &AppState, popup: egui::Popup<'_>, id: MenuId, target: &Targe
         })
         .align_alternatives(&[])
         .show(|ui| {
+            let target = &target();
             let ctx = ui.ctx().clone();
             let now = ctx.cumulative_pass_nr();
             let mut was = 0;
@@ -793,7 +795,7 @@ mod tests {
             };
             let out = crate::testing::frame(&ctx, raw, |ui| {
                 let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
-                attach(&state, &page, MenuId::Tree, Target::None, None, &mut Vec::new());
+                attach(&state, &page, MenuId::Tree, || Target::None, None, &mut Vec::new());
             });
             out.shapes.iter().filter_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) => Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size()))),
@@ -839,7 +841,7 @@ mod tests {
                 raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
                 let out = crate::testing::frame(&ctx, raw, |ui| {
                     let page = ui.interact(ui.max_rect(), egui::Id::unique("page"), egui::Sense::click());
-                    attach(&state, &page, MenuId::Tree, Target::None, None, &mut Vec::new());
+                    attach(&state, &page, MenuId::Tree, || Target::None, None, &mut Vec::new());
                 });
                 // What can be seen whole, by its words.
                 out.shapes.iter().filter_map(|shape| match &shape.shape {

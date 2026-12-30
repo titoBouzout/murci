@@ -1,6 +1,5 @@
-use std::io;
 use std::os::raw::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::Utf8Error;
 use std::sync::Arc;
 
@@ -24,18 +23,11 @@ pub enum DndDataParseError {
     InvalidUtf8(#[allow(dead_code)] Utf8Error),
     HostnameSpecified(#[allow(dead_code)] String),
     UnexpectedProtocol(#[allow(dead_code)] String),
-    UnresolvablePath(#[allow(dead_code)] io::Error),
 }
 
 impl From<Utf8Error> for DndDataParseError {
     fn from(e: Utf8Error) -> Self {
         DndDataParseError::InvalidUtf8(e)
-    }
-}
-
-impl From<io::Error> for DndDataParseError {
-    fn from(e: io::Error) -> Self {
-        DndDataParseError::UnresolvablePath(e)
     }
 }
 
@@ -177,8 +169,8 @@ impl Dnd {
                     return Err(DndDataParseError::UnexpectedProtocol(uri.to_owned()));
                 };
 
-                let path = Path::new(&path_str).canonicalize()?;
-                path_list.push(path);
+                // MURCI PATCH: as it is written, since the disk it is on may never answer.
+                path_list.push(PathBuf::from(path_str));
             }
             Ok(path_list)
         } else {

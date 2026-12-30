@@ -2070,26 +2070,8 @@ impl AppState {
             anything::Rest::Symbol(query) => {
                 self.lsp_query(view, Question { detail: Detail::Name(query), ..Question::about(Ask::Symbols) }, w);
             }
-            anything::Rest::Text(text) => self.find_in_view(view, &text),
+            anything::Rest::Text(text) => self.find_in_view(view, &text, w),
             anything::Rest::Line(..) | anything::Rest::None => {}
-        }
-    }
-
-    /// Select the next place `text` is written after the caret, wrapping,
-    /// whatever its case.
-    fn find_in_view(&mut self, view: TabId, text: &str) {
-        let separators = self.settings().word_separators.clone();
-        let Some(doc) = self.doc_of(view) else { return };
-        let needle = needle::Needle::new(text, false, false, &separators);
-        let from = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
-        let Some(start) = needle.next(&doc.text, from) else {
-            self.set_status(format!("not in this file: {text}"));
-            return;
-        };
-        let end = start + needle.width();
-        if let Some(v) = self.views.get_mut(&view) {
-            v.set_carets(vec![Caret { anchor: start, cursor: end, goal_col: None, primary: true }]);
-            v.center_cursor = true;
         }
     }
 
@@ -2428,6 +2410,11 @@ impl AppState {
 
     fn text_of(&self, path: &Path) -> Option<Rope> {
         self.doc_by_path(path).and_then(|id| self.docs.get(id)).map(|d| d.text.clone())
+    }
+
+    /// The open files by path, for what asks about many of them at once.
+    fn docs_by_path(&self) -> HashMap<&Path, &Document> {
+        self.docs.values().filter_map(|doc| Some((doc.path.as_deref()?, doc))).collect()
     }
 
     /// The syntax a document is coloured with, once the colourer has said.
@@ -3537,15 +3524,7 @@ impl AppState {
             Action::SelectWord { tab, pos, add } => self.select_word(tab, pos, add),
             // Find what is selected somewhere else and select that too. The
             // work is in `occurrences`; this only hands it the rope.
-            Action::SelectOccurrence { tab, mode } => {
-                let carets = self.views.get(&tab).and_then(|view| {
-                    let doc = self.docs.get(view.doc)?;
-                    occurrences(&doc.text, view, mode, &self.settings().word_separators)
-                });
-                if let (Some((carets, whole_word)), Some(view)) = (carets, self.views.get_mut(&tab)) {
-                    view.gather(carets, whole_word);
-                }
-            }
+            Action::SelectOccurrence { tab, mode } => self.select_occurrence(tab, mode, w),
             Action::SelectLine { tab, pos, add } => self.select_line(tab, pos, add),
             Action::Fold { tab, at, how } => self.fold(tab, at, how, w),
             Action::StringsFound { doc, version, lines } => self.strings_found(doc, version, lines, w),
@@ -3685,6 +3664,7 @@ impl AppState {
                 self.apply(Action::OpenPaths(paths), w);
             }
             Action::TreeSeek { prefix, restart } => self.tree_seek(prefix, restart),
+            Action::CaretsFound { view, version, was, found } => self.carets_found(view, version, &was, found, w),
             Action::TreeSelectAll => self.tree_select_all(),
             Action::FocusPane(pane) => {
                 if pane == Pane::Sidebar {
@@ -4946,6 +4926,7 @@ impl AppState {
 
         let pieces = prose_pieces(&document.text, map, config.max_chars);
         if pieces.is_empty() {
+            document.corrections.accept(document.version, Vec::new());
             return;
         }
         w.prose.check(crate::workers::languagetool::Check {
@@ -7813,14 +7794,16 @@ fn tag_name_end(text: &Rope, start: usize) -> usize {
 /// far along it.
 fn echoes(carets: &[Caret], names: &[tab::TagNames]) -> Vec<Caret> {
     let echo = |&(here, there): &tab::TagNames| {
-        let inside = move |caret: &&Caret| here.0 <= caret.range().0 && caret.range().1 <= here.1;
+        let inside = move |caret: &&Caret| caret.range().1 <= here.1;
         let along = move |caret: &Caret| Caret {
             anchor: there.0 + (caret.anchor - here.0),
             cursor: there.0 + (caret.cursor - here.0),
             goal_col: None,
             primary: false,
         };
-        carets.iter().filter(inside).map(along).collect::<Vec<_>>()
+        // Sorted and disjoint, so the ones in it are together.
+        let first = carets.partition_point(|caret| caret.range().0 < here.0);
+        carets[first..].iter().take_while(inside).map(along).collect::<Vec<_>>()
     };
     names.iter().flat_map(echo).collect()
 }
@@ -7992,26 +7975,23 @@ fn swapped_quotes(line: &str) -> Option<String> {
 }
 
 fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
-    let len = text.len_chars();
-    let pos = pos.min(len);
+    run_around(text, pos, usize::MAX, |c| is_word_char(c, separators))
+}
 
-    let mut start = pos;
-    let mut chars = text.chars_at(pos);
-    while let Some(c) = chars.prev() {
-        if !is_word_char(c, separators) {
-            break;
-        }
-        start -= 1;
+/// How far either way a word is read for what is asked every frame. Nothing
+/// longer is a name.
+pub(crate) const WORD_REACH: usize = 1024;
+
+/// The run of such characters around `at`, or nothing at it where the run goes on
+/// past `reach` on either side.
+pub(crate) fn run_around(text: &Rope, at: usize, reach: usize, is_in: impl Fn(char) -> bool) -> (usize, usize) {
+    let at = at.min(text.len_chars());
+    let run = |chars: ropey::iter::Chars<'_>| chars.take(reach.saturating_add(1)).take_while(|c| is_in(*c)).count();
+    let (before, after) = (run(text.chars_at(at).reversed()), run(text.chars_at(at)));
+    match before.max(after) > reach {
+        true => (at, at),
+        false => (at - before, at + after),
     }
-    let mut end = pos;
-    let chars = text.chars_at(pos);
-    for c in chars {
-        if !is_word_char(c, separators) {
-            break;
-        }
-        end += 1;
-    }
-    (start, end)
 }
 
 /// The run of signs `pos` is in or beside, as `===`: what is neither a word
@@ -8939,6 +8919,9 @@ fn caret_shift(cursor: usize, at: usize, removed: usize, inserted: usize) -> isi
     (at + inserted) as isize - cursor as isize
 }
 
+/// The longest a line is up to the caret for what is typed to be a closer's.
+const LONGEST_CLOSER: usize = 10_000;
+
 /// The line's leading whitespace replaced, because what was just typed made it
 /// a line the language wants one step further out — and how far that moves the
 /// caret. `None` for every other keystroke, which is almost all of them.
@@ -8970,6 +8953,10 @@ fn dedent_on_type(
     // The line as it will read up to the caret. The patterns are anchored at
     // the start of the line, so what follows the caret cannot matter, and
     // nothing has to be spliced to find out.
+    // A line this long up to there is no indentation and a word.
+    if at - line_start > LONGEST_CLOSER {
+        return None;
+    }
     let mut probe: String = doc.text.slice(line_start..at).chars().collect();
     probe.push_str(typed);
     if !rules.closes_block(&probe) {

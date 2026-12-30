@@ -31,7 +31,9 @@ pub fn partner(text: &Rope, here: usize, pair: (char, char), forward: bool, budg
 
 /// The opener of `pair` that a closer written at `at` would answer.
 pub fn opener_before(text: &Rope, at: usize, pair: (char, char), budget: usize, place: Places<'_>) -> Option<usize> {
-    let in_text = at.checked_sub(1).and_then(place) == Some(Place::Text);
+    // Past the quote that ends a string is in the code again, though the quote
+    // itself is of the string.
+    let in_text = at.checked_sub(1).and_then(place) == Some(Place::Text) && place(at) != Some(Place::Code);
     find(text, at, pair, false, budget, in_text, place)
 }
 
@@ -127,6 +129,15 @@ mod tests {
         assert_eq!(find(12), Some((1, 14)));
         assert_eq!((find(0), find(17)), (None, None));
         assert_eq!(around(&Rope::from_str("(open"), 3, "()", 1000, &nothing_known), None);
+    }
+
+    /// Between the quote that ends a string and the bracket around it.
+    #[test]
+    fn a_bracket_after_a_string_is_of_the_code() {
+        let text = Rope::from_str("f(\"x\")");
+        let place = |at: usize| (at < text.len_chars()).then(|| if (2..5).contains(&at) { Place::Text } else { Place::Code });
+        assert_eq!(opener_before(&text, 5, ('(', ')'), 100, &place), Some(1));
+        assert_eq!(opener_before(&text, 4, ('(', ')'), 100, &place), None, "in the string still");
     }
 
     fn nothing_known(_: usize) -> Option<Place> {
