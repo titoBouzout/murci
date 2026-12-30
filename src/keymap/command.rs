@@ -2064,9 +2064,10 @@ impl Command {
             "set_tab_width" => Command::SetTabWidth(integer("width", 4)?.clamp(1, 16) as usize),
             "set_line_ending" | "line_endings" => Command::SetLineEnding(
                 match string("ending")?.to_ascii_lowercase().as_str() {
+                    "lf" | "unix" | "linux" => crate::state::document::LineEnding::Lf,
                     "crlf" | "windows" | "dos" => crate::state::document::LineEnding::Crlf,
                     "cr" | "mac" => crate::state::document::LineEnding::Cr,
-                    _ => crate::state::document::LineEnding::Lf,
+                    other => return Err(format!("no line ending is called `{other}`")),
                 },
             ),
 
@@ -2150,7 +2151,8 @@ impl Command {
             "set_appearance" => Command::SetAppearance(match string("appearance")?.to_ascii_lowercase().as_str() {
                 "light" => crate::user::settings::Appearance::Light,
                 "system" => crate::user::settings::Appearance::System,
-                _ => crate::user::settings::Appearance::Dark,
+                "dark" => crate::user::settings::Appearance::Dark,
+                other => return Err(format!("no appearance is called `{other}`")),
             }),
             "customize_color_scheme" | "customise_colour_scheme" => {
                 Command::CustomizeColorScheme
@@ -3605,6 +3607,22 @@ mod tests {
                 expected.caption().is_some(),
                 "{expected:?} is bindable but not listed"
             );
+        }
+    }
+
+    /// A word that names nothing is said, and never taken for one that would
+    /// change every line of a file.
+    #[test]
+    fn a_misspelled_ending_or_appearance_is_an_error() {
+        for (name, argument, right, wrong) in [
+            ("set_line_ending", "ending", ["lf", "crlf", "CR"], "crfl"),
+            ("set_appearance", "appearance", ["dark", "light", "System"], "drak"),
+        ] {
+            let parse = |value: &str| Command::parse(name, &serde_json::json!({ argument: value }));
+            for value in right {
+                assert!(parse(value).is_ok(), "{value}");
+            }
+            assert!(parse(wrong).unwrap_err().contains(wrong));
         }
     }
 

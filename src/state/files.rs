@@ -68,6 +68,9 @@ impl AppState {
     /// already is settled now, by its real name and before anything is read:
     /// one file, one buffer, whatever it was asked for by.
     pub(super) fn path_found(&mut self, asked: PathBuf, path: PathBuf, folder: bool, elsewhere: bool, w: &Workers) {
+        if self.has_left(&asked) {
+            return;
+        }
         let here = self.window;
         if folder {
             // Added beside what is on show, never instead of it. A folder
@@ -109,12 +112,35 @@ impl AppState {
                 }
             }
             self.resolve_pending_goto();
+            // Text kept for it under another of its names is nowhere else.
+            let kept = self.restoring.remove(&path).filter(|kept| self.docs.get(doc).is_some_and(|doc| doc.text != kept.text.as_str()));
             self.abandon_open(&path);
+            if let Some(Unsaved { text, .. }) = kept {
+                self.apply(Action::RestoreBuffer { path: None, text, disk: None }, w);
+            }
             self.window = here;
             return;
         }
         if !under_way {
             self.path_claimed(path, elsewhere, w);
+        }
+    }
+
+    /// Whether this is about a file that moved on while it was being opened, and
+    /// nobody has asked for the old name since. Answered once.
+    pub(super) fn has_left(&mut self, path: &Path) -> bool {
+        self.left.remove(path) && !self.opening.contains_key(path)
+    }
+
+    /// The files on their way in that moved are asked for where they are now.
+    pub(super) fn openings_moved(&mut self, moved: &impl Fn(&Path) -> Option<PathBuf>, w: &Workers) {
+        let paths: Vec<PathBuf> = self.opening.keys().cloned().collect();
+        for old in paths {
+            let Some(new) = moved(&old) else { continue };
+            self.rename_pending(&old, &new);
+            w.ipc.retract(old.clone());
+            w.ipc.open(new);
+            self.left.insert(old);
         }
     }
 
@@ -140,6 +166,9 @@ impl AppState {
         let places: Vec<_> = self.reopening.extract_if(|(_, at), _| at == asked).collect();
         for ((window, _), view) in places {
             self.reopening.entry((window, path.to_path_buf())).or_insert(view);
+        }
+        if self.linking.remove(asked) {
+            self.linking.insert(path.to_path_buf());
         }
         let jumps = self.pending_goto.iter_mut().map(|goto| &mut goto.0);
         let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
@@ -1016,8 +1045,11 @@ impl AppState {
 }
 
 impl AppState {
-    pub(super) fn undo_history_loaded(&mut self, store: crate::user::undo::Store, w: &Workers) {
+    pub(super) fn undo_history_loaded(&mut self, mut store: crate::user::undo::Store, w: &Workers) {
                 self.undo_read = true;
+                for (from, to) in std::mem::take(&mut self.undo_moves) {
+                    store.retarget(&from, &to);
+                }
                 // Under what this session already knows: a tab closed an hour
                 // ago left a history for a path the file may also have an
                 // entry for, and the newer one is the one in hand.
@@ -1132,6 +1164,11 @@ impl AppState {
     pub(super) fn open_new(&mut self, path: PathBuf, w: &Workers) {
                 if let Some(doc) = self.doc_by_path(&path) {
                     self.show_open_doc(doc);
+                    return;
+                }
+                // Its unsaved text is on its way: an empty buffer would take its place.
+                if self.restoring.contains_key(&path) {
+                    self.open_path(path, w);
                     return;
                 }
                 let mut document = Document::ending_in(Some(path.clone()), Rope::new(), self.settings().new_line_ending);
@@ -1307,6 +1344,9 @@ impl AppState {
     }
 
     pub(super) fn file_loaded(&mut self, path: PathBuf, text: ropey::Rope, disk: Option<u64>, w: &Workers) {
+                if self.has_left(&path) {
+                    return;
+                }
                 // Every window that asked for it while it was being read, in
                 // the order they asked. One read, one rope, and a view in each
                 // of them: two windows wanting the same file at once is two

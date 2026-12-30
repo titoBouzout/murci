@@ -1028,6 +1028,9 @@ pub struct AppState {
     /// excerpts of them can be edited. Read and claimed like any other open;
     /// emptied as each lands or is given up.
     linking: HashSet<PathBuf>,
+    /// Names whose file moved while it was being opened: it was asked for again
+    /// under the new one, and what is said of these is dropped.
+    left: HashSet<PathBuf>,
     /// Folders a branch has been asked about and not yet answered for. One
     /// question per folder in flight, however many files in it opened at once
     /// — and the answer clears it, so saving or moving asks again rather than
@@ -1234,6 +1237,8 @@ pub struct AppState {
     /// two buffers, and it is bounded where they are made rather than only
     /// where they are written.
     undo_store: crate::user::undo::Store,
+    /// What moved while `undo.bin` was not read: it has the old names.
+    undo_moves: Vec<(PathBuf, PathBuf)>,
     /// Whether the file has been read into it. A session where nobody presses
     /// Ctrl+Z never opens it, so an empty store is not the same as "there is
     /// nothing kept" — this is what says which.
@@ -1451,6 +1456,7 @@ impl Default for AppState {
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
             linking: HashSet::new(),
+            left: HashSet::new(),
             git_asks: HashSet::new(),
             pending_goto: Vec::new(),
             held: Vec::new(),
@@ -1513,6 +1519,7 @@ impl Default for AppState {
             watching: HashMap::new(),
             doc_watches_due: false,
             undo_store: crate::user::undo::Store::default(),
+            undo_moves: Vec::new(),
             undo_read: false,
             undo_asked: false,
             undo_pending: Vec::new(),
@@ -3295,7 +3302,9 @@ impl AppState {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
-                    self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at), is_pinned: false, is_held: false });
+                    if self.doc_by_path(&path).is_none_or(|doc| self.tab_of_doc(doc).is_none()) {
+                        self.reopening.insert((self.window, path.clone()), Reopening { view, at: Some(at), is_pinned: false, is_held: false });
+                    }
                     self.open_path(path, w);
                 }
                 // Neither a path nor a command: nothing is ever pushed like
@@ -3812,6 +3821,7 @@ impl AppState {
             Action::PathFound { asked, path, folder, elsewhere } => {
                 self.path_found(asked, path, folder, elsewhere, w)
             }
+            Action::FileFailed { path, .. } if self.has_left(&path) => {}
             Action::FileFailed { path, error } => {
                 self.keep_unread(&path);
                 self.abandon_open(&path);
@@ -3996,7 +4006,9 @@ impl AppState {
             },
             Action::Diagnostics { by, path, version, said, items } => self.diagnostics(&by, path, version, said, items),
             Action::Corrections { doc, version, items } => {
-                if let Some(document) = self.docs.get_mut(doc) {
+                // About text that has changed since: it was sent again, and what
+                // is held has moved with the text.
+                if let Some(document) = self.docs.get_mut(doc).filter(|document| document.version == version) {
                     document.corrections.accept(version, items);
                 }
             }
@@ -4855,14 +4867,7 @@ impl AppState {
     /// state layer has already been updated, so the write is the slow half of
     /// something that has visibly happened already.
     fn save_language_tool(&mut self, w: &Workers) {
-        let config = (*self.language_tool).clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save() {
-            Ok(text) => wrote_user_file(&tx, crate::user::language_tool_path(), &text),
-            Err(err) => {
-                task.fail(format!("language-tool.json: {err}"));
-            }
-        } });
+        self.save_user_file(crate::user::UserFile::LanguageTool, w);
     }
 
     /// The words the checker accepts, in the file that holds only them.
@@ -4872,25 +4877,23 @@ impl AppState {
     /// session is the only one paying for the growing.
     fn save_ignored_words(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_ignored_words() {
-            Ok(text) => wrote_user_file(&tx, crate::user::ignored_words_path(), &text),
+        w.writes.write(crate::user::language_tool::IGNORED_WORDS, move |tx, task| match config.save_ignored_words() {
+            Ok(text) => wrote_user_file(tx, crate::user::ignored_words_path(), &text),
             Err(err) => {
                 task.fail(format!("language-tool-ignore.json: {err}"));
             }
-        } });
+        });
     }
 
     /// And the files it leaves alone, in `session/`: paths on this machine.
     fn save_skipped_files(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match config.save_skipped_files() {
-            Ok(text) => wrote_user_file(&tx, crate::user::skipped_files_path(), &text),
+        w.writes.write(crate::user::language_tool::SKIPPED_FILES, move |tx, task| match config.save_skipped_files() {
+            Ok(text) => wrote_user_file(tx, crate::user::skipped_files_path(), &text),
             Err(err) => {
                 task.fail(format!("session/language-tool.json: {err}"));
             }
-        } });
+        });
     }
 
     /// Ask the prose checker about the window the colourer just coloured.
@@ -5792,6 +5795,10 @@ impl AppState {
         // they have been read: an entry left under the old name would be
         // offered to whatever appears there next.
         self.undo_store.retarget(from, to);
+        if !self.undo_read {
+            self.undo_moves.push((from.to_path_buf(), to.to_path_buf()));
+        }
+        self.named_after(from, to, &moved_path, w);
         // Which open buffers the move covers, and where each one lands. The
         // path itself, and — when it is a folder — everything below it.
         let moved: Vec<(DocId, PathBuf, PathBuf)> = self
@@ -5836,7 +5843,7 @@ impl AppState {
             // it had there; that file is gone as far as it is concerned, and
             // the project it belongs to is decided again on the way back in.
             self.withdraw(*id, w);
-            self.senders.remove(old);
+            self.senders.remove(new);
             let Some(doc) = self.docs.get_mut(*id) else { continue };
             doc.path = Some(new.clone());
             // Moved, not deleted: the file is at the new name.
@@ -5900,6 +5907,76 @@ impl AppState {
         // The folders being watched for the open files' sake are different
         // folders now.
         self.doc_watches_due = true;
+    }
+
+    /// What names files and folders, open or not, and is no document of theirs.
+    fn named_after(&mut self, from: &Path, to: &Path, moved: &impl Fn(&Path) -> Option<PathBuf>, w: &Workers) {
+        let rename = |path: &mut PathBuf| {
+            if let Some(new) = moved(path) {
+                *path = new;
+            }
+        };
+        self.openings_moved(moved, w);
+        for window in &mut self.windows {
+            window.last_dir.iter_mut().for_each(rename);
+            for git in window.closed.iter_mut().filter_map(|closed| closed.git.as_mut()) {
+                (git.root, git.rel) = repo_moved(&git.root, &git.rel, moved);
+            }
+            // A question that is up is still about the file it names.
+            for button in window.dialog.iter_mut().flat_map(|dialog| &mut dialog.buttons) {
+                match &mut button.action {
+                    Some(Action::ReloadPath(path) | Action::DiffWithDisk(path) | Action::KeepBuffer(path)) => rename(path),
+                    Some(Action::SaveAsAdministrator { path, .. }) => rename(path),
+                    _ => {}
+                }
+            }
+        }
+        for shelf in self.shelves.values_mut() {
+            match &mut shelf.kind {
+                shelf::Kind::Files(files) => files.roots.iter_mut().for_each(rename),
+                shelf::Kind::Find(find) => find.roots.iter_mut().for_each(rename),
+                _ => {}
+            }
+        }
+        for doc in self.docs.values_mut() {
+            if let Some(pending) = &mut doc.commit {
+                pending.paths.iter_mut().for_each(rename);
+            }
+            if let Some(linked) = &mut doc.linked {
+                linked.asked.roots.iter_mut().for_each(rename);
+            }
+            if let Some(run) = doc.git.as_deref_mut() {
+                let (root, rel) = repo_moved(&run.root, &run.rel, moved);
+                if (&root, &rel) != (&run.root, &run.rel) {
+                    *run = run.op.plan(&crate::git::Repo { root, rel }, &self.git_settings);
+                }
+            }
+        }
+        for unasked in &mut self.unasked {
+            rename(&mut unasked.path);
+        }
+        // The files a server led to, and the projects they were led to from.
+        self.senders = std::mem::take(&mut self.senders)
+            .into_iter()
+            .map(|(mut path, mut project)| {
+                rename(&mut path);
+                rename(&mut project);
+                (path, project)
+            })
+            .collect();
+        if self.language_tool.names_under(from) {
+            let mut config = (*self.language_tool).clone();
+            config.skipped_files.iter_mut().for_each(|path| {
+                if let Some(new) = moved(Path::new(path)) {
+                    *path = new.to_string_lossy().into_owned();
+                }
+            });
+            self.language_tool = std::sync::Arc::new(config);
+            self.save_skipped_files(w);
+        }
+        if self.folders.iter().any(|folder| folder.starts_with(from)) {
+            self.folder_moved(from, to, w);
+        }
     }
 
     /// An open file is about to land on another that is open with unsaved text.
@@ -6968,6 +7045,19 @@ enum Held {
     Folders(Vec<PathBuf>),
     /// Keymaps and menus: nothing but their files changes them.
     Fixed,
+}
+
+/// A repository, and what of it is meant, once something has moved.
+fn repo_moved(root: &Path, rel: &[String], moved: &impl Fn(&Path) -> Option<PathBuf>) -> (PathBuf, Vec<String>) {
+    let new = moved(root).unwrap_or_else(|| root.to_path_buf());
+    let rel = rel
+        .iter()
+        .map(|rel| {
+            let now = moved(&root.join(rel));
+            now.as_deref().and_then(|now| now.strip_prefix(&new).ok()).map_or_else(|| rel.clone(), |now| now.to_string_lossy().into_owned())
+        })
+        .collect();
+    (new, rel)
 }
 
 fn wrote_user_file(

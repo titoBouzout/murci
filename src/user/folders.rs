@@ -17,7 +17,7 @@
 //! UI thread except the small synchronous read that the settings reload already
 //! does for the keymap and the menus.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const FOLDERS: &str = "session/folders.json";
 
@@ -87,6 +87,26 @@ pub fn remember(folder: PathBuf, then: impl FnOnce(Vec<PathBuf>)) -> Result<(), 
     if !folders.contains(&folder) {
         folders.push(folder);
         sort(&mut folders);
+        save(&folders)?;
+    }
+    then(folders);
+    Ok(())
+}
+
+/// A folder moved, and those under it: the list has their new names.
+pub fn retarget(from: &Path, to: &Path, then: impl FnOnce(Vec<PathBuf>)) -> Result<(), String> {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let was = readable()?;
+    let mut folders: Vec<PathBuf> = was
+        .iter()
+        .map(|folder| match folder.strip_prefix(from) {
+            Ok(rest) if rest.as_os_str().is_empty() => to.to_path_buf(),
+            Ok(rest) => to.join(rest),
+            Err(_) => folder.clone(),
+        })
+        .collect();
+    sort(&mut folders);
+    if folders != was {
         save(&folders)?;
     }
     then(folders);

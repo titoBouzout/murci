@@ -63,6 +63,17 @@ pub fn temp_root() -> &'static Path {
     })
 }
 
+/// Where an install of the tests' own is: its user folder, its servers and the
+/// place its launches meet are all found from here.
+pub fn install() -> &'static Path {
+    static INSTALL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    INSTALL.get_or_init(|| {
+        let install = temp_root().join("install");
+        std::fs::create_dir_all(&install).expect("a folder for the tests' install");
+        install
+    })
+}
+
 /// How long a root has to have sat untouched before it is taken to be a run
 /// that is over. See the note at the top: longer than any run here can be.
 const STALE: std::time::Duration = std::time::Duration::from_secs(60 * 60);

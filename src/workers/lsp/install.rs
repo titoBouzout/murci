@@ -3,6 +3,7 @@
 use super::*;
 use crate::syntax::Language;
 use crate::user::external::External;
+use crate::disk::{clear, swap};
 use crate::workers::fs::FsHandle;
 
 /// One command of an install, ready to run: no placeholders left, so what is
@@ -37,54 +38,6 @@ fn unfinished(folder: &Path) -> PathBuf {
     folder.with_extension("new")
 }
 
-fn clear(path: &Path) -> Result<(), String> {
-    remove(path).map_err(|err| format!("{}: {err}", path.display()))
-}
-
-fn remove(path: &Path) -> std::io::Result<()> {
-    match crate::workers::delete::any(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
-}
-
-/// Put `new` in the place of `folder`, which is there until the moment it is
-/// not and comes back if `new` cannot be moved.
-fn swap(folder: &Path, new: &Path, let_go: impl FnOnce()) -> Result<(), String> {
-    let said = |err: std::io::Error| format!("{}: {err}", folder.display());
-    let old = folder.with_extension("old");
-    clear(&old)?;
-    let aside = || match std::fs::rename(folder, &old) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        moved => moved.map(|()| true),
-    };
-    let mut let_go = Some(let_go);
-    let mut stop = || if let Some(let_go) = let_go.take() { let_go() };
-    let was_there = aside()
-        .or_else(|_| {
-            stop();
-            crate::disk::patiently(aside)
-        })
-        .map_err(said)?;
-    // Just written, so a virus scanner may still be reading it.
-    if let Err(why) = crate::disk::patiently(|| std::fs::rename(new, folder)) {
-        return match was_there.then(|| std::fs::rename(&old, folder)) {
-            Some(Err(left)) => Err(format!("{}; what was there is in {}: {left}", said(why), old.display())),
-            _ => Err(said(why)),
-        };
-    }
-    // The folder of a program that runs can be moved on Windows, and not
-    // deleted. What still cannot be is, the next time around.
-    let gone = remove(&old).or_else(|_| {
-        stop();
-        crate::disk::patiently(|| remove(&old))
-    });
-    if let Err(why) = gone {
-        eprintln!("left behind: {}: {why}", old.display());
-    }
-    Ok(())
-}
-
 impl Plan {
     /// Where its steps run, and what they make is put together.
     pub fn unfinished(&self) -> Option<PathBuf> {
@@ -111,7 +64,7 @@ impl Plan {
         let done = steps().and_then(|()| {
             let _quiet = fs.quiet().wait();
             clear(&new.join(ARCHIVE))?;
-            swap(folder, &new, let_go)
+            swap(folder, &new, &folder.with_extension("old"), let_go)
         });
         if let Err(why) = done {
             clear(&new).map_err(|left| format!("{why}; {left}"))?;

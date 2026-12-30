@@ -48,6 +48,18 @@ impl AppState {
                 });
     }
 
+    pub(super) fn folder_moved(&mut self, from: &Path, to: &Path, w: &Workers) {
+        let (from, to, tx) = (from.to_path_buf(), to.to_path_buf(), w.actions.clone());
+        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
+            let told = crate::user::folders::retarget(&from, &to, |folders| {
+                let _ = tx.send(Action::FolderRemembered(folders));
+            });
+            if let Err(why) = told {
+                task.failed(why);
+            }
+        });
+    }
+
     /// The list of folders is this now. One taken off it leaves the sidebar of
     /// every window; one that was never on it is about to be, and stays.
     pub(super) fn folders_changed(&mut self, folders: Vec<PathBuf>, w: &Workers) {

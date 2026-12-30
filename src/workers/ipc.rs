@@ -407,7 +407,7 @@ fn live_peer(dir: &Path) -> Option<PathBuf> {
 /// editor that claims to keep everything in one folder cannot quietly keep
 /// this one somewhere else.
 fn registry_dir() -> Option<PathBuf> {
-    let dir = match crate::launch::path_of_variable("MURCI_IPC_DIR") {
+    let dir = match crate::launch::path_of_variable("MURCI_IPC_DIR").filter(|_| !cfg!(test)) {
         Some(dir) => dir,
         None => match crate::user::portable_root() {
             Some(root) => root.join("run"),

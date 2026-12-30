@@ -525,7 +525,8 @@ impl AppState {
             }
         };
         let title = format!("{name}: disk ↔ buffer");
-        let showing = self.docs.iter().find(|(_, d)| d.path.is_none() && d.label.as_deref() == Some(title.as_str()));
+        let of = self.doc_by_path(&path);
+        let showing = self.docs.iter().find(|(_, d)| of.is_some() && d.disk_diff_of == of);
         let id = match showing.map(|(id, _)| id) {
             Some(id) => {
                 self.refill(id, Rope::from_str(&patch));
@@ -535,6 +536,7 @@ impl AppState {
             None => {
                 let mut doc = Document::composed(title, Rope::from_str(&patch), Language::PlainText, Vec::new());
                 doc.syntax_choice = Some(std::sync::Arc::from("Diff"));
+                doc.disk_diff_of = of;
                 let id = self.docs.insert(doc);
                 self.open_doc_tab(id);
                 id

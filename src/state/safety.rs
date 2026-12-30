@@ -59,6 +59,8 @@ fn save(state: &mut AppState, w: &Workers) {
     state.apply(Action::SaveTab { index, format: false }, w);
 }
 
+mod names;
+
 #[test]
 fn a_file_that_is_not_utf8_is_saved_in_what_it_was_written_in() {
     let (mut state, w, rx, paths) = opened(&[("latin", b"caf\xe9 na\xefve\n")]);

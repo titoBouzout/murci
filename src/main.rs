@@ -84,7 +84,8 @@ fn main() -> eframe::Result<()> {
     // how big the window was and where. A window is *built* with its size, so
     // that answer is needed before there is a window to ask — read once and
     // handed on, so the file is not read twice on the way up.
-    let session = user::session::Session::load().map(user::session::Session::without_missing);
+    let (session, session_lost) = user::session::Session::load();
+    let session = session.map(user::session::Session::without_missing);
     let geometry = session.as_ref().map(|s| s.geometry).unwrap_or_default();
 
     // And, on Wayland, the one answer about a window that is not ours to
@@ -143,7 +144,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         app::APP_ID,
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, session, launch)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, read, (session, session_lost), launch)))),
     );
 
     // Drivers with no OpenGL, nearly always: a remote desktop, a bare machine.

@@ -39,6 +39,8 @@ use crate::workers::fs::FsHandle;
 /// we think it is.
 const MAX_FILES: usize = 4000;
 
+const STOPPED: &str = "stopped";
+
 pub fn run(actions: &Sender<Action>, fs: &FsHandle, dir: PathBuf, source: String) {
     let (actions, fs) = (actions.clone(), fs.clone());
     std::thread::Builder::new()
@@ -71,58 +73,50 @@ fn say(actions: &Sender<Action>, line: impl Into<String>) {
 }
 
 fn update(actions: &Sender<Action>, fs: &FsHandle, dir: &Path, source: &str, cancel: &AtomicBool) -> Result<usize, String> {
-    // Unpacked beside the destination rather than in the system temp folder,
-    // so a half-finished update is visible, is on the same filesystem as what
-    // it will become, and is cleaned up by the same line that makes it.
-    let staging = dir.join(".download");
-    let _ = crate::workers::delete::dir_all(&staging);
+    // Beside the folder and on its disk, never in it: what is in it is loaded.
+    let staging = dir.with_extension("download");
+    crate::disk::clear(&staging)?;
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-
-    const ARCHIVE: &str = "Packages.tar.gz";
-    let fetched = step(
-        actions,
-        cancel,
-        &staging,
-        // By what they are called there: see `Plan::folder`.
-        &["curl", "-fsSL", "-o", ARCHIVE, source],
-    )
-    .and_then(|()| step(
-        actions,
-        cancel,
-        &staging,
-        &["tar", "-xzf", ARCHIVE],
-    ));
-    if fetched.is_err() {
-        // Best effort: the next one starts by taking it away as well.
-        let _ = crate::workers::delete::dir_all(&staging);
+    let updated = fetch(actions, &staging, source, cancel).and_then(|()| take(actions, fs, dir, &staging, cancel));
+    match crate::disk::clear(&staging) {
+        Err(left) if updated.is_ok() => say(actions, format!("\nleft behind: {left}")),
+        _ => {}
     }
-    fetched?;
+    updated
+}
 
+fn fetch(actions: &Sender<Action>, staging: &Path, source: &str, cancel: &AtomicBool) -> Result<(), String> {
+    const ARCHIVE: &str = "Packages.tar.gz";
+    // By what they are called there: see `Plan::folder`.
+    step(actions, cancel, staging, &["curl", "-fsSL", "-o", ARCHIVE, source])?;
+    step(actions, cancel, staging, &["tar", "-xzf", ARCHIVE])
+}
+
+/// Put what was unpacked in `staging` in the place of the last ones, which stand
+/// until all of these are ready.
+fn take(actions: &Sender<Action>, fs: &FsHandle, dir: &Path, staging: &Path, cancel: &AtomicBool) -> Result<usize, String> {
     // One directory, named for the branch it came from.
-    let root = std::fs::read_dir(&staging)
+    let root = std::fs::read_dir(staging)
         .map_err(|e| format!("{}: {e}", staging.display()))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.is_dir())
         .ok_or_else(|| "the archive unpacked to nothing".to_string())?;
 
-    // Written beside the last ones, which stand until all of these are here.
     let fresh = staging.join("fresh");
-    let Report {
-        copied,
-        taken,
-        skipped,
-    } = copy_syntaxes(&root, &fresh)?;
+    let Report { copied, taken, skipped } = copy_syntaxes(&root, &fresh, cancel)?;
     if copied == 0 {
-        let _ = crate::workers::delete::dir_all(&staging);
-        return Err(format!(
-            "none of these {} packages can be read by this editor",
-            skipped.len()
-        ));
+        return Err(format!("none of these {} packages can be read by this editor", skipped.len()));
     }
     let _quiet = fs.quiet().wait();
-    put_in_place(&fresh, &dir.join("Packages"))?;
-    let _ = crate::workers::delete::dir_all(&staging);
+    // The last moment nothing has changed.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(STOPPED.into());
+    }
+    // Replaced wholesale rather than merged: a definition deleted upstream that
+    // lingers would go on shadowing the built-in one forever.
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::disk::swap(&dir.join("Packages"), &fresh, &staging.join("old"), || ())?;
 
     say(
         actions,
@@ -143,16 +137,6 @@ fn update(actions: &Sender<Action>, fs: &FsHandle, dir: &Path, source: &str, can
         );
     }
     Ok(copied)
-}
-
-/// Replaced wholesale rather than merged: a definition deleted upstream that
-/// lingers would go on shadowing the built-in one forever.
-fn put_in_place(fresh: &Path, destination: &Path) -> Result<(), String> {
-    let said = |e: std::io::Error| format!("{}: {e}", destination.display());
-    if destination.exists() {
-        crate::workers::delete::dir_all(destination).map_err(said)?;
-    }
-    std::fs::rename(fresh, destination).map_err(said)
 }
 
 /// What the copy did, package by package.
@@ -176,7 +160,7 @@ struct Report {
 /// that works, while the embedded definitions it delegates to are missing. A
 /// language coloured half-right by a definition we chose over a working one is
 /// worse than leaving the working one alone.
-fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
+fn copy_syntaxes(root: &Path, destination: &Path, cancel: &AtomicBool) -> Result<Report, String> {
     let mut report = Report {
         copied: 0,
         taken: Vec::new(),
@@ -191,6 +175,9 @@ fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
     packages.sort();
 
     for package in packages {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         let Some(name) = package.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             continue;
         };
@@ -281,6 +268,53 @@ fn step(actions: &Sender<Action>, cancel: &AtomicBool, dir: &Path, argv: &[&str]
 mod tests {
     use super::*;
 
+    /// An update that fails or is stopped leaves the definitions there were, and
+    /// nothing of its own.
+    #[test]
+    fn an_update_takes_the_place_of_the_last_one_or_changes_nothing() {
+        let home = crate::testing::temp_path("syntaxes-update");
+        let (dir, archive) = (home.join("syntaxes"), home.join("served"));
+        let packages = dir.join("Packages");
+        std::fs::create_dir_all(packages.join("Old")).unwrap();
+        std::fs::write(packages.join("Old/Old.sublime-syntax"), "old").unwrap();
+        let serve = |text: &str| {
+            std::fs::create_dir_all(archive.join("main/Pear")).unwrap();
+            std::fs::write(archive.join("main/Pear/Pear.sublime-syntax"), text).unwrap();
+        };
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let fs = crate::workers::Workers::new().0.fs.clone();
+        let is_old = || packages.join("Old/Old.sublime-syntax").exists() && !packages.join("Pear").exists();
+        let staging = dir.with_extension("download");
+        let unpack = || {
+            std::fs::create_dir_all(&staging).unwrap();
+            std::fs::rename(archive.join("main"), staging.join("main")).unwrap();
+        };
+
+        serve("contexts: [broken");
+        unpack();
+        assert!(take(&tx, &fs, &dir, &staging, &AtomicBool::new(false)).is_err());
+        assert!(is_old());
+
+        let pear = "%YAML 1.2\n---\nname: Pear\nscope: source.pear\ncontexts:\n  main:\n    - match: pear\n      scope: keyword.pear\n";
+        crate::disk::clear(&staging).unwrap();
+        serve(pear);
+        unpack();
+        assert_eq!(take(&tx, &fs, &dir, &staging, &AtomicBool::new(true)), Err(STOPPED.into()));
+        assert!(is_old(), "stopped after the download");
+
+        crate::disk::clear(&staging).unwrap();
+        serve(pear);
+        unpack();
+        assert_eq!(take(&tx, &fs, &dir, &staging, &AtomicBool::new(false)), Ok(1));
+        assert!(packages.join("Pear/Pear.sublime-syntax").exists() && !packages.join("Old").exists());
+
+        // Nothing there to fetch, and what is loaded holds nothing of the try.
+        let nowhere = format!("file://{}", home.join("nothing").display());
+        assert!(update(&tx, &fs, &dir, &nowhere, &AtomicBool::new(false)).is_err());
+        assert!(!staging.exists() && packages.join("Pear").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
     /// The real thing, against the real archive — so it is `#[ignore]`d and
     /// not part of `make check`. Run it with
     /// `cargo test -- --ignored syntaxes` when the source, or the shape of
@@ -310,7 +344,7 @@ mod tests {
             .collect();
         assert!(!said.is_empty(), "it said nothing about what it did");
 
-        assert!(!dir.join(".download").exists(), "staging was left behind");
+        assert!(!dir.with_extension("download").exists(), "staging was left behind");
 
         // Only syntax definitions came across.
         let stray = walk(&dir.join("Packages"))
@@ -384,17 +418,12 @@ mod tests {
         .unwrap();
 
         let archive = root.join("archive");
-        let report = copy_syntaxes(&archive, &root.join("out")).unwrap();
+        let report = copy_syntaxes(&archive, &root.join("out"), &AtomicBool::new(false)).unwrap();
         assert_eq!(report.taken, vec!["Whole".to_string()]);
         assert_eq!(report.skipped, vec!["Half".to_string()]);
         assert_eq!(report.copied, 1);
         assert!(root.join("out/Whole/A.sublime-syntax").exists());
         assert!(!root.join("out/Half").exists(), "half a package was taken");
-
-        std::fs::create_dir_all(root.join("Packages/Gone")).unwrap();
-        put_in_place(&root.join("out"), &root.join("Packages")).unwrap();
-        assert!(root.join("Packages/Whole/A.sublime-syntax").exists());
-        assert!(!root.join("Packages/Gone").exists(), "a package dropped upstream stayed");
 
         let _ = crate::workers::delete::dir_all(&root);
     }

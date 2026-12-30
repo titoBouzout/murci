@@ -581,6 +581,15 @@ pub fn assert_sections(docs: &[(&str, &str)], sections: &[(&str, &str)]) {
 /// turned unwritable mid-session would fail at the write anyway, where there
 /// is something to report.
 pub fn portable_root() -> Option<&'static Path> {
+    // What the tests keep is theirs, whatever this machine has installed.
+    #[cfg(test)]
+    return Some(crate::testing::install());
+    #[cfg(not(test))]
+    installed_in()
+}
+
+#[cfg(not(test))]
+fn installed_in() -> Option<&'static Path> {
     static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         // Canonicalised, so a symlink on `PATH` pointing into the install
@@ -662,7 +671,7 @@ fn platform_dir(config: bool) -> Option<PathBuf> {
 /// Where the user's files live: `user/` inside the install, or the platform's
 /// config directory when there is no writable install folder.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(path) = crate::launch::path_of_variable("MURCI_USER_DIR") {
+    if let Some(path) = crate::launch::path_of_variable("MURCI_USER_DIR").filter(|_| !cfg!(test)) {
         return Some(path);
     }
     match portable_root() {
@@ -1092,13 +1101,22 @@ fn user_file_in(dir: &Path, path: &Path) -> Option<UserFile> {
     None
 }
 
+fn walk_of(root: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    ignore::WalkBuilder::new(root).standard_filters(false).hidden(true).follow_links(true).build().flatten()
+}
+
+/// Whether anything in `root`, at any depth, is what is looked for. It reads no
+/// further than the first that is.
+pub fn holds(root: &Path, is_it: impl Fn(&Path) -> bool) -> bool {
+    walk_of(root).any(|entry| is_it(entry.path()))
+}
+
 /// Everything in `root` at any depth, itself included, by depth and then by
 /// name: of two files that go by one name, the first is the one meant. Links are
 /// followed; hidden folders, a `.git` or an unfinished download, are not gone
 /// into. One that cannot be read, or that a link leads round to, is passed over.
 pub fn everything_in(root: &Path) -> Vec<PathBuf> {
-    let walk = ignore::WalkBuilder::new(root).standard_filters(false).hidden(true).follow_links(true).build();
-    let mut found: Vec<(usize, PathBuf)> = walk.flatten().map(|entry| (entry.depth(), entry.into_path())).collect();
+    let mut found: Vec<(usize, PathBuf)> = walk_of(root).map(|entry| (entry.depth(), entry.into_path())).collect();
     found.sort();
     found.into_iter().map(|(_, path)| path).collect()
 }

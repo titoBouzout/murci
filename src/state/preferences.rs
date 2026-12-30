@@ -776,7 +776,6 @@ impl AppState {
     /// was written so the watcher's report of it is recognised as ours.
     pub(super) fn save_user_file(&mut self, file: crate::user::UserFile, w: &Workers) {
         use crate::user::UserFile;
-        let tx = w.actions.clone();
         // Owned copies, because a worker never reads state (and never mutates
         // it): what is sent is what was true when the clock ran out.
         let lsp = self.lsp_settings.clone();
@@ -786,11 +785,15 @@ impl AppState {
         let format = self.format_settings.clone();
         let external = self.external.clone();
         let scheme = (self.scheme.custom_name().to_string(), self.scheme.custom.clone());
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx);
+        let key = match file {
+            UserFile::ColorScheme => format!("{file:?} {}", scheme.0),
+            _ => format!("{file:?}"),
+        };
+        w.writes.write(key, move |tx, task| {
             let (name, path, written) = match file {
                 UserFile::ColorScheme => {
                     match scheme.1.save(&scheme.0) {
-                        Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+                        Ok((path, text)) => wrote_user_file(tx, Some(path), &text),
                         Err(err) => {
                             task.fail(format!("{}: {err}", scheme.0));
                         }
@@ -818,7 +821,7 @@ impl AppState {
                 _ => return,
             };
             match written {
-                Ok(text) => wrote_user_file(&tx, path, &text),
+                Ok(text) => wrote_user_file(tx, path, &text),
                 Err(err) => {
                     task.fail(format!("{name}: {err}"));
                 }
@@ -883,17 +886,16 @@ impl AppState {
     pub(super) fn save_settings(&mut self, w: &Workers) {
         let settings = self.settings.clone();
         let keep = self.settings_unreadable.clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match settings.save(&keep) {
+        w.writes.write(crate::user::SETTINGS, move |tx, task| match settings.save(&keep) {
             Ok(written) => {
                 for (path, text) in written {
-                    wrote_user_file(&tx, Some(path), &text);
+                    wrote_user_file(tx, Some(path), &text);
                 }
             }
             Err(err) => {
                 task.fail(format!("settings: {err}"));
             }
-        } });
+        });
     }
 
     /// The same for `theme.json`. Its mark matters just as much: re-reading a
@@ -904,13 +906,12 @@ impl AppState {
     /// as the geometry beside it is.
     pub(super) fn save_colors(&mut self, shade: Shade, w: &Workers) {
         let colors = self.theme.colors(shade).clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match colors.save(shade) {
-            Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+        w.writes.write(shade.file(), move |tx, task| match colors.save(shade) {
+            Ok((path, text)) => wrote_user_file(tx, Some(path), &text),
             Err(err) => {
                 task.fail(format!("{}: {err}", shade.file()));
             }
-        } });
+        });
     }
 
     /// The icon the windows wear.
@@ -939,13 +940,12 @@ impl AppState {
 
     pub(super) fn save_metrics(&mut self, w: &Workers) {
         let metrics = self.theme.metrics.clone();
-        let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the settings").passing().start(&tx); match metrics.save() {
-            Ok(text) => wrote_user_file(&tx, crate::user::theme_path(), &text),
+        w.writes.write(crate::user::THEME, move |tx, task| match metrics.save() {
+            Ok(text) => wrote_user_file(tx, crate::user::theme_path(), &text),
             Err(err) => {
                 task.fail(format!("theme.json: {err}"));
             }
-        } });
+        });
     }
 
     /// Where the user is, as a folder: what a dialog opens on, and what an

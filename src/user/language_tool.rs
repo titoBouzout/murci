@@ -467,6 +467,10 @@ impl LanguageTool {
     /// Both lists are short by construction (a person types them, one entry
     /// per click), so this is two walks of a handful of strings and is asked
     /// once per document rather than once per line.
+    pub fn names_under(&self, folder: &std::path::Path) -> bool {
+        self.skipped_files.iter().any(|path| std::path::Path::new(path).starts_with(folder))
+    }
+
     pub fn skips_file(&self, path: &std::path::Path) -> bool {
         if self.skips_extension(path) {
             return true;

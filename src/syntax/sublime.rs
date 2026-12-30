@@ -808,28 +808,10 @@ fn identity(user: Option<&Path>) -> Option<u64> {
     Some(hasher.finish())
 }
 
-/// Is there anything in there to merge?
-///
-/// Recursive because `add_from_folder` is — a definition lives at
-/// `Packages/<Package>/<Name>.sublime-syntax` — but it stops at the first one
-/// it finds, so the answer is one `read_dir` in the ordinary case and never a
-/// walk of the folder. A symlinked directory is not followed: `file_type` on a
-/// directory entry describes the link itself, so a folder pointed at its own
-/// parent cannot make this loop.
+/// Is there anything in there to merge? A `.tmPreferences` alone is: somebody
+/// saying what their comment token is for a language the set already colours.
 fn has_definitions(dir: &std::path::Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        // Or a `.tmPreferences`: a folder holding only one of those is somebody
-        // saying what their comment token is for a language the set already
-        // colours, and merging is what puts it in front of the set's answer.
-        if is_definition(&path) {
-            return true;
-        }
-        entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
-    })
+    crate::user::holds(dir, is_definition)
 }
 
 /// The distinct scope stacks a window of lines turned out to hold, and the

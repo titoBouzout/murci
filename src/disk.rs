@@ -92,6 +92,55 @@ pub fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T>
     }
 }
 
+/// Take away whatever is there, if anything is.
+pub fn clear(path: &Path) -> Result<(), String> {
+    remove(path).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+fn remove(path: &Path) -> std::io::Result<()> {
+    match crate::workers::delete::any(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// Put `new` in the place of `folder`, which is there until the moment it is
+/// not and comes back if `new` cannot be moved. It waits at `old` meanwhile, on
+/// the same disk.
+pub fn swap(folder: &Path, new: &Path, old: &Path, let_go: impl FnOnce()) -> Result<(), String> {
+    let said = |err: std::io::Error| format!("{}: {err}", folder.display());
+    clear(old)?;
+    let aside = || match std::fs::rename(folder, old) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        moved => moved.map(|()| true),
+    };
+    let mut let_go = Some(let_go);
+    let mut stop = || if let Some(let_go) = let_go.take() { let_go() };
+    let was_there = aside()
+        .or_else(|_| {
+            stop();
+            patiently(aside)
+        })
+        .map_err(said)?;
+    // Just written, so a virus scanner may still be reading it.
+    if let Err(why) = patiently(|| std::fs::rename(new, folder)) {
+        return match was_there.then(|| std::fs::rename(old, folder)) {
+            Some(Err(left)) => Err(format!("{}; what was there is in {}: {left}", said(why), old.display())),
+            _ => Err(said(why)),
+        };
+    }
+    // The folder of a program that runs can be moved on Windows, and not
+    // deleted. What still cannot be is, the next time around.
+    let gone = remove(old).or_else(|_| {
+        stop();
+        patiently(|| remove(old))
+    });
+    if let Err(why) = gone {
+        eprintln!("left behind: {}: {why}", old.display());
+    }
+    Ok(())
+}
+
 /// Access denied, or a sharing violation, which `std` has no word for.
 fn is_in_use(why: &io::Error) -> bool {
     why.kind() == io::ErrorKind::PermissionDenied || why.raw_os_error() == Some(32)

@@ -26,6 +26,7 @@ pub mod project;
 #[cfg(target_os = "linux")]
 pub mod scope;
 pub mod syntaxes;
+pub mod writes;
 
 use std::sync::{Arc, OnceLock};
 
@@ -51,6 +52,8 @@ pub struct Workers {
     pub ipc: ipc::IpcHandle,
     /// Has the system ask for an administrator, so a test puts another here.
     pub administrator: fs::WriteAsAdministrator,
+    /// The files of answers, each written in the order it was asked for.
+    pub writes: writes::WritesHandle,
     /// Which virtual desktop each window is on.
     pub desktops: desktops::DesktopsHandle,
     /// Kept so the UI can push synthetic actions (e.g. from a file dialog).
@@ -121,6 +124,7 @@ impl Workers {
             prose: languagetool::spawn(tx.clone()),
             glyphs: glyphs::spawn(tx.clone()),
             ipc: ipc::spawn(tx.clone(), desktops.clone()),
+            writes: writes::spawn(tx.clone()),
             desktops,
             actions: tx,
             wake,

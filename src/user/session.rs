@@ -29,7 +29,7 @@
 //! once, and a session from a build that wrote the others simply comes back
 //! without its sidebar — which the next exit puts right.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -700,6 +700,17 @@ pub const MAX_UNSAVED: usize = 4 * 1024 * 1024;
 /// two never overlap.
 static LEFT: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 
+/// Whether the file there is one that was not read and could not be moved.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Move a file that was not read out of the way, to a name nothing has.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let names = std::iter::once("unreadable.json".to_string()).chain((2..).map(|n| format!("unreadable-{n}.json")));
+    let aside = names.map(|name| path.with_extension(name)).find(|aside| aside.symlink_metadata().is_err()).unwrap_or_default();
+    crate::disk::patiently(|| std::fs::rename(path, &aside))?;
+    Ok(aside)
+}
+
 impl WindowSession {
     /// Whether it holds text that is nowhere else.
     pub fn has_unsaved(&self) -> bool {
@@ -716,20 +727,27 @@ impl Session {
             .any(|tab| tab.text.as_ref().is_some_and(|text| text.len_chars() > 0))
     }
 
-    /// `None` when there is no session file, or it is unreadable garbage.
-    pub fn load() -> Option<Session> {
-        let path = super::session_path()?;
-        let text = std::fs::read_to_string(&path).ok()?;
-        match super::jsonc::from_str(&text) {
-            Ok(session) => Some(session),
-            Err(err) => {
-                // It may hold work that is nowhere else, and the exit writes
-                // over it: put aside, not lost.
-                let aside = path.with_extension("unreadable.json");
-                eprintln!("session: {err}; kept as {}", aside.display());
-                let _ = std::fs::rename(&path, aside);
-                None
-            }
+    /// `None` with no complaint when there is no session file.
+    pub fn load() -> (Option<Session>, Option<String>) {
+        super::session_path().map_or((None, None), |path| Session::load_from(&path))
+    }
+
+    fn load_from(path: &Path) -> (Option<Session>, Option<String>) {
+        let read = match std::fs::read_to_string(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (None, None),
+            read => read.map_err(|err| err.to_string()),
+        };
+        match read.and_then(|text| super::jsonc::from_str(&text).map_err(|err| err.to_string())) {
+            Ok(session) => (Some(session), None),
+            // It may hold work that is nowhere else, and the next write goes
+            // over it: put aside, not lost.
+            Err(why) => (None, Some(match set_aside(path) {
+                Ok(aside) => format!("session.json: {why}; kept as {}", aside.display()),
+                Err(err) => {
+                    HELD.store(true, std::sync::atomic::Ordering::Relaxed);
+                    format!("session.json: {why}; nothing is written over it until it can be put aside: {err}")
+                }
+            })),
         }
     }
 
@@ -786,6 +804,10 @@ impl Session {
     fn save(&self) -> Result<(), String> {
         let path = super::session_path().ok_or("no config directory")?;
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if HELD.load(std::sync::atomic::Ordering::Relaxed) {
+            set_aside(&path).map_err(|err| format!("the one there was not read, and cannot be put aside: {err}"))?;
+            HELD.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         crate::disk::write(&path, text.as_bytes())
     }
 }
@@ -793,6 +815,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session that cannot be read may be all there is of what was typed.
+    #[test]
+    fn a_session_that_is_not_read_is_kept_and_said() {
+        let path = crate::testing::temp_path("session.json");
+        assert!(matches!(Session::load_from(&path), (None, None)), "none is no complaint");
+        let not_text = b"{ \"tabs\": [] } \xff\xfe".as_slice();
+        for (broken, kept) in [(not_text, "unreadable.json"), (b"{ \"tabs\": [".as_slice(), "unreadable-2.json")] {
+            std::fs::write(&path, broken).unwrap();
+            let (session, why) = Session::load_from(&path);
+            assert!(session.is_none() && why.is_some());
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(path.with_extension(kept)).unwrap(), broken, "the one before it stays too");
+        }
+        // Something there that is no file is not taken for no session.
+        std::fs::create_dir(&path).unwrap();
+        assert!(Session::load_from(&path).1.is_some());
+    }
 
     #[test]
     fn a_window_opened_from_another_is_not_right_over_it() {

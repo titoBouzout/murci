@@ -223,7 +223,9 @@ impl AppState {
         // the file by a session, and writing the file's answer over it would
         // hand the next run a history the user has already moved past.
         if !self.undo_read {
-            out.absorb(Store::load());
+            let mut kept = Store::load();
+            self.undo_moves.iter().for_each(|(from, to)| kept.retarget(from, to));
+            out.absorb(kept);
         }
         for doc in self.docs.values() {
             // Composed text a server sent is not a file and cannot be undone
@@ -299,16 +301,6 @@ impl AppState {
             return;
         };
         let (start, end) = document.correction_range(correction);
-        // What identifies it once the borrow is over: where it starts, which
-        // no two corrections share.
-        let answered = (correction.line, correction.start_u16);
-        // What the run being replaced was worth in the coordinates the marks
-        // are written in, and what is going in its place, so the marks after it
-        // can be moved by the difference.
-        let was_u16 = correction.end_u16.saturating_sub(correction.start_u16);
-        let now_u16 = replacement.encode_utf16().count();
-        let after_u16 = correction.end_u16;
-        let same_line = correction.end_line == correction.line;
         if let Some(view) = self.views.get_mut(&view) {
             view.set_carets(vec![Caret {
                 anchor: start,
@@ -317,34 +309,8 @@ impl AppState {
                 primary: true,
             }]);
         }
+        // Which lets go of the mark over it, and moves those after it.
         self.edit(view, EditOp::Insert(replacement), w);
-        // The complaint is answered: the squiggle goes now rather than when
-        // the next check comes back, which is a second away over a network.
-        //
-        // And the marks *after* it on that line move by what the replacement
-        // was worth. They are written as line and UTF-16 column, so a word one
-        // letter shorter than the one it replaced leaves every squiggle to its
-        // right one letter wide of the word it is about — for the second or so
-        // until the next answer arrives, which is exactly long enough to see
-        // them slide back. Only that one line: a suggestion is a word, and a
-        // word has no newline in it, so nothing below has moved.
-        if let Some(document) = self.docs.get_mut(doc_id)
-            && let Some(items) = document.corrections.get_mut() {
-                items.retain(|c| (c.line, c.start_u16) != answered);
-                if same_line && now_u16 != was_u16 {
-                    let (line, shift) = (answered.0, now_u16 as isize - was_u16 as isize);
-                    let moved = |column: usize| (column as isize + shift).max(0) as usize;
-                    for item in items.iter_mut().filter(|c| c.line == line) {
-                        if item.start_u16 < after_u16 {
-                            continue;
-                        }
-                        item.start_u16 = moved(item.start_u16);
-                        if item.end_line == line {
-                            item.end_u16 = moved(item.end_u16);
-                        }
-                    }
-                }
-            }
     }
 
     /// What a comment toggle would say it is about to do to this view — the

@@ -150,8 +150,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
 
     let inner = m.completion_padding.horizontal() * 2.0;
     let wanted = icon_w + label_w + if detail_w > 0.0 { gap + detail_w } else { 0.0 };
-    let width =
-        (wanted + inner).clamp(m.completion_icon_width * 4.0, m.completion_max_width);
+    let width = (wanted + inner).max(m.completion_icon_width * 4.0).min(m.completion_max_width);
     // What the two columns get when the box hit its ceiling: the name first —
     // it is what is being typed towards — and the detail keeps at most a third
     // of the room, cut with an ellipsis like the name.

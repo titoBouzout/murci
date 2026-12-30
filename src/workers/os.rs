@@ -580,7 +580,13 @@ const URI_LIST: &str = "text/uri-list";
 #[cfg(target_os = "linux")]
 const KDE_CUT: &str = "application/x-kde-cutselection";
 
+///
+/// The clipboard of whoever runs the tests is theirs: only the tests that are
+/// asked for by name take it, and they do not come through here.
 pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
+    if cfg!(test) {
+        return;
+    }
     let actions = actions.clone();
     std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Files on the clipboard").passing().start(&actions);
         let Some(first) = paths.first().cloned() else {
@@ -610,6 +616,9 @@ pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
 /// Off the UI thread, like every other clipboard read: it is a round trip to
 /// another process, sometimes two.
 pub fn paste_into(actions: &Sender<Action>, view: crate::state::tab::TabId) {
+    if cfg!(test) {
+        return;
+    }
     let actions = actions.clone();
     std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the clipboard").passing().start(&actions);
         let _ = actions.send(paste_into_action(view, read_clipboard()));
@@ -1107,6 +1116,19 @@ fn free_name(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cutting files in a test leaves alone what the user copied: the thread
+    /// that would take the clipboard never starts, so nobody keeps the channel.
+    #[test]
+    fn a_test_never_takes_the_clipboard() {
+        let (actions, heard) = crossbeam_channel::unbounded();
+        for op in [ClipOp::Cut, ClipOp::Copy, ClipOp::Paste] {
+            clipboard(&actions, op, vec!["/pears/green.txt".into()]);
+        }
+        paste_into(&actions, crate::state::tab::TabId(0));
+        drop(actions);
+        assert!(matches!(heard.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected)));
+    }
 
     /// A file made goes beside the one it is of, under a name nothing has, and
     /// a tool that fails takes back what it had made of it.

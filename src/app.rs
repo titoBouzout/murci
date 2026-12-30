@@ -148,7 +148,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         settings: crate::user::settings::Read,
-        mut session: Option<Session>,
+        (mut session, session_lost): (Option<Session>, Option<String>),
         launch: crate::launch::Launch,
     ) -> Self {
         let (workers, inbox) = Workers::new();
@@ -220,6 +220,10 @@ impl App {
             let store = crate::user::highlights::Store::load();
             let _ = tx.send(Action::RestoreHighlights(Box::new(store)));
         });
+
+        if let Some(why) = session_lost {
+            crate::state::progress::Work::new("Reading the session").start(&app.workers.actions).fail(why);
+        }
 
         // Then the folders of the user folder, on a thread of its own, so the
         // watches on them hold. No file is written: the answers are built in.
@@ -1498,6 +1502,11 @@ impl App {
     /// buffers in it, the places, the undo stacks and the preferences.
     fn write_everything(&mut self) {
         self.state.is_ended = !self.state.should_quit;
+        // What is already being written goes first, or it could land over what
+        // is written below. A disk that does not answer holds nobody here.
+        if !self.workers.writes.flush(std::time::Duration::from_secs(3)) {
+            eprintln!("settings: what was being written did not end");
+        }
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.

@@ -690,6 +690,8 @@ impl Metrics {
         self.completion_max_width = self.completion_max_width.clamp(160.0, 1600.0);
         self.completion_row_height = self.completion_row_height.clamp(12.0, 60.0);
         self.completion_about_width = self.completion_about_width.clamp(160.0, 1600.0);
+        self.completion_icon_width = self.completion_icon_width.clamp(0.0, 120.0);
+        self.completion_padding = edges(self.completion_padding);
         self.palette_padding = edges(self.palette_padding);
         self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
         self.menu_item_padding = edges(self.menu_item_padding);

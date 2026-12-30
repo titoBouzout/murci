@@ -832,6 +832,17 @@ impl Shift {
     }
 }
 
+impl Correction {
+    /// Follow a change to the text; `false` when it was made in the words this
+    /// is about, which are others now.
+    fn shift(&mut self, shift: &Shift) -> bool {
+        let (start, end) = ((self.line, self.start_u16), (self.end_line, self.end_u16));
+        (self.line, self.start_u16) = shift.map(start, true);
+        (self.end_line, self.end_u16) = shift.map(end, false);
+        shift.start >= end || shift.end <= start
+    }
+}
+
 impl std::ops::Deref for Diagnostics {
     type Target = [Diagnostic];
     fn deref(&self) -> &[Diagnostic] {
@@ -1185,6 +1196,8 @@ pub struct Document {
     /// Boxed: one buffer in a session has one, and every other document should
     /// not carry the plan's width around.
     pub git: Option<Box<crate::git::Run>>,
+    /// The buffer whose differences with its file these are.
+    pub disk_diff_of: Option<DocId>,
     /// The language server whose log this is — its name, and a language and
     /// project that reach it — so reading the log again lands here, and a
     /// reload reads it again.
@@ -1277,6 +1290,7 @@ impl Document {
             picture: None,
             git_branch: None,
             git: None,
+            disk_diff_of: None,
             server_log: None,
             commit: None,
             linked: None,
@@ -2006,14 +2020,12 @@ impl Document {
 
     /// One change on its way to the server, which is about to make the next
     /// version, and where it moves the places after it.
-    fn changed(&mut self, change: Change) -> Shift {
-        let shift = Shift::of(&change);
+    fn changed(&mut self, change: Change, shift: Shift) {
         self.shifts.push_back((self.version + 1, shift));
         if self.shifts.len() > CHANGES_KEPT {
             self.shifts.pop_front();
         }
         self.lsp_changes.push(change);
-        shift
     }
 
     /// What the server says about `version`, brought up to the text on screen:
@@ -2063,12 +2075,24 @@ impl Document {
         if self.lsp_open {
             let ((line, start_u16), (end_line, end_u16)) = asked;
             let text = self.text.slice(first.new..new_end).to_string();
-            self.changed(Change { line, start_u16, end_line, end_u16, text });
+            let change = Change { line, start_u16, end_line, end_u16, text };
+            let shift = Shift::of(&change);
+            self.changed(change, shift);
             // Each mark by the edits around it, which are one change to the server.
             if let Some(items) = self.diagnostics.get_mut() {
                 let text = &self.text;
                 items.carry(|(line, column), starts| lsp_of_char(text, splices.map(char_of_lsp(&was, line, column), starts)));
             }
+        }
+        if let Some(items) = self.corrections.get_mut() {
+            let text = &self.text;
+            items.retain_mut(|item| {
+                let start = char_of_lsp(&was, item.line, item.start_u16);
+                let end = char_of_lsp(&was, item.end_line, item.end_u16);
+                (item.line, item.start_u16) = lsp_of_char(text, splices.map(start, true));
+                (item.end_line, item.end_u16) = lsp_of_char(text, splices.map(end, false));
+                !splices.reach_into(start, end)
+            });
         }
         let line = was.char_to_line(from);
         // Rewritten all over: the server is asked again soon enough.
@@ -2134,18 +2158,26 @@ impl Document {
         // the text it is about is still here to be asked. Only for a file the
         // server has been told about: a scratch buffer recording changes
         // nobody will ever be sent is a growing list for nothing.
-        if self.lsp_open {
+        let is_corrected = self.corrections.get().is_some_and(|items| !items.is_empty());
+        if self.lsp_open || is_corrected {
             let (start_line, start_u16) = self.lsp_position(start);
             let (end_line, end_u16) = self.lsp_position(old_end);
-            let shift = self.changed(Change {
+            let change = Change {
                 line: start_line,
                 start_u16,
                 end_line,
                 end_u16,
                 text: edit.inserted.clone(),
-            });
-            if let Some(items) = self.diagnostics.get_mut() {
-                items.shift(&shift);
+            };
+            let shift = Shift::of(&change);
+            if self.lsp_open {
+                self.changed(change, shift);
+                if let Some(items) = self.diagnostics.get_mut() {
+                    items.shift(&shift);
+                }
+            }
+            if let Some(items) = self.corrections.get_mut() {
+                items.retain_mut(|item| item.shift(&shift));
             }
         }
 
@@ -2312,6 +2344,12 @@ impl Splices {
         let ordered = down || at.windows(2).all(|two| two[0].old < two[1].old);
         let inside = at.last().is_some_and(|last| last.old + last.removed <= len);
         (apart && ordered && inside).then_some(Splices { at, down })
+    }
+
+    /// Whether any changes what is between two places of the old text.
+    fn reach_into(&self, start: usize, end: usize) -> bool {
+        let next = self.at.partition_point(|splice| splice.old + splice.removed <= start);
+        self.at.get(next).is_some_and(|splice| splice.old < end)
     }
 
     /// Where a place in the old text is in the new, as `Shift::map` has it.
@@ -2582,6 +2620,50 @@ mod tests {
         assert_eq!(at(&d)[0], (2, 7, 2, 10));
         d.apply_edit(&Edit { start: 15, removed: "badx".into(), inserted: String::new() });
         assert_eq!(at(&d)[0], (2, 7, 2, 7));
+    }
+
+    /// A suggestion is for the words it was made about, wherever they are now,
+    /// and there is none once they are others.
+    #[test]
+    fn a_correction_follows_its_words_or_goes() {
+        let mark = |start_u16| Correction {
+            line: 1,
+            start_u16,
+            end_line: 1,
+            end_u16: start_u16 + 4,
+            message: String::new(),
+            short: String::new(),
+            replacements: Vec::new(),
+            rule: String::new(),
+            category: String::new(),
+            misspelling: true,
+            text: String::new(),
+            language: String::new(),
+        };
+        let texts = |doc: &Document| -> Vec<String> {
+            let items = doc.corrections.get().unwrap();
+            items.iter().map(|item| { let (from, to) = doc.correction_range(item); doc.text.slice(from..to).to_string() }).collect()
+        };
+        let edit = |start, removed: &str, inserted: &str| Edit { start, removed: removed.into(), inserted: inserted.into() };
+        // "a ripe paer\nthe grene paer\n", with the words of the second line marked.
+        for (edits, left) in [
+            (vec![edit(0, "", "\n𝄞 ")], vec!["gren", "paer"]),
+            (vec![edit(12, "", "all ")], vec!["gren", "paer"]),
+            (vec![edit(12, "the ", "")], vec!["gren", "paer"]),
+            (vec![edit(17, "r", "R")], vec!["paer"]),
+            (vec![edit(18, "", "e")], vec!["paer"]),
+            (vec![edit(26, "", "s")], vec!["gren", "paer"]),
+            (vec![edit(0, "a ripe paer\nthe grene paer\n", "")], vec![]),
+            // In one pass: around both, and in the first.
+            (vec![edit(22, "", "x "), edit(12, "", "\n"), edit(0, "a", "one")], vec!["gren", "paer"]),
+            (vec![edit(22, "", "x "), edit(17, "r", "")], vec!["paer"]),
+        ] {
+            let mut doc = Document::new(None, Rope::from_str("a ripe paer\nthe grene paer\n"));
+            doc.corrections.accept(doc.version, vec![mark(4), mark(10)]);
+            assert_eq!(texts(&doc), ["gren", "paer"]);
+            doc.apply_edits(&edits);
+            assert_eq!(texts(&doc), left, "{edits:?}");
+        }
     }
 
     /// Edits all over a file, made in one pass, carry each mark as they would
