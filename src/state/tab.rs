@@ -245,6 +245,8 @@ pub struct EditorView {
     pub scroll_x: f32,
     /// How much of a picture it shows, where it shows one.
     pub framing: Framing,
+    /// The lines it last asked the colours of, which is where it is looking.
+    pub coloured: Option<super::highlights::Lines>,
     /// Whole rows of text the view showed last frame. Zero until it has been
     /// drawn once — a view that has never been on screen has no height.
     pub rows: usize,
@@ -403,6 +405,7 @@ impl EditorView {
             scroll_row: 0,
             scroll_x: 0.0,
             framing: Framing::default(),
+            coloured: None,
             rows: 0,
             tail: -1.0,
             cols: 0,

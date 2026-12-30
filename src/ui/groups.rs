@@ -20,33 +20,30 @@ pub struct Spot {
     pub strip: Rect,
     /// Everything under it.
     pub page: Rect,
-    /// The bar of its own it has, where it is not in the window's.
-    pub bar: Option<Rect>,
+    /// The same with it, which is what a tab is let go of on.
+    pub bar: Rect,
+    /// Whether that is part of the window's, by whose blank it is dragged.
+    pub is_title: bool,
     /// Whether its strip ends in the window's corner, with the buttons there.
     pub has_corner: bool,
 }
 
-impl Spot {
-    pub fn is_title(&self) -> bool {
-        self.bar.is_none()
-    }
-}
-
-/// Every group of the window being drawn: `title` is the room for tabs in the
-/// window's bar, and `area` what is left for the pages.
-pub fn spots(state: &AppState, title: Rect, area: Rect) -> (Vec<Spot>, Vec<Divider>) {
+/// Every group of the window being drawn: `band` is the window's bar, `title`
+/// the room for tabs in it, and `area` what is left for the pages.
+pub fn spots(state: &AppState, band: Rect, title: Rect, area: Rect) -> (Vec<Spot>, Vec<Divider>) {
     let (places, dividers) = state.win().groups.lay_out(area);
     let metrics = state.metrics();
     let padding = metrics.tabbar_padding;
-    let spots = places.into_iter().map(|place| {
-        let is_first = place.area.left() <= area.left();
-        let is_last = place.area.right() >= area.right();
-        if place.area.top() <= area.top() {
-            // The bar is wider than the pages by the sidebar under it.
-            let left = if is_first { title.left() } else { place.area.left() };
-            let right = if is_last { title.right() } else { place.area.right() };
-            let strip = Rect::from_x_y_ranges(left..=right.max(left), title.y_range());
-            return Spot { group: place.group, strip, page: place.area, bar: None, has_corner: is_last };
+    let is_along_top = |area_of: &Rect| area_of.top() <= area.top();
+    let tops: Vec<f32> = places.iter().filter(|place| is_along_top(&place.area)).map(|place| place.area.left()).collect();
+    let mut strips = strips_along(&tops, title, super::tabbar::corner_width(state), metrics.tab_min_width + metrics.tabbar_grip).into_iter().peekable();
+    let mut spots = Vec::new();
+    for place in places {
+        if is_along_top(&place.area) && let Some(across) = strips.next() {
+            let strip = Rect::from_x_y_ranges(across, title.y_range());
+            let bar = Rect::from_x_y_ranges(across, band.y_range());
+            spots.push(Spot { group: place.group, strip, page: place.area, bar, is_title: true, has_corner: strips.peek().is_none() });
+            continue;
         }
         let under = (place.area.top() + metrics.tabbar_height).min(place.area.bottom());
         let (bar, page) = place.area.split_top_bottom_at_y(under);
@@ -54,9 +51,33 @@ pub fn spots(state: &AppState, title: Rect, area: Rect) -> (Vec<Spot>, Vec<Divid
             bar.min + egui::vec2(padding.left, padding.top),
             bar.max - egui::vec2(padding.right, padding.bottom),
         );
-        Spot { group: place.group, strip, page, bar: Some(bar), has_corner: false }
-    });
-    (spots.collect(), dividers)
+        spots.push(Spot { group: place.group, strip, page, bar, is_title: false, has_corner: false });
+    }
+    (spots, dividers)
+}
+
+/// The strips in the window's bar, each over its page: `lefts` is where those
+/// begin. A page too narrow for a tab, or under the buttons in the corner, has
+/// its strip reach over the one beside it.
+fn strips_along(lefts: &[f32], title: Rect, corner: f32, least: f32) -> Vec<egui::Rangef> {
+    let end = (title.right() - corner).max(title.left());
+    let least = least.min((end - title.left()) / lefts.len().max(1) as f32);
+    let mut cuts = lefts.to_vec();
+    let mut most = end;
+    for cut in cuts.iter_mut().rev() {
+        *cut = cut.min(most - least);
+        most = *cut;
+    }
+    let mut from = title.left();
+    for cut in &mut cuts {
+        *cut = cut.max(from);
+        from = *cut + least;
+    }
+    if let Some(first) = cuts.first_mut() {
+        *first = title.left();
+    }
+    let ends = cuts.iter().skip(1).copied().chain([title.right()]);
+    cuts.iter().zip(ends).map(|(from, to)| egui::Rangef::new(*from, to)).collect()
 }
 
 /// What letting go of a tab over its own window does.
@@ -78,12 +99,12 @@ pub fn middles_id(state: &AppState, group: GroupId) -> egui::Id {
 
 /// Whether `at` is over the strip of a group that is not this one.
 pub fn over_another(spots: &[Spot], own: GroupId, at: Pos2) -> bool {
-    spots.iter().any(|spot| spot.group != own && spot.strip.contains(at))
+    spots.iter().any(|spot| spot.group != own && spot.bar.contains(at))
 }
 
 /// Where a tab of `own` let go of at `at` lands.
 pub fn landing(state: &AppState, ctx: &egui::Context, spots: &[Spot], own: GroupId, at: Pos2) -> Landing {
-    if let Some(spot) = spots.iter().find(|spot| spot.group != own && spot.strip.contains(at)) {
+    if let Some(spot) = spots.iter().find(|spot| spot.group != own && spot.bar.contains(at)) {
         let middles = ctx.data(|d| d.get_temp::<Vec<(TabId, f32)>>(middles_id(state, spot.group))).unwrap_or_default();
         let before = middles.into_iter().find(|(_, middle)| *middle > at.x).map(|(tab, _)| tab);
         return Landing::In { group: spot.group, before };
@@ -102,7 +123,7 @@ impl Landing {
         let of = |group: GroupId| spots.iter().find(|spot| spot.group == group);
         match self {
             Landing::Beside(group, edge) => Some(edge.half(of(*group)?.page)),
-            Landing::In { group, .. } => of(*group).map(|spot| if spot.strip.contains(at) { spot.strip } else { spot.page }),
+            Landing::In { group, .. } => of(*group).map(|spot| if spot.bar.contains(at) { spot.bar } else { spot.page }),
             Landing::Away => None,
         }
     }
@@ -194,6 +215,14 @@ mod tests {
 
         /// One frame, and the texts it drew with where each starts.
         fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
+            let (actions, texts) = self.draw(events);
+            for action in actions {
+                self.state.apply(action, &self.w);
+            }
+            texts
+        }
+
+        fn draw(&mut self, events: Vec<Event>) -> (Vec<Action>, Vec<(String, Pos2)>) {
             self.time += 0.1;
             self.state.sync_tree_rows();
             self.state.sync_tab_labels();
@@ -201,14 +230,11 @@ mod tests {
             let raw = egui::RawInput { time: Some(self.time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)), events, ..Default::default() };
             let mut actions = Vec::new();
             let out = crate::testing::frame(&self.ctx, raw, |ui| actions.extend(crate::ui::render(&self.state, ui)));
-            for action in actions {
-                self.state.apply(action, &self.w);
-            }
             let texts = out.shapes.into_iter().filter_map(|shape| match shape.shape {
                 egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
                 _ => None,
             });
-            texts.collect()
+            (actions, texts.collect())
         }
 
         fn settle(&mut self) -> Vec<(String, Pos2)> {
@@ -239,7 +265,7 @@ mod tests {
 
         fn spots(&self) -> Vec<Spot> {
             let area = self.page_area();
-            spots(&self.state, area, area).0
+            spots(&self.state, area, area, area).0
         }
 
         /// Where the pages are: under the bar, beside the sidebar, over the status line.
@@ -333,5 +359,141 @@ mod tests {
         shown.button(line - vec2(200.0, 0.0), false);
         shown.settle();
         assert!((shown.spots()[1].page.left() - (line.x - 200.0)).abs() < 2.0);
+    }
+
+    fn split_in_two() -> (Shown, Spot, Spot) {
+        let mut shown = Shown::of(&["one.rs", "two.rs"]);
+        let area = shown.page_area();
+        shown.drag("two.rs", area.right_center() - vec2(30.0, 0.0));
+        let spots = shown.spots();
+        (shown, spots[0], spots[1])
+    }
+
+    /// The press that comes to a page is the start of whatever it does there.
+    #[test]
+    fn a_page_not_worked_in_is_selected_in_and_asked_at_once() {
+        let (mut shown, one, _) = split_in_two();
+        let texts = shown.settle();
+        let start = texts.iter().find(|(text, at)| text.contains("inside") && one.page.contains(*at)).expect("its text").1 + vec2(1.0, 5.0);
+        shown.button(start, true);
+        (1..=4).for_each(|step| drop(shown.frame(vec![Event::PointerMoved(start + vec2(15.0 * step as f32, 0.0))])));
+        shown.button(start + vec2(60.0, 0.0), false);
+        shown.settle();
+        assert_eq!(shown.state.active_doc().unwrap().title(), "one.rs");
+        assert!(shown.state.active_view().unwrap().has_selection(), "nothing was selected");
+
+        let (mut shown, one, _) = split_in_two();
+        let at = one.page.center();
+        for pressed in [true, false] {
+            shown.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        shown.settle();
+        assert!(shown.state.menu.is_some(), "no menu came up");
+    }
+
+    /// The field of a shelf lets go of the keyboard when another split has it,
+    /// for it is still on screen.
+    #[test]
+    fn a_field_left_for_another_split_is_not_typed_in() {
+        use crate::keymap::Command;
+        let (mut shown, one, _) = split_in_two();
+        let find = Command::parse("find", &serde_json::Value::Null).unwrap().to_action(&shown.state).unwrap();
+        shown.state.apply(find, &shown.w);
+        shown.settle();
+        let field = shown.state.active_shelf().expect("a shelf");
+        let next = Command::FocusSplit(1).to_action(&shown.state).unwrap();
+        shown.state.apply(next, &shown.w);
+        shown.settle();
+        shown.frame(vec![Event::Text("typed".into())]);
+        shown.settle();
+        assert_eq!(shown.state.shelves[&field].query(), "");
+        assert!(shown.state.active_doc().unwrap().text.to_string().contains("typed"));
+        // And pressed, it is typed in again.
+        let _ = one;
+        let place = shown.ctx.read_response(crate::ui::shelf::query_field(field)).expect("the field").rect.center();
+        shown.button(place, true);
+        shown.button(place, false);
+        shown.settle();
+        shown.frame(vec![Event::Text("sought".into())]);
+        shown.settle();
+        assert_eq!(shown.state.shelves[&field].query(), "sought");
+    }
+
+    /// The buttons in the corner cover the tabs of nobody, however narrow the
+    /// page under them, and every strip has room for a tab.
+    #[test]
+    fn a_narrow_column_keeps_its_tabs_out_of_the_corner() {
+        let (mut shown, ..) = split_in_two();
+        let after = shown.state.win().groups.ids()[1];
+        shown.state.apply(Action::ToggleSidebar, &shown.w);
+        assert!(!shown.state.sidebar_visible());
+        for share in [0.9, 0.1] {
+            shown.state.apply(Action::ShareSplit { after, share }, &shown.w);
+            shown.settle();
+            let metrics = shown.state.metrics();
+            let title = Rect::from_min_size(Pos2::ZERO, vec2(SCREEN.x, metrics.tabbar_height));
+            let (spots, _) = spots(&shown.state, title, title, shown.page_area());
+            let corner = title.right() - crate::ui::tabbar::corner_width(&shown.state);
+            assert!(spots[0].strip.right() <= corner, "{share}");
+            assert!(spots[0].strip.width() >= metrics.tab_min_width, "{share}");
+            assert!(corner - spots[1].strip.left() >= metrics.tab_min_width, "{share}");
+            assert_eq!(spots[0].strip.right(), spots[1].strip.left(), "{share}");
+        }
+    }
+
+    /// The air around a strip is the strip's.
+    #[test]
+    fn a_tab_let_go_of_on_the_edge_of_a_bar_joins_it() {
+        let mut shown = Shown::of(&["one.rs", "two.rs", "three.rs"]);
+        let area = shown.page_area();
+        shown.drag("three.rs", area.center_bottom() - vec2(0.0, 40.0));
+        let bar = shown.spots()[1].bar;
+        shown.drag("two.rs", pos2(bar.center().x, bar.top() + 0.5));
+        assert_eq!((shown.strips(), shown.state.windows().len()), (vec![vec!["one.rs".to_string()], vec!["three.rs".into(), "two.rs".into()]], 1));
+    }
+
+    /// Split far past what there is room for.
+    #[test]
+    fn splits_with_no_room_left_are_drawn() {
+        let mut shown = Shown::of(&["one.rs"]);
+        for edge in [Edge::Down, Edge::Right].repeat(9) {
+            let split = crate::keymap::Command::Split(edge).to_action(&shown.state).unwrap();
+            shown.state.apply(split, &shown.w);
+            shown.frame(Vec::new());
+        }
+        shown.settle();
+        assert_eq!(shown.state.win().groups.ids().len(), 19);
+    }
+
+    /// Two splits at the two ends of one file: both are coloured, and asking
+    /// for one is not what takes the other away.
+    #[test]
+    fn both_ends_of_one_file_keep_their_colours() {
+        let mut shown = Shown::of(&["one.rs"]);
+        let split = crate::keymap::Command::Split(Edge::Down).to_action(&shown.state).unwrap();
+        shown.state.apply(split, &shown.w);
+        let tabs: Vec<TabId> = shown.state.win().tabs.iter().map(|tab| tab.id).collect();
+        shown.state.apply(Action::Edit { tab: tabs[0], op: crate::state::tab::EditOp::Insert("let a = 1;\n".repeat(2000)) }, &shown.w);
+        shown.settle();
+        for (tab, y) in tabs.iter().zip([0.0, 1900.0]) {
+            shown.state.apply(Action::ScrollTo { tab: *tab, y, x: 0.0, follow: false }, &shown.w);
+        }
+        let doc = shown.state.views[&tabs[0]].doc;
+        // Each pass is answered by a map of just what was asked, in place of the thread.
+        shown.state.docs[doc].highlights.inflight = false;
+        let mut asked = Vec::new();
+        for _ in 0..12 {
+            for action in shown.draw(Vec::new()).0 {
+                if let Action::HighlightWindow { tab, lines } = action {
+                    asked.push(tab);
+                    shown.state.apply(Action::HighlightWindow { tab, lines }, &shown.w);
+                    let version = shown.state.docs[doc].version;
+                    let map = crate::syntax::HighlightMap { first: lines.first, lines: vec![Box::from([]); lines.last - lines.first], ..Default::default() };
+                    shown.state.apply(Action::Highlights { doc, version, syntax: Some("Rust".into()), rules: None, map, done: true }, &shown.w);
+                }
+            }
+        }
+        assert!(tabs.iter().all(|tab| asked.contains(tab)));
+        assert!(asked.len() <= 6, "asked in turns: {}", asked.len());
     }
 }

@@ -15003,7 +15003,7 @@ fn main(el: DOMElement)
         let ended = |ok, stopped| Action::InstallFinished { job: Job::LanguageTool, ok, stopped, detail: "no network".into() };
         for (ok, stopped, said) in [(true, false, "installed"), (false, true, "stopped"), (false, false, "no network")] {
             state.running_jobs.insert(Job::LanguageTool);
-            state.docs[doc].prose_sent = Some((0, 1, 0));
+            state.docs[doc].prose_sent = Some((vec![(0, 1)], 0));
             state.apply(Action::InstallLanguageTool, &w);
             assert!(state.win().status.starts_with("already installing"));
             state.apply(ended(ok, stopped), &w);

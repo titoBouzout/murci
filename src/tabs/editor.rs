@@ -761,7 +761,7 @@ fn draw(
     // the rows on screen can straddle a wider span of the file than they used
     // to, so the span is capped at `MAX_COLOURED` — the top of the screen is
     // always right, which is the part being read.
-    {
+    let looked_at = {
         let (mut first, mut last) = (
             first_line,
             folds.to_doc(first_row + visible_rows + 1).min(line_count),
@@ -790,21 +790,13 @@ fn draw(
         // frame it comes back on show. Colours a version behind are still
         // drawn while the answer is on its way; what is not allowed is nobody
         // having asked.
-        let answers = doc
-            .highlights
-            .get()
-            .is_some_and(|map| map.covers(first, last, reach))
-            && !doc.highlights.is_stale(doc.version)
-            && doc.colourer_answered();
+        let lines = crate::state::highlights::Lines { first, last, reach };
+        let answers = doc.highlights.answers(lines, doc.version) && doc.colourer_answered();
         if !answers && !doc.highlights.inflight {
-            actions.push(Action::HighlightWindow {
-                doc: view.doc,
-                first,
-                last,
-                reach,
-            });
+            actions.push(Action::HighlightWindow { tab, lines });
         }
-    }
+        lines
+    };
 
     // Where the folded-away blocks are marked in the text, filled in as the
     // rows are painted and read again by the press handling below. At most one
@@ -831,7 +823,7 @@ fn draw(
     let carets = view.carets();
     let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
-    let highlights = doc.highlights.get();
+    let highlights = doc.highlights.over(looked_at);
     // Whether the colour a value says is drawn under it. A preference, not a
     // view's answer: it is about what a *value* is worth showing, which is the
     // same question wherever that rope is open (see the eighth rule).
@@ -910,7 +902,7 @@ fn draw(
         type Marked = (Vec<usize>, Vec<(usize, usize)>, Vec<usize>);
         type From = (crate::state::document::DocId, (u64, u64), Vec<usize>, (String, bool, usize, bool));
         let key = egui::Id::unique(("pairs", tab));
-        let from: From = (view.doc, (doc.version, doc.highlights.version()), near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit, has_around));
+        let from: From = (view.doc, (doc.version, doc.highlights.arrived()), near, (pairs.to_string(), settings.match_tags, settings.match_scan_limit, has_around));
         match ui.data(|d| d.get_temp::<std::sync::Arc<(From, Marked)>>(key)) {
             Some(was) if was.0 == from => was.1.clone(),
             _ => {
@@ -1069,7 +1061,8 @@ fn draw(
             carets,
             banding,
             state.settings_for(doc.syntax.as_deref()).minimap_border,
-            doc.highlights.get().and_then(|h| h.palette(state.scheme().key)),
+            highlights,
+            state.scheme().key,
         );
     }
     if let Some(rail) = &bar {
@@ -6219,8 +6212,10 @@ fn draw_minimap(
     // What this window's scheme makes of the map's scopes, worked out where
     // the map arrived. The diagram is the same colours as the text it is a
     // diagram of, so it is handed the same column rather than looking one up.
-    palette: Option<&[Style]>,
+    highlights: Option<&crate::syntax::HighlightMap>,
+    scheme: u64,
 ) {
+    let palette = highlights.and_then(|map| map.palette(scheme));
     painter.rect_filled(rail.rect, 0.0, g.background);
     crate::ui::shadow_x(
         painter,
@@ -6259,7 +6254,6 @@ fn draw_minimap(
     let grid = MapGrid { cols, row_px: rail.row * ppp, ink_px: (rail.row - 1.0) * ppp };
     let height = (rail.window.rows.len() as f32 * grid.row_px).round() as usize;
     if !rail.window.rows.is_empty() && height > 0 {
-        let highlights = doc.highlights.get();
         let spans = |line: usize| highlights.map(|h| h.line(line)).unwrap_or(&[]);
         let keys = map_keys(folds, &rail.window.rows, &spans, palette, g.foreground, tab_width, &grid);
         let texture = map_texture(painter.ctx(), tab, &keys, &grid, height, |i, texels| {

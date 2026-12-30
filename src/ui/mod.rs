@@ -349,22 +349,24 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     // The strips after the sidebar: how wide the pages are is what it leaves,
     // and a group along the top has its tabs over its own page.
-    let (spots, dividers) = groups::spots(state, title, ui.available_rect_before_wrap());
+    let (spots, dividers) = groups::spots(state, bar, title, ui.available_rect_before_wrap());
     let document_area = egui::CentralPanel::no_frame()
         .frame(egui::Frame::NONE.fill(state.scheme().globals().background))
         .show(ui, |_| {});
     for spot in &spots {
-        if let Some(bar) = spot.bar {
-            ui.painter().rect_filled(bar, 0.0, theme.tabbar);
+        if !spot.is_title {
+            ui.painter().rect_filled(spot.bar, 0.0, theme.tabbar);
         }
-        let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(("strip", win, spot.group)).max_rect(spot.strip));
+        let mut strip = ui.new_child(egui::UiBuilder::new().scope_id(egui::Id::unique(("strip", win, spot.group))).max_rect(spot.strip));
         actions.extend(tabbar::ui(state, &mut strip, spot, &spots));
     }
     actions.extend(spots.iter().find_map(|spot| groups::pressed(state, ui, spot)));
     // The one worked in last: it takes the keyboard once the others let go of it.
     let (here, others): (Vec<&groups::Spot>, Vec<&groups::Spot>) = spots.iter().partition(|spot| spot.group == state.win().group());
     for spot in others.into_iter().chain(here) {
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("page", win, spot.group)).max_rect(spot.page));
+        // An id that is not of the order they are drawn in: a press changes that,
+        // and what it began goes on in the next frame.
+        let mut child = ui.new_child(egui::UiBuilder::new().scope_id(egui::Id::unique(("page", win, spot.group))).max_rect(spot.page));
         child.set_clip_rect(spot.page.intersect(ui.clip_rect()));
         actions.extend(page(state, &mut child, spot.group, blocked));
     }
@@ -411,6 +413,9 @@ fn page(state: &AppState, ui: &mut egui::Ui, group: crate::state::groups::GroupI
     // what is under it: an install waiting to be started, a fetch to watch.
     // Only when the tab in front has one, which is nearly never.
     if state.shelves.contains_key(&tab.id) {
+        if state.active_tab_id() != Some(tab.id) {
+            shelf::let_go(ui.ctx(), tab.id);
+        }
         egui::Panel::top(egui::Id::unique(("shelf", state.win().id.0, group)))
             .exact_size(shelf::height(state, ui.ctx(), tab.id))
             // No hairline. The band is its own colour against the page, which

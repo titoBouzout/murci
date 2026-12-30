@@ -55,7 +55,7 @@ pub struct Check {
 }
 
 enum Message {
-    Check(Box<Check>),
+    Check(Vec<Check>),
     Drop(DocId),
     /// End the server that was started here, until another text needs it.
     Stop,
@@ -73,8 +73,9 @@ pub struct ProseHandle {
 }
 
 impl ProseHandle {
-    pub fn check(&self, check: Check) {
-        let _ = self.tx.send(Message::Check(Box::new(check)));
+    /// Ask about the stretches of one document that are on screen.
+    pub fn check(&self, checks: Vec<Check>) {
+        let _ = self.tx.send(Message::Check(checks));
     }
 
     /// A document closed: forget anything waiting for it.
@@ -119,7 +120,7 @@ pub fn spawn(actions: Sender<Action>) -> ProseHandle {
 fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>) {
     // One entry per document, newest text wins: work that arrives while a
     // check is waiting replaces it rather than queueing behind it.
-    let mut waiting: HashMap<DocId, (Instant, Box<Check>)> = HashMap::new();
+    let mut waiting: HashMap<DocId, (Instant, Vec<Check>)> = HashMap::new();
     // What the server last failed with, so a server that is not running is
     // reported once rather than every time the user scrolls.
     let mut reported: Option<String> = None;
@@ -151,9 +152,11 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>)
             enders.fetch_sub(1, Ordering::Relaxed);
         }
         match next {
-            Ok(Message::Check(check)) => {
-                let due = Instant::now() + Duration::from_millis(check.config.delay_ms);
-                waiting.insert(check.doc, (due, check));
+            Ok(Message::Check(checks)) => {
+                if let Some(first) = checks.first() {
+                    let due = Instant::now() + Duration::from_millis(first.config.delay_ms);
+                    waiting.insert(first.doc, (due, checks));
+                }
             }
             Ok(Message::Drop(doc)) => {
                 waiting.remove(&doc);
@@ -193,9 +196,10 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>)
             .map(|(doc, _)| *doc)
             .collect();
         for doc in ready {
-            let Some((_, check)) = waiting.remove(&doc) else {
+            let Some((_, checks)) = waiting.remove(&doc) else {
                 continue;
             };
+            let Some(check) = checks.first() else { continue };
             let version = check.version;
             let server = check.config.server.as_str();
             if server.is_empty() && look(&local) {
@@ -203,8 +207,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>)
             }
             let mut task = crate::state::progress::Work::new("Checking spelling and grammar").passing().start(&actions);
             let answer = match server.is_empty() {
-                true => local.ask(&actions, |server, wait| ask(&check, server, wait)),
-                false => ask(&check, server, Duration::from_millis(check.config.timeout_ms)),
+                true => local.ask(&actions, |server, wait| ask_all(&checks, server, wait)),
+                false => ask_all(&checks, server, Duration::from_millis(check.config.timeout_ms)),
             };
             if let Err(why) = &answer {
                 task.failed(why.clone());
@@ -242,6 +246,18 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>)
             }
         }
     }
+}
+
+/// What is wrong in all of these, in the order of the text and once where they
+/// overlap.
+fn ask_all(checks: &[Check], server: &str, wait: Duration) -> Result<Vec<Correction>, String> {
+    let mut items = Vec::new();
+    for check in checks {
+        items.extend(ask(check, server, wait)?);
+    }
+    items.sort_by_key(|item| (item.line, item.start_u16));
+    items.dedup_by(|a, b| (a.line, a.start_u16, a.end_line, a.end_u16, &a.rule) == (b.line, b.start_u16, b.end_line, b.end_u16, &b.rule));
+    Ok(items)
 }
 
 /// One round trip to the LanguageTool at `server`. The language and the rules

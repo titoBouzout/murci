@@ -47,8 +47,8 @@ pub enum Restored {
     Tab(crate::state::tab::TabId),
     /// A file on its way: the first tab onto it is this one.
     Path(std::path::PathBuf),
-    /// One more view of a file another slot is for, made once that is here.
-    Copy { path: std::path::PathBuf, view: crate::user::session::ViewSession, is_pinned: bool },
+    /// One more view of what the slot at `of` is for, made once that is here.
+    Copy { of: usize, view: crate::user::session::ViewSession, is_pinned: bool },
     /// Nothing came of it.
     Missing,
 }

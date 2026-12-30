@@ -3166,20 +3166,22 @@ impl AppState {
     pub(super) fn coloured_so_far(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap) {
                 // On the way, and only where it takes nothing away: colours a
                 // version behind stay up over the lines it has not reached.
+                let wanted = self.lines_looked_at(doc);
                 if let Some(document) = self.docs.get_mut(doc)
-                    && document.highlights.get().is_none_or(|was| !was.overlaps(&map))
+                    && !document.highlights.overlaps(&map)
                 {
                     if syntax.is_some() {
                         document.syntax = syntax;
                         document.syntax_rules = rules;
                     }
-                    document.highlights.accept(version, map);
+                    document.highlights.accept_beside(version, map, &wanted);
                     self.paint_highlights(doc);
                 }
     }
 
     pub(super) fn coloured(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap, w: &Workers) {
                 let mut redispatch = false;
+                let wanted = self.lines_looked_at(doc);
                 if let Some(document) = self.docs.get_mut(doc) {
                     if syntax.is_some() {
                         document.syntax = syntax;
@@ -3189,7 +3191,7 @@ impl AppState {
                         // shape of Ctrl+/ inserting the wrong thing.
                         document.syntax_rules = rules;
                     }
-                    document.highlights.accept(version, map);
+                    document.highlights.accept_beside(version, map, &wanted);
                     document.highlights.inflight = false;
                     if document.highlights.dirty {
                         document.highlights.dirty = false;

@@ -173,7 +173,7 @@ impl AppState {
         let jumps = self.pending_goto.iter_mut().map(|goto| &mut goto.0);
         let after = self.goto_after.as_mut().and_then(|(at, _)| at.as_mut());
         let slots = self.windows.iter_mut().flat_map(|win| &mut win.pending_order).filter_map(|slot| match &mut slot.what {
-            Restored::Path(at) | Restored::Copy { path: at, .. } => Some(at),
+            Restored::Path(at) => Some(at),
             _ => None,
         });
         for at in jumps.chain(after).chain(slots).chain(self.held.iter_mut().flat_map(|held| &mut held.files)) {

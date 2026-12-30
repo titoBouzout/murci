@@ -33,6 +33,7 @@ pub mod found;
 pub mod groups;
 pub mod fold;
 pub(crate) mod haystack;
+pub mod highlights;
 pub mod history;
 pub mod jumps;
 pub mod linked;
@@ -3643,9 +3644,7 @@ impl AppState {
                     }
             }
             Action::ViewportRows { tab, rows, tail, cols } => self.viewport_rows(tab, rows, tail, cols),
-            Action::HighlightWindow { doc, first, last, reach } => {
-                self.highlight_window(doc, first, last, reach, w);
-            }
+            Action::HighlightWindow { tab, lines } => self.highlight_window(tab, lines, w),
             Action::GotoLine { tab, line } => self.goto_line(tab, line),
 
             // ---- file tree -----------------------------------------------
@@ -4585,6 +4584,10 @@ impl AppState {
     /// Each document on screen and the priority of the window showing it, once
     /// per view showing it.
     fn showing(&self) -> impl Iterator<Item = (DocId, crate::workers::highlight::Priority)> + '_ {
+        self.on_screen().map(|(view, priority)| (view.doc, priority))
+    }
+
+    fn on_screen(&self) -> impl Iterator<Item = (&EditorView, crate::workers::highlight::Priority)> + '_ {
         use crate::workers::highlight::Priority;
         self.windows.iter().flat_map(move |win| {
             // A pending index that no tab has yet means this window is showing
@@ -4599,7 +4602,7 @@ impl AppState {
                 .chain(win.popups.iter().map(|popup| popup.id))
                 .chain(win.completion.as_ref().and_then(completion::Session::page))
                 .filter_map(|id| self.views.get(&id))
-                .map(move |view| (view.doc, priority))
+                .map(move |view| (view, priority))
         })
     }
 
@@ -4640,14 +4643,13 @@ impl AppState {
 
     /// How a tab of results is coloured over the lines it is showing: each
     /// block as its file would be, the head, headers and gaps as results.
-    fn results_segments(&self, doc: DocId) -> Option<Vec<Segment>> {
+    fn results_segments(&self, doc: DocId, lines: highlights::Lines) -> Option<Vec<Segment>> {
         let document = self.docs.get(doc)?;
         let linked = document.linked.as_deref()?;
-        let (first, last) = document.highlight_window;
         let results: std::sync::Arc<str> = std::sync::Arc::from("Find Results");
         Some(
             linked
-                .runs(&document.text, first, last)
+                .runs(&document.text, lines.first, lines.last)
                 .into_iter()
                 .map(|(start_line, end_line, file)| Segment {
                     start_line,
@@ -4716,14 +4718,12 @@ impl AppState {
         let skip_scopes = prose.skip_scopes.clone();
         let prose_syntaxes = prose.syntaxes.clone();
         let color_scopes = self.color_scopes();
-        let results = self.results_segments(doc);
+        let lines = self.lines_to_colour(doc);
+        let results = self.results_segments(doc, lines);
         let tab_width = self.docs.get(doc).map_or(1, |document| self.tab_width(document).max(1));
         let document = self.docs.get_mut(doc)?;
         let dirty = std::mem::replace(&mut document.dirty, Dirty::CLEAN);
-        let (first, last) = document.highlight_window;
-        let drawn = !document.colourer_answered()
-            && !document.highlights.is_stale(document.version)
-            && document.highlights.get().is_some_and(|map| map.covers(first, last, document.highlight_reach));
+        let drawn = !document.colourer_answered() && document.highlights.answers(lines, document.version);
         Some(HighlightRequest {
             doc,
             version: document.version,
@@ -4736,9 +4736,9 @@ impl AppState {
             // ever drawn; a tab of results only where it is being looked at.
             window: match results.is_none() && !document.segments.is_empty() {
                 true => (0, usize::MAX),
-                false => document.highlight_window,
+                false => (lines.first, lines.last),
             },
-            reach: document.highlight_reach,
+            reach: lines.reach,
             segments: results.unwrap_or_else(|| document.segments.clone()),
             // Empty when the checker is off, and then the colourer does not
             // even look: a file nobody is checking pays nothing for this.
@@ -4824,7 +4824,7 @@ impl AppState {
                 // map in hand was built without them (or with the old ones).
                 // Stale, not cleared: the colours are mostly still right, and
                 // dropping them flashes the whole document white.
-                doc.dirty.everything_from(doc.highlight_window.0);
+                doc.dirty.everything_from(doc.highlights.first_line());
                 doc.highlights.stale();
                 // The window it is showing, so the pass that has to happen is
                 // one that can be asked for below.
@@ -4898,43 +4898,35 @@ impl AppState {
             document.prose_sent = None;
             return;
         }
-        let Some(map) = document.highlights.get() else {
-            return;
-        };
         // A map that is only being *shown* while its replacement is computed
         // describes text that has moved on. Its prose runs are offsets into
         // that text, so a check built from them would come back with marks in
         // the wrong places — and unlike a colour, a mark in the wrong place is
         // a complaint about a word nobody wrote.
-        if document.highlights.is_stale(document.version) {
+        let maps = document.highlights.fresh(document.version);
+        if maps.is_empty() {
             return;
         }
-        if map.prose.is_empty() {
+        let version = document.version;
+        let sent = maps.iter().map(|map| (map.first, (map.first + map.lines.len()).min(document.len_lines()))).collect();
+        let checks: Vec<_> = maps
+            .into_iter()
+            .map(|map| (map.first, prose_pieces(&document.text, map, config.max_chars)))
+            .filter(|(_, pieces)| !pieces.is_empty())
+            .map(|(first_line, pieces)| crate::workers::languagetool::Check { doc, version, first_line, pieces, config: config.clone() })
+            .collect();
+        if checks.is_empty() {
             // Nothing to check here. Say so, so the squiggles from the window
             // before this one do not linger over code they were never about.
-            document.corrections.accept(document.version, Vec::new());
+            document.corrections.accept(version, Vec::new());
             document.prose_sent = None;
             return;
         }
-        let first = map.first;
-        let last = (map.first + map.lines.len()).min(document.len_lines());
-        if document.prose_sent == Some((first, last, document.version)) {
-            return;
+        let sent = Some((sent, version));
+        if document.prose_sent != sent {
+            document.prose_sent = sent;
+            w.prose.check(checks);
         }
-        document.prose_sent = Some((first, last, document.version));
-
-        let pieces = prose_pieces(&document.text, map, config.max_chars);
-        if pieces.is_empty() {
-            document.corrections.accept(document.version, Vec::new());
-            return;
-        }
-        w.prose.check(crate::workers::languagetool::Check {
-            doc,
-            version: document.version,
-            first_line: first,
-            pieces,
-            config,
-        });
     }
 
     /// What a scroll does to the report: the box points at a character on
@@ -5015,13 +5007,30 @@ impl AppState {
     /// The editor reporting the lines it is drawing. Costs a request only when
     /// the map in hand cannot answer for them — scrolling within the margin
     /// the worker already coloured is free.
-    fn highlight_window(&mut self, doc: DocId, first: usize, last: usize, reach: usize, w: &Workers) {
-        let Some(document) = self.docs.get_mut(doc) else {
+    fn highlight_window(&mut self, tab: TabId, lines: highlights::Lines, w: &Workers) {
+        let Some(view) = self.views.get_mut(&tab) else {
             return;
         };
-        document.highlight_window = (first, last);
-        document.highlight_reach = reach;
+        view.coloured = Some(lines);
+        let doc = view.doc;
         self.request_highlight(doc, w);
+    }
+
+    /// Where the views on screen of a document are looking, the one worked in first.
+    fn lines_looked_at(&self, doc: DocId) -> Vec<highlights::Lines> {
+        let active = self.active_view().filter(|view| view.doc == doc);
+        let shown = self.on_screen().map(|(view, _)| view).filter(|view| view.doc == doc);
+        // A text cut shorter since has no more lines than it has.
+        let end = self.docs.get(doc).map_or(0, |document| document.text.len_lines());
+        let within = |lines: highlights::Lines| highlights::Lines { first: lines.first.min(end), last: lines.last.min(end), ..lines };
+        active.into_iter().chain(shown).filter_map(|view| view.coloured).map(within).collect()
+    }
+
+    /// The lines to colour next: of those looked at, the first with no answer.
+    fn lines_to_colour(&self, doc: DocId) -> highlights::Lines {
+        let looked_at = self.lines_looked_at(doc);
+        let unanswered = self.docs.get(doc).and_then(|document| looked_at.iter().find(|lines| !document.highlights.answers(**lines, document.version)));
+        unanswered.or(looked_at.first()).copied().unwrap_or_default()
     }
 
     /// Which project a document is in, and so which server it talks to.
@@ -7519,7 +7528,7 @@ fn trailing_blanks(doc: &Document, is_kept: &dyn Fn(usize) -> bool) -> Vec<Edit>
 fn is_unread(doc: &Document, line: usize) -> bool {
     let is_plain = doc.language == Language::PlainText && doc.syntax.as_deref().is_none_or(|syntax| syntax == "Plain Text");
     let reach = doc.text.line(line).len_chars();
-    !is_plain && !doc.highlights.get().is_some_and(|map| map.covers(line, line + 1, reach))
+    !is_plain && !doc.highlights.reaches(line, reach)
 }
 
 /// The line terminator a file without a final one is given on save, in the

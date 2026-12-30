@@ -177,15 +177,32 @@ fn field_id(view: TabId, which: Which) -> egui::Id {
     egui::Id::unique(("shelf-field", view, which))
 }
 
+#[cfg(test)]
+pub fn query_field(view: TabId) -> egui::Id {
+    field_id(view, Which::Query)
+}
+
 /// Which of the shelf's fields has the keyboard, as the target its map is
 /// dispatched with.
 pub fn field_with_keyboard(state: &AppState, ctx: &egui::Context) -> Option<Target> {
     let view = state.active_shelf()?;
+    focused_field(ctx, view).map(|(target, _)| target)
+}
+
+fn focused_field(ctx: &egui::Context, view: TabId) -> Option<(Target, egui::Id)> {
     let focused = ctx.memory(|m| m.focused())?;
     [(Which::Query, Target::Question), (Which::Replacement, Target::Beside), (Which::Include, Target::Beside), (Which::Context, Target::Beside)]
         .into_iter()
         .find(|(which, _)| field_id(view, *which) == focused)
-        .map(|(_, target)| target)
+        .map(|(_, target)| (target, focused))
+}
+
+/// Take the keyboard from the fields of a shelf that is on screen in a split
+/// nobody is working in.
+pub fn let_go(ctx: &egui::Context, view: TabId) {
+    if let Some((_, field)) = focused_field(ctx, view) {
+        ctx.memory_mut(|m| m.surrender_focus(field));
+    }
 }
 
 /// One of the shelf's fields, when it has that one.

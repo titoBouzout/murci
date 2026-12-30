@@ -69,7 +69,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
     // against the corner of the screen (`ui::render` drops the strip's left
     // padding with the top one) and a border on both sides would be two gaps
     // between neighbours.
-    let flush = spot.is_title() && super::fills_screen(ui);
+    let flush = spot.is_title && super::fills_screen(ui);
     let (gap, border) = match flush {
         true => (0.0, metrics.tab_spacing),
         false => (metrics.tab_spacing, 0.0),
@@ -590,7 +590,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
         // The left button only: the right one opens the menu below, and a
         // right-press that wandered a pixel would otherwise hand the window to
         // the compositor to drag while the menu was coming up.
-        if spot.is_title() && response.drag_started_by(egui::PointerButton::Primary) {
+        if spot.is_title && response.drag_started_by(egui::PointerButton::Primary) {
             actions.push(Action::DragWindow(state.win().id));
             crate::ui::handed_over_drag(ui.ctx());
         }
@@ -734,6 +734,12 @@ fn corner_button(state: &AppState, bar: Rect, back: f32) -> Rect {
         Pos2::new(bar.right() - width * (back + 0.5), bar.center().y),
         Vec2::new(width, bar.height().max(1.0)),
     )
+}
+
+/// How much of the end of a title bar the buttons there take.
+pub fn corner_width(state: &AppState) -> f32 {
+    let buttons = if super::sidebar::window_buttons_shown(state) { 5.0 } else { 2.0 };
+    buttons * state.theme().metrics.tabbar_button_width
 }
 
 /// Where the window's own buttons are on a title bar.

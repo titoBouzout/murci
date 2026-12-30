@@ -8,7 +8,7 @@ use ropey::Rope;
 
 use super::derived::Derived;
 use super::history::{Carets, History, Transaction};
-use crate::syntax::{HighlightMap, Language};
+use crate::syntax::Language;
 use crate::user::settings::SyntaxIndent;
 
 slotmap::new_key_type! {
@@ -1004,7 +1004,7 @@ pub struct Document {
     pub encoding: Option<super::encoding::Enc>,
     pub language: Language,
 
-    pub highlights: Derived<HighlightMap>,
+    pub highlights: super::highlights::Highlights,
     /// The version each [`Channel`] last spoke about.
     diagnosed: [Option<u64>; 2],
     /// What the language server has complained about, **sorted by line** and
@@ -1020,10 +1020,10 @@ pub struct Document {
     pub corrections: Derived<Vec<Correction>>,
     /// Set on an outline tab's document: what it lists.
     pub outline: Option<Box<Outline>>,
-    /// The window and the version the last check went out for, so scrolling
+    /// The windows and the version the last check went out for, so scrolling
     /// inside what has already been asked about costs nothing and a frame does
     /// not re-ask sixty times a second.
-    pub prose_sent: Option<(usize, usize, u64)>,
+    pub prose_sent: Option<(Vec<(usize, usize)>, u64)>,
 
     /// What this buffer can be taken back through, and which of those states
     /// its file holds. Everything about the two stacks is [`History`]'s: the
@@ -1050,11 +1050,6 @@ pub struct Document {
     /// long file — and finds its way back to the states below an edit, so one
     /// at the top does not cost the whole file either.
     pub dirty: crate::workers::highlight::Dirty,
-    /// Window of lines the colourer was last asked for, so a scroll that stays
-    /// inside it costs nothing.
-    pub highlight_window: (usize, usize),
-    /// And how far into its lines, in characters: see `HighlightRequest::reach`.
-    pub highlight_reach: usize,
     /// The wrapped rows of its long lines, for this version of the text.
     pub wraps: crate::tabs::editor::WrapCache,
     /// What the colourer says it is actually using — the name of the Sublime
@@ -1250,7 +1245,7 @@ impl Document {
             gone: false,
             encoding: None,
             language,
-            highlights: Derived::default(),
+            highlights: Default::default(),
             diagnosed: [None; 2],
             diagnostics: Derived::default(),
             corrections: Derived::default(),
@@ -1259,8 +1254,6 @@ impl Document {
             history: History::default(),
             replaced: false,
             dirty: crate::workers::highlight::Dirty::ALL,
-            highlight_window: (0, 0),
-            highlight_reach: 0,
             wraps: Default::default(),
             syntax_rules: None,
             syntax: None,
@@ -1868,11 +1861,11 @@ impl Document {
     }
 
     fn read_color(&self, at: usize, fresh: bool) -> Option<Swatch> {
-        if fresh && self.highlights.is_stale(self.version) {
-            return None;
-        }
-        let map = self.highlights.get()?;
         let line = self.text.char_to_line(at);
+        let map = match fresh {
+            true => self.highlights.fresh_on(line, self.version)?,
+            false => self.highlights.on(line)?,
+        };
         let start = self.text.line_to_char(line);
         map.colors_on(line)
             .iter()
@@ -2245,7 +2238,7 @@ impl Document {
     /// of that has arrived what is known of the language by its name.
     pub fn comments_on(&self, line: usize) -> std::borrow::Cow<'_, crate::syntax::Comments> {
         use std::borrow::Cow;
-        if let Some(own) = self.highlights.get().and_then(|map| map.comments_on(line)) {
+        if let Some(own) = self.highlights.on(line).and_then(|map| map.comments_on(line)) {
             return Cow::Borrowed(own);
         }
         match self.syntax_rules.as_deref() {
@@ -2258,14 +2251,14 @@ impl Document {
     /// them, where the colours have reached.
     pub fn place_of(&self, at: usize) -> Option<super::brackets::Place> {
         let line = self.text.try_char_to_line(at).ok()?;
-        self.highlights.get()?.place_of(line, at - self.text.line_to_char(line))
+        self.highlights.on(line)?.place_of(line, at - self.text.line_to_char(line))
     }
 
     /// Whether a character is of a string, or of code in one, where the colours
     /// have reached.
     pub fn is_in_string(&self, at: usize) -> bool {
         let line = self.text.char_to_line(at);
-        self.highlights.get().is_some_and(|map| map.is_in_string(line, at - self.text.line_to_char(line)))
+        self.highlights.on(line).is_some_and(|map| map.is_in_string(line, at - self.text.line_to_char(line)))
     }
 
     /// Where the block a server says starts on `line` ends: the outermost of them.
@@ -2275,7 +2268,7 @@ impl Document {
     }
 
     pub fn opens_by_scope(&self, line: usize) -> bool {
-        self.highlights.get().is_some_and(|map| map.heads.binary_search(&line).is_ok())
+        self.highlights.on(line).is_some_and(|map| map.heads.binary_search(&line).is_ok())
     }
 
     /// The innermost block a line is in or heads. Reads every block starting

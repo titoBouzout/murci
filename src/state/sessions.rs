@@ -93,6 +93,22 @@ impl AppState {
 
     pub(super) fn window_session(&self, win: &Window) -> session::WindowSession {
         let fronts: Vec<TabId> = win.fronts().collect();
+        // Of the views of a buffer without a file, the one that brings it back:
+        // that of its question, where it was the answer to one.
+        let mut keepers: HashMap<DocId, TabId> = HashMap::new();
+        for tab in &win.tabs {
+            let Some(doc) = self.views.get(&tab.id).map(|view| view.doc) else { continue };
+            if self.docs.get(doc).is_some_and(|doc| doc.path.is_none()) {
+                let keeper = keepers.entry(doc).or_insert(tab.id);
+                if self.shelves.contains_key(&tab.id) && !self.shelves.contains_key(keeper) {
+                    *keeper = tab.id;
+                }
+            }
+        }
+        let keeper_of = |index: usize| {
+            let tab = win.tabs[index].id;
+            keepers.get(&self.views.get(&tab)?.doc).copied().filter(|keeper| *keeper != tab)
+        };
         let written: Vec<(usize, session::TabSession)> = win
             .tabs
             .iter()
@@ -210,9 +226,16 @@ impl AppState {
                 (index, session::TabSession { is_pinned, group, is_front, ..tab })
             })
             .collect();
+        let mut written = written;
+        let place_of = |written: &[(usize, session::TabSession)], tab: TabId| written.iter().position(|(index, _)| win.tabs.get(*index).is_some_and(|other| other.id == tab));
+        for at in 0..written.len() {
+            if let Some(of) = keeper_of(written[at].0).and_then(|keeper| place_of(&written, keeper)) {
+                let session::TabSession { view, is_pinned, group, is_front, .. } = std::mem::take(&mut written[at].1);
+                written[at].1 = session::TabSession { copy_of: Some(of), view, is_pinned, group, is_front, ..Default::default() };
+            }
+        }
         // What was typed through a tab of results is in files nothing else
         // shows, and comes back as tabs of those files.
-        let mut written = written;
         for tab in win.tabs.iter() {
             // Once per tab of results, from its first view in any window.
             let Some(results) = self.results_doc(tab.id) else { continue };
@@ -273,10 +296,18 @@ impl AppState {
                 },
             ));
         }
-        // And the other views of files that are.
+        // And the other views of what was open.
         for slot in &win.pending_order {
-            let Restored::Copy { path, view, is_pinned } = &slot.what else { continue };
-            let copy = session::TabSession { path: Some(path.clone()), view: view.clone(), is_pinned: *is_pinned, group: slot.group, is_front: slot.is_front, ..Default::default() };
+            let Restored::Copy { of, view, is_pinned } = &slot.what else { continue };
+            let (path, copy_of) = match win.pending_order.get(*of).map(|slot| &slot.what) {
+                Some(Restored::Path(path)) => (Some(path.clone()), None),
+                Some(Restored::Tab(tab)) => match self.doc_of(*tab).and_then(|doc| doc.path.clone()) {
+                    Some(path) => (Some(path), None),
+                    None => (None, place_of(&written, *tab)),
+                },
+                _ => continue,
+            };
+            let copy = session::TabSession { path, copy_of, view: view.clone(), is_pinned: *is_pinned, group: slot.group, is_front: slot.is_front, ..Default::default() };
             written.push((usize::MAX, copy));
         }
         // Tab indices shift when a tab is not written at all, so remember the
@@ -591,9 +622,9 @@ impl AppState {
                 let path = tab.path.clone();
                 let (is_pinned, group, is_front) = (tab.is_pinned, tab.group, tab.is_front);
                 let slot = |what| Slot { what, group, is_front, is_placed: false };
-                // One more view of a file already asked for waits for it.
-                if let Some(path) = path.as_deref().filter(|path| self.is_restoring(path)) {
-                    let what = Restored::Copy { path: path.to_path_buf(), view: tab.view, is_pinned };
+                // One more view of what is already asked for waits for it.
+                if let Some(of) = tab.copy_of.or_else(|| self.restoring_at(path.as_deref()?)) {
+                    let what = Restored::Copy { of, view: tab.view, is_pinned };
                     self.win_mut().pending_order.push(slot(what));
                     continue;
                 }
@@ -618,10 +649,10 @@ impl AppState {
         self.settle_pending_active();
     }
 
-    /// Whether a tab of this file is among those this window has had back or
-    /// asked for so far.
-    fn is_restoring(&self, path: &Path) -> bool {
-        self.win().pending_order.iter().any(|slot| match &slot.what {
+    /// Which of the tabs this window has had back or asked for so far is of
+    /// this file.
+    fn restoring_at(&self, path: &Path) -> Option<usize> {
+        self.win().pending_order.iter().position(|slot| match &slot.what {
             Restored::Path(at) => at == path,
             Restored::Tab(tab) => self.doc_of(*tab).and_then(|doc| doc.path.as_deref()) == Some(path),
             Restored::Copy { .. } | Restored::Missing => false,

@@ -285,6 +285,10 @@ pub struct TabSession {
     pub group: GroupId,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_front: bool,
+    /// One more view of what that tab of this window shows, by its place in the
+    /// list: how a buffer without a file is still one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<usize>,
     /// Its file is not followed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_held: bool,

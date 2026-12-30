@@ -390,14 +390,19 @@ impl AppState {
         }
     }
 
-    /// The other views a session had of files that are back by now.
+    /// The other views a session had of what is back by now.
     pub(super) fn restore_copies(&mut self, id: WindowId) {
         let slots = self.win_by(id).map_or(0, |win| win.pending_order.len());
         for at in 0..slots {
             let Some(slot) = self.win_by(id).and_then(|win| win.pending_order.get(at)) else { return };
-            let Restored::Copy { path, view, is_pinned } = &slot.what else { continue };
-            let (group, is_pinned, session) = (slot.group, *is_pinned, view.clone());
-            let what = match self.doc_by_path(path) {
+            let Restored::Copy { of, view, is_pinned } = &slot.what else { continue };
+            let (of, group, is_pinned, session) = (*of, slot.group, *is_pinned, view.clone());
+            let doc = match self.win_by(id).and_then(|win| win.pending_order.get(of)).map(|slot| &slot.what) {
+                Some(Restored::Path(path)) => self.doc_by_path(path),
+                Some(Restored::Tab(tab)) => self.views.get(tab).map(|view| view.doc),
+                _ => None,
+            };
+            let what = match doc {
                 Some(doc) => {
                     let tab = self.next_tab();
                     let mut view = self.new_view(doc);
@@ -591,5 +596,21 @@ mod tests {
         let narrow = read(r#"{"split":{"is_across":true,"share":7,"parts":[{"one":{"id":1,"scroll":-3}},{"one":{"id":2}}]}}"#);
         assert!(matches!(narrow, Groups::Split { share, .. } if share < 1.0));
         assert_eq!(narrow.scroll(GroupId(1)), 0.0);
+    }
+
+    /// Two views of text no file has are one buffer still.
+    #[test]
+    fn a_session_brings_back_two_views_of_an_untitled_buffer_as_one() {
+        let (mut state, w, _rx) = with(&[]);
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Insert("pear".into()) }, &w);
+        run(&mut state, &w, Command::Split(Edge::Right));
+        let written = serde_json::to_string(&state.session()).unwrap();
+        assert_eq!(written.matches("pear").count(), 1);
+        let mut back = AppState::default();
+        back.restore_session(serde_json::from_str(&written).unwrap(), &w);
+        assert_eq!((back.docs.len(), back.win().tabs.len(), back.win().fronts().count()), (1, 2, 2));
+        assert_eq!(back.active_doc().unwrap().text.to_string().trim_end(), "pear");
     }
 }

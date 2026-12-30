@@ -422,7 +422,7 @@ impl AppState {
         // The columns that are here were worked out from the scheme as it was
         // before this read, whatever it says now.
         for doc in self.docs.values_mut() {
-            if let Some(map) = doc.highlights.get_mut() {
+            for map in doc.highlights.all_mut() {
                 map.forget_palettes();
                 map.resolve(self.scheme.key, |stacks| self.scheme.palette(&mut self.stack_colors, stacks));
             }

@@ -866,7 +866,7 @@ pub enum Action {
     /// is what says what that is; the state layer answers it only when the
     /// colours in hand do not already cover it. `reach` is how many
     /// characters into a line the furthest of them goes.
-    HighlightWindow { doc: DocId, first: usize, last: usize, reach: usize },
+    HighlightWindow { tab: TabId, lines: super::highlights::Lines },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     /// Scroll the line the view follows into the middle of it, moving no caret.
     CenterCaret { tab: TabId },
