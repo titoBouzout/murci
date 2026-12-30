@@ -580,7 +580,6 @@ const URI_LIST: &str = "text/uri-list";
 #[cfg(target_os = "linux")]
 const KDE_CUT: &str = "application/x-kde-cutselection";
 
-///
 /// The clipboard of whoever runs the tests is theirs: only the tests that are
 /// asked for by name take it, and they do not come through here.
 pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
