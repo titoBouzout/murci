@@ -10110,7 +10110,7 @@ fn build_edits(
             //
             // Nor of a line nobody wrote by hand: what is read of one is read
             // again for every caret in it.
-            const READ: usize = 16 * 1024;
+            const READ: usize = 4 * 1024;
             let is_long = |(start, end): (usize, usize)| end - start > READ;
             let rules = language.filter(|_| auto.indent && !is_long((line_start, line_end)));
             // Asked about the part of the line the caret leaves behind, not the

@@ -77,3 +77,40 @@ fn what_many_carets_cost() {
         }
     }
 }
+
+/// Each key that edits, at some thousand carets in one long line.
+#[test]
+#[ignore = "a measurement, not an assertion: make bench-edits"]
+fn what_each_key_costs_in_one_line() {
+    let mut bench = Bench::new();
+    let text = "{\"pear\": [1, 2]}, ".repeat(20_000);
+    let places: Vec<usize> = text.match_indices("}, ").map(|(at, _)| at + 2).take(2_000).collect();
+    let (_, tab) = bench.open("one.json", Rope::from_str(&text));
+    let ops = [
+        EditOp::Insert("x".into()),
+        EditOp::Insert("(".into()),
+        EditOp::Insert("}".into()),
+        EditOp::Backspace,
+        EditOp::Delete,
+        EditOp::DeleteWord { forward: false, part: false },
+        EditOp::Indent,
+        EditOp::Newline,
+        EditOp::Paste("a\nb".into()),
+        EditOp::PasteIndented("a\nb".into()),
+        EditOp::DeleteToLine { end: true },
+        EditOp::Outdent,
+        EditOp::ToggleBlockComment,
+        EditOp::SwapQuotes,
+        EditOp::Transpose(Transpose::Chars),
+        EditOp::WrapInTag("p".into()),
+        EditOp::CloseTag,
+    ];
+    for op in ops {
+        let carets = places.iter().enumerate().map(|(n, at)| Caret { primary: n == 0, ..Caret::at(*at) }).collect();
+        bench.state.views.get_mut(&tab).unwrap().set_carets(carets);
+        let start = Instant::now();
+        bench.apply(Action::Edit { tab, op: op.clone() });
+        println!("{:<24} {:>9.0} us", format!("{op:?}").chars().take(24).collect::<String>(), us(start.elapsed()));
+        bench.apply(Action::Undo { tab });
+    }
+}
