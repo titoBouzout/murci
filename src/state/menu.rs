@@ -106,6 +106,8 @@ impl AppState {
             Action::Undo { tab } => now(self.can_undo(*tab)),
             Action::InvertSelection { tab } => now(self.views.get(tab).is_some_and(|view| view.has_selection())),
             Action::UnfoldAll { tab } => now(self.views.get(tab).is_some_and(|view| !view.folds.is_empty())),
+            Action::Edit { tab, .. } | Action::PasteInto(tab, _) if doc_in(tab).is_some_and(|doc| doc.read_only) => Offer::Never,
+            Action::Clipboard(ClipOp::Cut) if about.is_some_and(|about| matches!(&about.target, Target::Char { view, .. } if doc_in(view).is_some_and(|doc| doc.read_only))) => Offer::Never,
             Action::Edit { op: EditOp::Conflict(_), .. } => ever(about.is_some_and(|about| about.in_conflict)),
             Action::Edit { tab, op: EditOp::ToggleComment } => ever(doc_in(tab).is_some_and(|doc| {
                 self.views[tab].comments_at_carets(doc).any(|comments| !comments.is_none())
@@ -211,6 +213,24 @@ mod tests {
         assert_eq!(offers(&state, Command::ResolveConflict(conflict::Keep::Mine), &text), Offer::Yes);
         for command in of_tab.into_iter().filter(|command| *command != Command::ReopenClosedTab) {
             assert_eq!(offers(&state, command.clone(), &tab), Offer::Yes, "{command:?}");
+        }
+    }
+
+    /// What cannot be edited is copied from, and offers nothing that edits.
+    #[test]
+    fn a_text_that_only_reads_offers_no_edits() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some("/p/a.rs".into()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        let text = Target::Char { view: state.active_tab_id().unwrap(), pos: 0 };
+        state.menu_opened(text.clone(), false, &w);
+        for (is_read_only, offered) in [(false, Offer::Yes), (true, Offer::Never)] {
+            state.docs[doc].read_only = is_read_only;
+            for command in [Command::Cut, Command::Paste, Command::ToggleComment] {
+                assert_eq!(offers(&state, command.clone(), &text), offered, "{command:?}");
+            }
+            assert_eq!(offers(&state, Command::Copy, &text), Offer::Yes);
         }
     }
 

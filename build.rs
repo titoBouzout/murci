@@ -107,6 +107,7 @@ fn windows_resources() {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
+    println!("cargo:rerun-if-changed=.syntaxes/extra-licences");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
