@@ -515,7 +515,7 @@ impl AppState {
         let Some(auto) = self.docs.get(doc_id).map(|doc| self.auto_edits(doc)) else { return };
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
         let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
-        let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules };
+        let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at: None };
         // The other name of each tag being renamed is edited by a caret of its
         // own, there for this one edit: one splice more, and one undo for both.
         let names = self.tags_renamed(tab, &op);
@@ -747,11 +747,16 @@ impl AppState {
         known.sort_unstable();
         // Each with whether every caret in it stays in it.
         let mut names: Vec<(tab::TagNames, bool)> = Vec::new();
+        let mut scan = Scan::of(settings.match_scan_limit);
         for caret in carets {
             let (from, to) = caret.range();
             let holds = |(start, end): (usize, usize)| start <= from && to <= end;
             let either = known[..known.partition_point(|(here, _)| here.0 <= from)].last().copied().filter(|(here, _)| holds(*here));
-            let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, settings.match_scan_limit, &|at| doc.place_of(at)));
+            let pair = either.or_else(|| tag_pair(&doc.text, caret.cursor, &mut scan, &|at| doc.place_of(at)));
+            // All of them or none: half of the pairs renamed is no name anybody meant.
+            if scan.is_spent() {
+                return Vec::new();
+            }
             let Some((here, there)) = pair.filter(|(here, _)| holds(*here)) else { continue };
             // With nothing selected, what goes is beside the caret.
             let bare = from == to;

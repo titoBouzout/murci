@@ -159,6 +159,7 @@
             tags: NO_TAGS,
             auto,
             rules: edit_rules(rules.map(std::sync::Arc::new), auto),
+            left_at: None,
         }
     }
 
@@ -2630,7 +2631,7 @@
     #[test]
     fn a_caret_in_a_tag_name_finds_its_partner() {
         let text = Rope::from_str("<ul>\n  <li>a</li>\n</ul>\n");
-        let pair = |at: usize| tag_pair(&text, at, 20_000, &|_| None);
+        let pair = |at: usize| tag_pair(&text, at, &mut Scan::of(20_000), &|_| None);
 
         // In `ul`, either end of the name.
         assert_eq!(pair(2), Some(((1, 3), (20, 22))));
@@ -2644,28 +2645,28 @@
         assert_eq!(pair(11), None, "in the text");
         assert_eq!(pair(0), None, "before the `<`");
         assert_eq!(
-            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000, &|_| None),
+            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, &mut Scan::of(20_000), &|_| None),
             None,
             "in an attribute"
         );
         // A tag that answers itself has no partner to point at.
-        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000, &|_| None), None);
-        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000, &|_| None), None);
+        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, &mut Scan::of(20_000), &|_| None), None);
+        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, &mut Scan::of(20_000), &|_| None), None);
         // Unclosed is unmarked, and so is a partner further away than the
         // search may read.
-        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000, &|_| None), None);
-        assert_eq!(tag_pair(&text, 2, 4, &|_| None), None);
+        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, &mut Scan::of(20_000), &|_| None), None);
+        assert_eq!(tag_pair(&text, 2, &mut Scan::of(4), &|_| None), None);
 
         // One in a comment answers nothing outside it, from either side.
         let commented = Rope::from_str("<b>x<!-- </b> <b> -->y</b>");
         let place = |at: usize| Some(if (4..21).contains(&at) { brackets::Place::Text } else { brackets::Place::Code });
-        assert_eq!(tag_pair(&commented, 1, 20_000, &place), Some(((1, 2), (24, 25))));
-        assert_eq!(tag_pair(&commented, 24, 20_000, &place), Some(((24, 25), (1, 2))));
-        assert_eq!(tag_pair(&commented, 11, 20_000, &place), None);
+        assert_eq!(tag_pair(&commented, 1, &mut Scan::of(20_000), &place), Some(((1, 2), (24, 25))));
+        assert_eq!(tag_pair(&commented, 24, &mut Scan::of(20_000), &place), Some(((24, 25), (1, 2))));
+        assert_eq!(tag_pair(&commented, 11, &mut Scan::of(20_000), &place), None);
 
         // A pair inside a string is still a pair: this reads text, not syntax.
         let jsx = Rope::from_str("const s = \"<b>hi</b>\";");
-        assert_eq!(tag_pair(&jsx, 12, 20_000, &|_| None), Some(((12, 13), (18, 19))));
+        assert_eq!(tag_pair(&jsx, 12, &mut Scan::of(20_000), &|_| None), Some(((12, 13), (18, 19))));
     }
 
     /// Swap Quotes turns every quoted run on the lines the carets touch the
@@ -3844,6 +3845,31 @@
             let doc = shown.state.docs.values().next().unwrap();
             assert!(doc.text == "typed one" && !doc.gone, "{how:?}");
         }
+    }
+
+    /// Many carets at tags that never close, or in one line nobody wrote by
+    /// hand: a key there is typed, and nothing is read again for each of them.
+    #[test]
+    fn a_key_at_many_carets_does_not_read_the_text_for_each() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let mut typed = |name: &str, text: &str, at: &str, op: EditOp| {
+            let places: Vec<usize> = text.match_indices(at).map(|(at, _)| at + 1).collect();
+            let doc = state.docs.insert(Document::new(Some(name.into()), Rope::from_str(text)));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            state.views.get_mut(&tab).unwrap().set_carets(places.iter().enumerate().map(|(n, at)| Caret { primary: n == 0, ..Caret::at(*at) }).collect());
+            let begun = std::time::Instant::now();
+            state.apply(Action::Edit { tab, op }, &w);
+            assert!(begun.elapsed() < std::time::Duration::from_secs(15), "{name}: {:?}", begun.elapsed());
+            state.docs[doc].text.to_string()
+        };
+        let open = "<li>one\n".repeat(3_000);
+        assert_eq!(typed("/p/open.html", &open, "li>", EditOp::Insert("x".into())), open.replace("<li", "<lxi"));
+        let closed = "<b>one</b>\n".repeat(3_000);
+        assert_eq!(typed("/p/closed.html", &closed, "<b", EditOp::Insert("x".into())), closed.replace("<b", "<xb").replace("/b", "/xb"));
+        let line = "{\"pear\": 1}, ".repeat(3_000);
+        assert_eq!(typed("/p/one.json", &line, ", ", EditOp::Newline), line.replace(", ", ",\n "));
     }
 
     /// A rename made here is known before the disk is looked at, which says it

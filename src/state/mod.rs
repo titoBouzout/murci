@@ -7802,13 +7802,35 @@ fn echoes(carets: &[Caret], names: &[tab::TagNames]) -> Vec<Caret> {
     names.iter().flat_map(echo).collect()
 }
 
+/// How far the other name of a tag is looked for: so many characters for one,
+/// and for all the carets of one question what several of those come to. Tags
+/// that never close would otherwise cost every caret the most there is.
+pub struct Scan {
+    each: usize,
+    left: usize,
+}
+
+impl Scan {
+    /// How many tags may be looked for in vain.
+    const IN_VAIN: usize = 16;
+
+    pub fn of(each: usize) -> Scan {
+        Scan { each, left: each.saturating_mul(Scan::IN_VAIN) }
+    }
+
+    /// Whether some were not looked for as far as they could have been.
+    pub fn is_spent(&self) -> bool {
+        self.left == 0
+    }
+}
+
 /// The two names to mark for a caret at `at`: the tag name it is standing in,
 /// and the name of the tag that answers it.
 ///
 /// Nothing is marked for a caret out among the attributes — the marking says
 /// "this name answers that one", which is a sentence about names — and nothing
 /// for a tag that answers itself, which has no partner to point at.
-pub fn tag_pair(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<((usize, usize), (usize, usize))> {
+pub fn tag_pair(text: &Rope, at: usize, scan: &mut Scan, place: brackets::Places<'_>) -> Option<((usize, usize), (usize, usize))> {
     let at = at.min(text.len_chars());
     // Back to the `<` this tag starts with. A `>` on the way is the end of the
     // tag before it: the caret is in text, not in a tag.
@@ -7831,12 +7853,14 @@ pub fn tag_pair(text: &Rope, at: usize, budget: usize, place: brackets::Places<'
         return None;
     }
     let here = (tag.name_start, tag.name_end);
+    let budget = scan.each.min(scan.left);
     let there = if tag.closing {
-        opening_tag_before(text, open, &tag.name, budget, place)?
+        opening_tag_before(text, open, &tag.name, budget, place)
     } else {
-        closing_tag_after(text, tag.end, &tag.name, budget, place(open) == Some(brackets::Place::Text), place)?
+        closing_tag_after(text, tag.end, &tag.name, budget, place(open) == Some(brackets::Place::Text), place)
     };
-    Some((here, there))
+    scan.left -= there.map_or(budget, |there| there.0.abs_diff(here.0).min(budget));
+    Some((here, there?))
 }
 
 /// The name of the innermost tag still open at `at`: what a `</` is asking
@@ -9262,6 +9286,9 @@ struct EditPrefs<'a> {
     /// The comment tokens are read off the document itself, not through here:
     /// what Ctrl+/ writes has nothing to do with any of these switches.
     rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
+    /// Where the caret before this one ended up. A line it has just made is
+    /// indented as far as there: the blanks after are of the text it was split at.
+    left_at: Option<usize>,
 }
 
 fn apply_at_carets(
@@ -9466,7 +9493,7 @@ fn apply_at_carets(
             && prefs.auto.pairs
             && matches!(op, EditOp::Insert(s) if single_char(s).and_then(closer_of).is_some());
         let Some((built, cursor)) =
-            build_edits(doc, folds, &caret, op, prefs)
+            build_edits(doc, folds, &caret, op, &EditPrefs { left_at: after.last().map(|caret| caret.cursor), ..prefs.clone() })
         else {
             // Nothing to do at this caret — the others still act.
             after.extend(held);
@@ -9787,7 +9814,7 @@ fn build_edits(
     op: &EditOp,
     prefs: &EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, usize)> {
-    let EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules } = prefs;
+    let EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at } = prefs;
     let (tab_width, indent_tabs, separators, tags, auto) =
         (*tab_width, *indent_tabs, *separators, *tags, *auto);
     let text = &doc.text;
@@ -10058,7 +10085,8 @@ fn build_edits(
             let line = text.char_to_line(sel_start);
             let (line_start, line_end) = doc.line_range(line);
             // Only what is left of the caret: the rest goes down with the line.
-            let mut indent: String = line_indent(doc, line).chars().take(sel_start - line_start).collect();
+            let written = left_at.filter(|at| (line_start..sel_start).contains(at)).unwrap_or(sel_start);
+            let mut indent: String = line_indent(doc, line).chars().take(written - line_start).collect();
             let step = match indent_tabs {
                 true => "\t".to_string(),
                 false => " ".repeat(tab_width),
@@ -10079,12 +10107,17 @@ fn build_edits(
             // take away, and what *kind of file* this is is not an opinion
             // anybody can turn off.
             let language = rules.as_deref();
-            let rules = language.filter(|_| auto.indent);
+            //
+            // Nor of a line nobody wrote by hand: what is read of one is read
+            // again for every caret in it.
+            const READ: usize = 16 * 1024;
+            let is_long = |(start, end): (usize, usize)| end - start > READ;
+            let rules = language.filter(|_| auto.indent && !is_long((line_start, line_end)));
             // Asked about the part of the line the caret leaves behind, not the
             // whole line: pressing Return in the middle of `{ x }` opens a block
             // if the `{` is above the caret and does not if it is below it.
-            let before: String = text.slice(line_start..sel_start).chars().collect();
-            let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().collect();
+            let before: String = text.slice(line_start..sel_start).chars().take(READ).collect();
+            let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().take(READ).collect();
             // Under a comment whose lines start with a star, level with its opener.
             let body = before.trim();
             if rules.is_some() && body.starts_with('*') && indent.ends_with(' ')
@@ -10102,8 +10135,8 @@ fn build_edits(
             // And about the line above, which is what says whether this line's
             // indent was hung on it by a braceless `if` — one line, and only
             // when there is one, so this is a lookup and not a walk.
-            let above = line.checked_sub(1).map(|above| {
-                let (start, end) = doc.line_range(above);
+            let above = line.checked_sub(1).filter(|_| rules.is_some()).map(|above| (above, doc.line_range(above))).filter(|(_, range)| !is_long(*range));
+            let above = above.map(|(above, (start, end))| {
                 let text: String = doc.text.slice(start..end).chars().collect();
                 (text, line_indent(doc, above))
             });

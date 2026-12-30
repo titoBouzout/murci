@@ -916,6 +916,7 @@ fn draw(
             _ => {
                 let mut marked: Marked = Default::default();
                 let place = |at: usize| doc.place_of(at);
+                let mut scan = crate::state::Scan::of(settings.match_scan_limit);
                 for &at in &from.2 {
                     if let Some((open, close)) = crate::state::brackets::touching(&doc.text, at, pairs, settings.match_scan_limit, &place) {
                         marked.0.extend([open, close]);
@@ -925,7 +926,7 @@ fn draw(
                         marked.2.extend([open, close]);
                     }
                     if settings.match_tags
-                        && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, settings.match_scan_limit, &place)
+                        && let Some((here, there)) = crate::state::tag_pair(&doc.text, at, &mut scan, &place)
                     {
                         marked.1.extend([here, there]);
                     }

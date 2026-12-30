@@ -216,7 +216,7 @@ bench-linked: ## what find results cost while their files and they are edited
 	$(BUDGET) $(BENCH_BUDGET) "bench-linked" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_linked_results_cost
 
 bench-edits: ## what many edits in one go cost, against one at a time
-	$(BUDGET) $(BENCH_BUDGET) "bench-edits" $(CARGO) test --release -- --ignored --nocapture what_many_edits_cost
+	$(BUDGET) $(BENCH_BUDGET) "bench-edits" $(CARGO) test --release -- --ignored --nocapture state::costs::edits
 
 bench-open: ## what a file costs from being asked for to being closed (Linux)
 	$(BUDGET) $(BENCH_BUDGET) "bench-open" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_opening_a_file_costs

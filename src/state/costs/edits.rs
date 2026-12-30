@@ -49,3 +49,31 @@ fn what_many_edits_cost() {
     }
     assert_eq!(bench.state.docs[doc].text.len_lines(), 100_001);
 }
+
+/// One key at many carets: what it costs must follow the carets, and not the
+/// line they are in nor what each of them could be matched with.
+#[test]
+#[ignore = "a measurement, not an assertion: make bench-edits"]
+fn what_many_carets_cost() {
+    let mut bench = Bench::new();
+    let texts = [
+        ("tags that close", "page.html", "<div class=\"a\"><p>one</p></div>\n".repeat(4_000), "div class", EditOp::Insert("x".into())),
+        ("tags that do not", "open.html", "<li class=\"a\">one\n".repeat(4_000), "li class", EditOp::Insert("x".into())),
+        ("Enter in one line", "one.json", "{\"pear\": [1, 2]}, ".repeat(20_000), "}, ", EditOp::Newline),
+    ];
+    for (what, name, text, at, op) in texts {
+        let places: Vec<usize> = text.match_indices(at).map(|(at, _)| at + 1).collect();
+        let (doc, tab) = bench.open(name, Rope::from_str(&text));
+        let colors = (0..4_000).map(|n| document::Tint { start: n * 4, end: n * 4 + 2, rgba: [0; 4] }).collect();
+        bench.state.docs[doc].tints = colors;
+        for count in [1, 500, 4_000] {
+            let carets = places.iter().take(count).enumerate().map(|(n, at)| Caret { primary: n == 0, ..Caret::at(*at) }).collect();
+            bench.state.views.get_mut(&tab).unwrap().set_carets(carets);
+            let start = Instant::now();
+            bench.apply(Action::Edit { tab, op: op.clone() });
+            let edit = start.elapsed();
+            println!("{what:<18} {count:>5} carets: {:>9.0} us, and the frame {:>7.0} us", us(edit), us(bench.frame().pass));
+            bench.apply(Action::Undo { tab });
+        }
+    }
+}
