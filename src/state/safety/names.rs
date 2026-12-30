@@ -121,6 +121,22 @@ fn a_renamed_folder_stays_on_the_list() {
     assert!(crate::user::folders::load(&[]).0.contains(&to), "and in the file");
 }
 
+/// A folder renamed again and again is on the list by its last name, in whatever
+/// order there are threads for it.
+#[test]
+fn a_folder_renamed_several_times_at_once_has_its_last_name() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let names: Vec<_> = (0..30).map(|n| temp_path(&format!("hop-{n}"))).collect();
+    state.remember_folder(names[0].clone(), &w);
+    for pair in names.windows(2) {
+        state.folder_moved(&pair[0], &pair[1], &w);
+    }
+    let last = names.last().unwrap();
+    until(&mut state, &w, &rx, "the last name", |state| state.folders.contains(last));
+    assert!(!state.folders.iter().any(|folder| names[..names.len() - 1].contains(folder)));
+}
+
 /// Reopening a tab whose file is open already leaves nothing for the next time
 /// that file is opened.
 #[test]

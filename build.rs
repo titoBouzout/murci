@@ -55,6 +55,9 @@ use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 /// answer them in time; shared with the test that checks each row still applies.
 #[path = "src/syntax/untangle.rs"]
 mod untangle;
+#[path = "src/syntax/harvest.rs"]
+mod harvest;
+
 
 /// Sublime Text's default packages. `codeload` is GitHub's plain-file
 /// endpoint, so this is one download rather than a clone of the history.
@@ -109,6 +112,7 @@ fn main() {
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
     println!("cargo:rerun-if-changed=.syntaxes/extra-licences");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
+    println!("cargo:rerun-if-changed=src/syntax/harvest.rs");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
@@ -620,7 +624,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         .to_string(),
     };
     if want.is_empty() && !pinned && packages.is_dir() {
-        return format!("could not ask what there is now, cached {have}");
+        return not_refreshed(format!("could not ask what there is now, cached {have}"));
     }
     // The corpus and the metadata count as part of being up to date: a cache
     // from before either was fetched has the definitions and none of them, and
@@ -662,7 +666,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     if let Err(e) = downloaded {
         let _ = std::fs::remove_dir_all(&unpacked);
         return match packages.is_dir() {
-            true => format!("fetch failed ({e}), cached {have}"),
+            true => not_refreshed(format!("fetch failed ({e}), cached {have}")),
             false => {
                 println!("cargo:warning=syntaxes: {e}; building with the third-party set alone");
                 format!("fetch failed ({e}), no cache")
@@ -760,7 +764,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     // one filled after does, whether or not there was anything to keep.
     let want_stamp = format!("{want} {STAMP_SHAPE}");
     if want.is_empty() && extra.is_dir() {
-        return format!("third-party: could not ask what there is now, cached {}", short(&have));
+        return not_refreshed(format!("third-party: could not ask what there is now, cached {}", short(&have)));
     }
     if !want.is_empty() && want_stamp == have && extra.is_dir() {
         return format!("third-party: up to date at {}", short(&want));
@@ -794,7 +798,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     if let Err(e) = cloned {
         let _ = std::fs::remove_dir_all(&work);
         return match extra.is_dir() {
-            true => format!("third-party: fetch failed ({e}), cached {}", short(&have)),
+            true => not_refreshed(format!("third-party: fetch failed ({e}), cached {}", short(&have))),
             false => {
                 println!("cargo:warning=syntaxes: {e}; building without the third-party set");
                 format!("third-party: fetch failed ({e}), no cache")
@@ -896,26 +900,17 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     )
 }
 
-/// Copies `files` — all of them under `from` — into `into`, keeping the shape
-/// they had, and replaces whatever was there.
-///
-/// The replacement happens here rather than before the download, so a cache is
-/// only ever emptied once there is something to fill it with.
+/// Somebody asked for what is new and has what there was: said, and not only reported.
+fn not_refreshed(why: String) -> String {
+    println!("cargo:warning=syntaxes: {}", why.replace('\n', " "));
+    why
+}
+
 fn harvest(from: &Path, into: &Path, files: &[PathBuf]) -> std::io::Result<()> {
-    if into.exists() {
-        std::fs::remove_dir_all(into)?;
-    }
-    for file in files {
-        let Ok(rel) = file.strip_prefix(from) else {
-            continue;
-        };
-        let target = into.join(rel);
-        if let Some(dir) = target.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::copy(file, &target)?;
-    }
-    Ok(())
+    harvest::harvest(from, into, files, |folder| match std::fs::remove_dir_all(folder) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    })
 }
 
 /// Upstream's syntax tests: a file of sample code per language, with the

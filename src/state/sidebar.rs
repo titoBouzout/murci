@@ -34,23 +34,19 @@ pub(super) fn ask_for_place(
 
 impl AppState {
     pub(super) fn remember_folder(&mut self, folder: PathBuf, w: &Workers) {
-                // Already in the list is the common case — every folder opened
-                // twice — and `remember` writes nothing then. Off the UI thread
-                // either way, because it reads and may write a file.
-                let tx = w.actions.clone();
-                crate::workers::start("sidebar", move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
-                    let told = crate::user::folders::remember(folder, |folders| {
-                        let _ = tx.send(Action::FolderRemembered(folders));
-                    });
-                    if let Err(why) = told {
-                        task.failed(why);
-                    }
-                });
+        w.writes.change("Remembering the folder", move |tx, task| {
+            let told = crate::user::folders::remember(folder, |folders| {
+                let _ = tx.send(Action::FolderRemembered(folders));
+            });
+            if let Err(why) = told {
+                task.failed(why);
+            }
+        });
     }
 
     pub(super) fn folder_moved(&mut self, from: &Path, to: &Path, w: &Workers) {
-        let (from, to, tx) = (from.to_path_buf(), to.to_path_buf(), w.actions.clone());
-        crate::workers::start("sidebar", move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
+        let (from, to) = (from.to_path_buf(), to.to_path_buf());
+        w.writes.change("Remembering the folder", move |tx, task| {
             let told = crate::user::folders::retarget(&from, &to, |folders| {
                 let _ = tx.send(Action::FolderRemembered(folders));
             });

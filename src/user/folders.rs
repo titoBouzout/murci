@@ -117,9 +117,11 @@ pub fn retarget(from: &Path, to: &Path, then: impl FnOnce(Vec<PathBuf>)) -> Resu
 /// disk that is not mounted. One `is_dir` per entry, on a worker thread, and
 /// only when the user asks for it.
 pub fn clear_missing(then: impl FnOnce(Vec<PathBuf>)) -> Result<(), String> {
+    // Asked while nobody waits for the list: a disk may take its time.
+    let missing: Vec<PathBuf> = readable()?.into_iter().filter(|folder| !folder.is_dir()).collect();
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     let folders = readable()?;
-    let kept: Vec<PathBuf> = folders.iter().filter(|p| p.is_dir()).cloned().collect();
+    let kept: Vec<PathBuf> = folders.iter().filter(|folder| !missing.contains(folder)).cloned().collect();
     if kept.len() != folders.len() {
         save(&kept)?;
     }

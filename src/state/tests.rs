@@ -160,6 +160,7 @@
             auto,
             rules: edit_rules(rules.map(std::sync::Arc::new), auto),
             left_at: None,
+            open_tags: Default::default(),
         }
     }
 
@@ -2590,7 +2591,7 @@
     fn close_tag_closes_what_is_still_open() {
         let at_end = |text: &str| {
             let rope = Rope::from_str(text);
-            unclosed_tag_before(&rope, rope.len_chars(), 20_000, &|_| None)
+            unclosed_tag_before(&rope, rope.len_chars(), 20_000, &mut OpenTags::default(), &|_| None)
         };
 
         assert_eq!(at_end("<div>"), Some("div".into()));
@@ -2604,7 +2605,7 @@
         assert_eq!(at_end("<div><span"), Some("div".into()));
         // And a search that would have to read further than it may finds
         // nothing rather than paying for it.
-        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4, &|_| None), None);
+        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4, &mut OpenTags::default(), &|_| None), None);
 
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -2623,6 +2624,54 @@
             state.docs.get(doc).unwrap().text.to_string(),
             "<a>x</a>\n<b>y</b>\nplain"
         );
+    }
+
+    /// What was read for one caret answers for the next as reading it again would.
+    #[test]
+    fn tags_read_for_one_caret_do_for_the_next() {
+        let pieces = ["<a>", "<b c='>'>", "</a>", "</B>", "<br>", "<a/>", "< ", "x", "<a", ">", "<c>"];
+        let mut seed = 7_usize;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % most
+        };
+        for _ in 0..400 {
+            let text = Rope::from_str(&(0..30).map(|_| pieces[next(pieces.len())]).collect::<String>());
+            let place = |at: usize| Some(if at / 9 % 4 == 3 { brackets::Place::Text } else { brackets::Place::Code });
+            for budget in [5, 20, 1_000] {
+                let mut tags = OpenTags::default();
+                let mut at = 0;
+                while at <= text.len_chars() {
+                    let alone = unclosed_tag_before(&text, at, budget, &mut OpenTags::default(), &place);
+                    assert_eq!(unclosed_tag_before(&text, at, budget, &mut tags, &place), alone, "{text} at {at}, {budget} back");
+                    at += next(9);
+                    if next(40) == 0 { at += 1; }
+                }
+            }
+        }
+    }
+
+    /// Tab at several carets of a line goes to the stops it would one by one.
+    #[test]
+    fn tab_at_many_carets_goes_to_the_stop_of_each() {
+        let line = "a\tb\u{4e2d}cd\te\u{301}f ghi\tjk\n";
+        let len = line.chars().count() - 1;
+        for step in 1..5 {
+            let is_place = |at: &usize| line.chars().nth(*at) != Some('\u{301}');
+            let carets: Vec<_> = (0..len).step_by(step).filter(is_place).map(|at| (at, at)).collect();
+            let (at_once, _) = at_carets(line, &carets, EditOp::Indent);
+            let mut doc = line.to_string();
+            let mut grown = 0;
+            for (at, _) in carets {
+                let (text, _) = at_carets(&doc, &[(at + grown, at + grown)], EditOp::Indent);
+                grown += text.chars().count() - doc.chars().count();
+                doc = text;
+            }
+            assert_eq!(at_once, doc, "every {step}");
+        }
+        // Lines that are moved leave no caret at a stop.
+        let (text, _) = at_carets("ab\nabc de\n", &[(0, 5), (7, 7)], EditOp::Indent);
+        assert_eq!(text, "    ab\n    abc     de\n");
     }
 
     /// A caret in a tag name finds the name that answers it — forwards from an

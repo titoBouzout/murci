@@ -515,7 +515,7 @@ impl AppState {
         let Some(auto) = self.docs.get(doc_id).map(|doc| self.auto_edits(doc)) else { return };
         let rules = edit_rules(self.docs.get(doc_id).and_then(|doc| doc.syntax_rules.clone()), auto);
         let indent_tabs = self.docs.get(doc_id).is_some_and(|doc| self.indent_tabs(doc));
-        let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at: None };
+        let prefs = EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at: None, open_tags: Default::default() };
         // The other name of each tag being renamed is edited by a caret of its
         // own, there for this one edit: one splice more, and one undo for both.
         let names = self.tags_renamed(tab, &op);

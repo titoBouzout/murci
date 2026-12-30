@@ -7863,45 +7863,56 @@ pub fn tag_pair(text: &Rope, at: usize, scan: &mut Scan, place: brackets::Places
     Some((here, there?))
 }
 
+/// The tags still open at a place, for the next place after it to go on from.
+#[derive(Default)]
+struct OpenTags {
+    in_text: bool,
+    /// The text is read to here.
+    read: usize,
+    /// Where each is, and its name.
+    open: Vec<(usize, String)>,
+}
+
 /// The name of the innermost tag still open at `at`: what a `</` is asking
 /// for, and what Close Tag writes.
 ///
 /// Bounded by `budget` characters back, so an unclosed tag far above costs a
-/// keystroke rather than the file.
-fn unclosed_tag_before(text: &Rope, at: usize, budget: usize, place: brackets::Places<'_>) -> Option<String> {
+/// keystroke rather than the file. Of those, what was read for a place before
+/// this one is in `tags`, and is not read again.
+fn unclosed_tag_before(text: &Rope, at: usize, budget: usize, tags: &mut OpenTags, place: brackets::Places<'_>) -> Option<String> {
     let at = at.min(text.len_chars());
     let stop = at.saturating_sub(budget);
     let in_text = at.checked_sub(1).and_then(place) == Some(brackets::Place::Text);
-    let mut index = at;
-    let mut chars = text.chars_at(index);
-    // The closing tags passed on the way back, innermost last: each one spends
-    // the opening tag it belongs to, so what is left is what is still open.
-    let mut pending: Vec<String> = Vec::new();
-    while index > stop {
-        let Some(c) = chars.prev() else { break };
-        index -= 1;
+    if tags.in_text != in_text || !(stop..=at).contains(&tags.read) {
+        *tags = OpenTags { in_text, read: stop, open: Vec::new() };
+    }
+    let mut is_inside = false;
+    for (index, c) in (tags.read..at).zip(text.chars_at(tags.read)) {
         if c != '<' || !brackets::belongs(place, index, in_text) {
             continue;
         }
-        let Some(tag) = tag_at(text, index) else {
-            continue;
-        };
+        let Some(tag) = tag_at(text, index) else { continue };
         // A tag the caret is *inside* is not a tag that has been passed.
-        if tag.end > at || self_answering(&tag) {
+        if tag.end > at {
+            is_inside = true;
+        } else if self_answering(&tag) {
             continue;
-        }
-        if tag.closing {
-            pending.push(tag.name);
-            continue;
-        }
-        match pending.iter().rposition(|n| n.eq_ignore_ascii_case(&tag.name)) {
-            Some(spent) => {
-                pending.remove(spent);
+        } else if tag.closing {
+            // It spends the nearest it answers, so what is left is still open.
+            if let Some(spent) = tags.open.iter().rposition(|(_, name)| name.eq_ignore_ascii_case(&tag.name)) {
+                tags.open.remove(spent);
             }
-            None => return Some(tag.name),
+        } else {
+            tags.open.push((index, tag.name));
         }
     }
-    None
+    tags.read = at;
+    let name = tags.open.last().filter(|(open, _)| *open >= stop).map(|(_, name)| name.clone());
+    if is_inside {
+        // The next place may be past that one.
+        *tags = OpenTags::default();
+    }
+    name
 }
 
 /// One line with its quoted runs swapped over: `"a"` becomes `'a'`, and the
@@ -9286,9 +9297,12 @@ struct EditPrefs<'a> {
     /// The comment tokens are read off the document itself, not through here:
     /// what Ctrl+/ writes has nothing to do with any of these switches.
     rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
-    /// Where the caret before this one ended up. A line it has just made is
-    /// indented as far as there: the blanks after are of the text it was split at.
+    /// Where the caret before this one ended up, unless its lines stay selected. A
+    /// line it has just made is indented as far as there: the blanks after are of
+    /// the text it was split at.
     left_at: Option<usize>,
+    /// The tags read for the carets before this one.
+    open_tags: std::rc::Rc<std::cell::RefCell<OpenTags>>,
 }
 
 fn apply_at_carets(
@@ -9442,6 +9456,7 @@ fn apply_at_carets(
     let reaches = matches!(op, EditOp::Case(_) | EditOp::Transform(_));
     let (mut reached, mut before) = (0, 0);
     let asked = op;
+    let mut is_kept = false;
     for (index, caret) in targets.iter().enumerate() {
         if repeats.get(index) == Some(&true)
             && let Some(landed) = after.last().copied()
@@ -9493,7 +9508,7 @@ fn apply_at_carets(
             && prefs.auto.pairs
             && matches!(op, EditOp::Insert(s) if single_char(s).and_then(closer_of).is_some());
         let Some((built, cursor)) =
-            build_edits(doc, folds, &caret, op, &EditPrefs { left_at: after.last().map(|caret| caret.cursor), ..prefs.clone() })
+            build_edits(doc, folds, &caret, op, &EditPrefs { left_at: after.last().filter(|_| !is_kept).map(|caret| caret.cursor), ..prefs.clone() })
         else {
             // Nothing to do at this caret — the others still act.
             after.extend(held);
@@ -9516,6 +9531,7 @@ fn apply_at_carets(
             reached = edit.start.saturating_add_signed(-delta) + edit.removed.chars().count();
             before = delta;
         }
+        is_kept = keeps;
         if keeps {
             let moves = matches!(op, EditOp::MoveLines { .. } | EditOp::DuplicateLines);
             let follow = |pos: usize| match moves {
@@ -9814,7 +9830,7 @@ fn build_edits(
     op: &EditOp,
     prefs: &EditPrefs<'_>,
 ) -> Option<(Vec<Edit>, usize)> {
-    let EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at } = prefs;
+    let EditPrefs { tab_width, indent_tabs, separators, tags, auto, rules, left_at, open_tags } = prefs;
     let (tab_width, indent_tabs, separators, tags, auto) =
         (*tab_width, *indent_tabs, *separators, *tags, *auto);
     let text = &doc.text;
@@ -9857,7 +9873,7 @@ fn build_edits(
             // rather than typed out again. Asked from the `<`, so the two
             // characters being finished are not themselves read as a tag.
             let finishing = (typed && s == "/" && sel_start > 0 && text.char(sel_start - 1) == '<')
-                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan, &|at| doc.place_of(at)))
+                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan, &mut open_tags.borrow_mut(), &|at| doc.place_of(at)))
                 .flatten();
             if let Some(name) = finishing {
                 let inserted = format!("/{name}>");
@@ -10283,10 +10299,15 @@ fn build_edits(
             if !shifts_lines(doc, caret) {
                 // Tab to the next tab stop — or one tab, in a file that
                 // indents with tabs.
-                let col = crate::tabs::editor::column_at(doc, tab_width, first, sel_start - text.line_to_char(first));
+                let line_start = text.line_to_char(first);
                 let inserted = if indent_tabs {
                     "\t".to_string()
                 } else {
+                    // The caret before went to a tab stop, which is where to count from.
+                    let col = match left_at.filter(|at| (line_start..=sel_start).contains(at)) {
+                        Some(stop) => crate::tabs::editor::columns_from(doc, tab_width, first, stop - line_start, sel_start - line_start),
+                        None => crate::tabs::editor::column_at(doc, tab_width, first, sel_start - line_start),
+                    };
                     " ".repeat(tab_width - (col % tab_width))
                 };
                 let n = inserted.chars().count();
@@ -10908,7 +10929,7 @@ fn build_edits(
         // catch-all that would swallow a real op somebody forgot.
         EditOp::Fill(_) => return None,
         EditOp::CloseTag => {
-            let name = unclosed_tag_before(text, sel_start, tags.scan, &|at| doc.place_of(at))?;
+            let name = unclosed_tag_before(text, sel_start, tags.scan, &mut open_tags.borrow_mut(), &|at| doc.place_of(at))?;
             let inserted = format!("</{name}>");
             let after = sel_start + inserted.chars().count();
             (

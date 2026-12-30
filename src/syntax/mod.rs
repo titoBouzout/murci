@@ -19,6 +19,8 @@ pub mod markdown;
 pub mod signature;
 pub mod sublime;
 pub mod untangle;
+#[cfg(test)]
+mod harvest;
 
 use std::path::Path;
 

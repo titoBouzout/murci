@@ -11,7 +11,8 @@ use crate::state::progress::{Reporter, Work};
 type Write = Box<dyn FnOnce(&Sender<Action>, &mut Reporter) + Send>;
 
 enum Message {
-    Write { file: String, write: Write, task: Box<Reporter> },
+    /// `file` is what is written whole, so that a later one is enough.
+    Write { file: Option<String>, write: Write, task: Box<Reporter> },
     Flush(Sender<()>),
 }
 
@@ -25,9 +26,18 @@ impl WritesHandle {
     /// Write `file`, after what was asked before and in place of what of it is
     /// still waiting. `write` holds what is written.
     pub fn write(&self, file: impl Into<String>, write: impl FnOnce(&Sender<Action>, &mut Reporter) + Send + 'static) {
-        let task = Work::new("Saving the settings").passing().start(&self.actions);
+        self.send("Saving the settings", Some(file.into()), Box::new(write));
+    }
+
+    /// Change what a file holds, after what was asked before. All of these are made.
+    pub fn change(&self, what: &str, change: impl FnOnce(&Sender<Action>, &mut Reporter) + Send + 'static) {
+        self.send(what, None, Box::new(change));
+    }
+
+    fn send(&self, what: &str, file: Option<String>, write: Write) {
+        let task = Box::new(Work::new(what).passing().start(&self.actions));
         // The thread ends with the last of these handles, so it is there.
-        let _ = self.tx.send(Message::Write { file: file.into(), write: Box::new(write), task: Box::new(task) });
+        let _ = self.tx.send(Message::Write { file, write, task });
     }
 
     /// Wait until all that was asked for is written, or `patience` is over.
@@ -46,12 +56,12 @@ pub fn spawn(actions: Sender<Action>) -> WritesHandle {
 
 fn work(rx: &Receiver<Message>, actions: &Sender<Action>) {
     while let Ok(first) = rx.recv() {
-        let mut waiting: Vec<(String, Write, Box<Reporter>)> = Vec::new();
+        let mut waiting: Vec<(Option<String>, Write, Box<Reporter>)> = Vec::new();
         let mut asking = Vec::new();
         for message in std::iter::once(first).chain(rx.try_iter()) {
             match message {
                 Message::Write { file, write, task } => {
-                    waiting.retain(|(of, ..)| *of != file);
+                    waiting.retain(|(of, ..)| of.is_none() || *of != file);
                     waiting.push((file, write, task));
                 }
                 Message::Flush(done) => asking.push(done),

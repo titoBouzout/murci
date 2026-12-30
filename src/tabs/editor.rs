@@ -5180,11 +5180,12 @@ fn tail(doc: &Document, folds: &Folds, tab_width: usize, wrap: Option<usize>, ro
     })
 }
 
+/// Past this many characters of a line each is taken for one column, so that
+/// moving in a file of one enormous line does not lay all of it out.
+const LAID: usize = 10_000;
+
 /// The columns of the first characters of a line, `most` of them at the most.
-/// Far along a line a character is taken for one column, so that moving in a
-/// file of one enormous line does not lay all of it out.
 fn first_columns(doc: &Document, tab_width: usize, line: usize, most: usize) -> Vec<u32> {
-    const LAID: usize = 10_000;
     let (start, end) = doc.line_range(line);
     expand(&doc.text.slice(start..end.min(start + most.min(LAID))).to_string(), tab_width.max(1), false).cols
 }
@@ -5195,6 +5196,14 @@ pub fn column_at(doc: &Document, tab_width: usize, line: usize, at: usize) -> us
     let cols = first_columns(doc, tab_width, line, at);
     let laid = cols.len() - 1;
     cols[laid] as usize + at.saturating_sub(laid)
+}
+
+/// The same, going on from a place of the line that is at a tab stop: how many
+/// columns `at` is past it.
+pub fn columns_from(doc: &Document, tab_width: usize, line: usize, stop: usize, at: usize) -> usize {
+    let start = doc.text.line_to_char(line);
+    let laid = at.min(LAID).max(stop);
+    expand(&doc.text.slice(start + stop..start + laid).to_string(), tab_width.max(1), false).cols.last().map_or(0, |col| *col as usize) + at - laid
 }
 
 /// And back: how far into a line the place nearest to a column is.
