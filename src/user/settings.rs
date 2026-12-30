@@ -572,7 +572,7 @@ impl Default for Settings {
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
-            show_changes: true,
+            show_changes: false,
             show_gutter: true,
             show_line_numbers: true,
             folding: true,

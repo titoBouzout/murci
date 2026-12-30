@@ -39,7 +39,7 @@
   "show_whitespace": false,
 
   // Mark the lines that are not as git has them staged, in the gutter, on the minimap and on the scrollbar. Rest the pointer on a mark in the gutter to stage the change or put back what git has. Can be changed per view.
-  "show_changes": true,
+  "show_changes": false,
 
   // Draw a thin line at each level of indentation. Can be changed per view.
   "indent_guides": true,

@@ -21650,6 +21650,7 @@ fn a_change_is_kept_or_put_back_from_the_gutter() {
     let ctx = egui::Context::default();
     let mut state = AppState::default();
     state.settings.sidebar_visible = false;
+    state.settings.show_changes = true;
     state.apply(Action::OpenPath(path.clone()), &w);
     assert!(pump(&mut state, &w, &rx, |state| state.doc_by_path(&path).is_some()));
     let (doc, tab) = (state.doc_by_path(&path).unwrap(), state.active_tab_id().unwrap());
