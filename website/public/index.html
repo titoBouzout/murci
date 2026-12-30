@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Murci: a native code editor</title>
-<meta name="description" content="A fast, native code editor for Linux, macOS and Windows. Several carets, language servers and search results you can edit, with no browser inside.">
+<meta name="description" content="A native code editor for Linux, macOS and Windows, where a file is one buffer in every tab, window and search result, and nothing is read until you look at it.">
 <link rel="canonical" href="https://murci.quack.uy/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Murci: a native code editor">
-<meta property="og:description" content="A fast, native code editor for Linux, macOS and Windows. Several carets, language servers and search results you can edit, with no browser inside.">
+<meta property="og:description" content="A native code editor for Linux, macOS and Windows, where a file is one buffer in every tab, window and search result, and nothing is read until you look at it.">
 <meta property="og:url" content="https://murci.quack.uy/">
 <meta property="og:image" content="https://murci.quack.uy/images/share.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -31,10 +31,10 @@
   <section class="hero wide">
     <div>
       <h1>Type once. Change it everywhere.</h1>
-      <p>Murci is a code editor for Linux, macOS and Windows. It is a native program written in Rust, not a web page in a window, and it does work only for what is on your screen.</p>
+      <p>Murci is a native code editor for Linux, macOS and Windows. A file is one buffer, in every tab, window and search result that shows it, so no copy of it can overwrite your work.</p>
       <div class="buttons">
         <a class="button main" href="#download">Download Murci</a>
-        <a class="button" href="/docs">Read the docs</a>
+        <a class="button" href="#features">See how it works</a>
       </div>
     </div>
     <pre class="typing" aria-label="A name being typed at three carets at once"><code><span class="key">let mut</span> <span class="name">windows</span> = <span class="type">Vec</span>::<span class="call">new</span>();
@@ -46,18 +46,22 @@
 <span class="name">windows</span></code></pre>
   </section>
 
-  <div class="wide">
-    <figure class="shot">
-      <a href="/images/several-carets.webp"><img src="/images/several-carets.webp" srcset="/images/several-carets-small.webp 1280w, /images/several-carets.webp 2560w" sizes="(max-width: 76rem) 100vw, 76rem" width="2560" height="1560" alt="Murci with a Rust file open and the same word selected in four places, each with its own caret" fetchpriority="high"></a>
-      <figcaption>One word, every place it is used. Editing commands work on every caret, not only typing.</figcaption>
-    </figure>
-  </div>
-
   <div id="features">
   <section class="story wide">
     <div>
-      <h2>Search results you can edit</h2>
-      <p>Find in files opens its results in a tab, and the lines there are the lines of your files. Edit them in place, with several carets if you like, and the files change with them.</p>
+      <h2>One file is one buffer</h2>
+      <p>A tab is a view of a file, never a copy of it. Open a file in two tabs or two windows, each at its own place, and what you type in one is in the other, with one undo history.</p>
+      <p>No tab holds an older version that a save could put on top of your work. Starting Murci a second time does not make one either: the files go to the Murci that is running.</p>
+    </div>
+    <figure class="shot">
+      <a href="/images/two-windows.webp"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" fetchpriority="high"></a>
+    </figure>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Search results are the files</h2>
+      <p>Find in files opens its results in a tab, and the lines there are the lines of your files, not a list of them. Edit them in place, and every tab that shows the file has the change.</p>
     </div>
     <figure class="shot">
       <a href="/images/find-in-files.webp"><img src="/images/find-in-files.webp" srcset="/images/find-in-files-small.webp 1040w, /images/find-in-files.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Find in files showing 44 matches in 8 files, as text that can be edited" loading="lazy"></a>
@@ -66,13 +70,70 @@
 
   <section class="story wide">
     <div>
-      <h2>One file is one file</h2>
-      <p>Open it in two tabs or two windows, each scrolled to its own place. What you type in one is in the other, with one undo history and nothing to reconcile.</p>
+      <h2>Popups are editors too</h2>
+      <p>Point at a word and its language server answers in a popup. Point at a word in the answer and that one is asked about as well, as deep as you want to go.</p>
+      <p>It works because a popup is the same editor as a tab: you can select in it and copy from it.</p>
     </div>
-    <figure class="shot">
-      <a href="/images/two-windows.webp"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" loading="lazy"></a>
-    </figure>
+    <div class="sketch chain" role="img" aria-label="A line of code with a popup about one of its words, a second popup about a word in the first, and a third about a word in the second">
+      <pre>let next = harbor.<mark>next_window</mark>(now);</pre>
+      <pre>fn next_window(&amp;self, after: Time) -&gt; Option&lt;<mark>Window</mark>&gt;</pre>
+      <pre>struct Window { opens: <mark>Time</mark>, closes: Time }</pre>
+      <pre>struct Time { minutes: u32 }</pre>
+    </div>
   </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Add any folder, however big</h2>
+      <p>The sidebar takes several folders, and lists each one only when you open it. It never goes through what is inside, so your whole home folder opens as fast as a small project.</p>
+      <p>A folder can hold many projects. Language servers are started for the project a file is in, not for the folder you added.</p>
+    </div>
+    <div class="sketch" role="img" aria-label="A sidebar with two folders in it. One is open, and the folders inside it that are closed have not been read">
+      <pre>▾ harbor
+    ▸ node_modules   <i>not read</i>
+    ▾ src
+        main.rs
+        tides.rs
+    ▸ target         <i>not read</i>
+▸ everything-else    <i>not read</i></pre>
+    </div>
+  </section>
+
+  <section class="story wide">
+    <div>
+      <h2>Grammar, not only spelling</h2>
+      <p>One command installs <a href="https://languagetool.org">LanguageTool</a>, a grammar checker, which finds the wrong word that is spelled right. It reads text, Markdown and the comments of the languages you choose.</p>
+      <p>It runs on your own computer, so what you write is not sent anywhere.</p>
+    </div>
+    <div class="sketch" role="img" aria-label="A comment in a program, with the words that are wrong in it underlined">
+      <pre><i>// <u>Their</u> is only one tide table, and each
+// harbor read it <u>form</u> here.</i>
+let table = Table::load(path)?;</pre>
+    </div>
+  </section>
+
+  </div>
+
+  <div class="band">
+    <section class="part wide">
+      <h2>What happens to your work when…</h2>
+      <dl class="list">
+        <div><dt>Another program changes the file</dt><dd>If you have unsaved text, Murci asks, and can show you the differences first. If you have none, the tab follows the file.</dd></div>
+        <div><dt>The file is renamed or moved</dt><dd>Its tab goes along, with unsaved text, undo and carets. So does everything open under a folder that moves. Saving does not bring the old name back.</dd></div>
+        <div><dt>The file is deleted</dt><dd>A tab with unsaved text stays open, because it is the only copy left.</dd></div>
+        <div><dt>You close Murci</dt><dd>Unsaved text is there when you start again, in its place, and you can still undo.</dd></div>
+        <div><dt>You press Enter too soon</dt><dd>In a question, Enter is always the answer that loses nothing. Losing something takes choosing it.</dd></div>
+        <div><dt>Something is slow</dt><dd>A disk, a server or Git that takes its time does not stop you typing. One list shows all that is running.</dd></div>
+      </dl>
+    </section>
+  </div>
+
+  <div class="part wide">
+    <figure class="shot">
+      <a href="/images/several-carets.webp"><img src="/images/several-carets.webp" srcset="/images/several-carets-small.webp 1280w, /images/several-carets.webp 2560w" sizes="(max-width: 76rem) 100vw, 76rem" width="2560" height="1560" alt="Murci with a Rust file open and the same word selected in four places, each with its own caret" loading="lazy"></a>
+      <figcaption>There is no main caret. Editing commands work at every one of them, not only typing.</figcaption>
+    </figure>
+  </div>
 
   <section class="story wide">
     <div>
@@ -94,20 +155,16 @@
     </figure>
   </section>
 
-  </div>
-
   <div class="band">
     <section class="part wide">
       <h2>And the rest of what you need</h2>
       <dl class="list">
         <div><dt>Language servers</dt><dd>Completion, hovers, problems as you type, renames and go to definition. Murci offers to install most of them for you.</dd></div>
-        <div><dt>Popups inside popups</dt><dd>Point at a word in a language server’s answer and it is asked about too, as deep as you want to go.</dd></div>
-        <div><dt>Millions of files, at once</dt><dd>A folder is read when you open it, and only the rows on screen are drawn. A huge project opens like a small one.</dd></div>
         <div><dt>Find anything by name</dt><dd><kbd>Ctrl+P</kbd> goes to a file. <kbd>Ctrl+Shift+P</kbd> is every command there is, with its key beside it.</dd></div>
         <div><dt>Everything is a command</dt><dd>Anything the editor can do can have a key, a mouse button or a place in a menu.</dd></div>
-        <div><dt>Your unsaved text comes back</dt><dd>Close Murci with work in progress, and it is there when you start again.</dd></div>
-        <div><dt>Spelling and grammar</dt><dd>In text, Markdown and the comments of the languages you choose, checked by LanguageTool on your own computer.</dd></div>
+        <div><dt>Only what you see</dt><dd>Lines are drawn and colored as they come on screen, however long the file is. It is a native program in Rust, with no browser inside.</dd></div>
         <div><dt>Settings on one page</dt><dd>Every setting is there. Behind it are plain text files, for those who would rather edit those.</dd></div>
+        <div><dt>One folder to keep</dt><dd>A download is one folder, with the program and all it keeps. Move it, and it all moves.</dd></div>
       </dl>
     </section>
   </div>
@@ -127,9 +184,9 @@
             <tr><td>Windows</td><td><a href="https://github.com/titoBouzout/murci/releases/latest/download/murci-windows-x86_64.zip">Download the zip</a>, for x86-64</td></tr>
             <tr><td>Arch Linux</td><td><a href="/docs#arch-linux">With <code>pacman</code></a></td></tr>
             <tr><td>Fedora, Red Hat 10</td><td><a href="/docs#fedora">With <code>dnf</code></a></td></tr>
-            <tr><td>Ubuntu 22.04, Debian 12 and later</td><td><a href="/docs#ubuntu">With <code>apt</code></a>, from Murci 1.0.1</td></tr>
+            <tr><td>Ubuntu 22.04, Debian 12 and later</td><td><a href="/docs#ubuntu">With <code>apt</code></a></td></tr>
             <tr><td>Any other Linux</td><td><a href="https://github.com/titoBouzout/murci/releases/latest/download/murci-linux-x86_64.tar.gz">Download the tar.gz</a>, for x86-64</td></tr>
-            <tr><td>macOS</td><td><a href="/docs#homebrew">With Homebrew</a>, from Murci 1.0.1, or <a href="/docs#source">from source</a></td></tr>
+            <tr><td>macOS</td><td><a href="/docs#homebrew">With Homebrew</a>, or <a href="/docs#source">from source</a></td></tr>
           </tbody>
         </table>
       </div>

@@ -2,23 +2,77 @@
 
 A native code editor for Linux, macOS and Windows, written in Rust.
 
-- **Sublime Text's syntaxes and color schemes**, compiled in, and your own from
-  a folder.
+What sets it apart is less a list of features than a few decisions underneath
+them, which every feature then gets for free.
+
+## What it is built on
+
+### One file is one buffer
+
+A tab is a view of a file, never a copy of it. Open the same file in several tabs,
+in several windows, or by another name through a link, and there is one text with
+one undo history: what you type in one is in all of them, and each keeps its own
+carets and its own place. No tab holds an older version that a save could put on
+top of your work.
+
+- **Starting Murci again** hands the files to the Murci that is running, so a second
+  launch is not a second copy either.
+- **Search results are the files.** Find in files opens a tab whose lines *are* the
+  lines of the files. Edit them there, with several carets if you like, and the
+  files change with them.
+- **A file that moves is still that file.** Rename it, or a folder above it, and the
+  tab goes along with its unsaved text, its undo and its carets. Saving does not
+  bring the old name back.
+
+### Your work is not overwritten
+
+- **Changed by another program** while you had unsaved text: Murci asks, and can show
+  the differences first. It asks too when that happened while it was closed.
+- **Deleted** while you had unsaved text: the tab stays, since it is the only copy.
+- **Closed** with work in progress: it is there when you start again, and so is undo.
+- **Enter is always the safe answer** in a question. Losing something takes choosing
+  it.
+
+### Popups are editors
+
+What a language server answers opens in a popup, and the popup is the same editor as
+a tab: select in it, copy from it, and point at a word in it to ask about that one
+too. The answer opens one more popup, as deep as you want to go.
+
+### Nothing is read until you look at it
+
+- **The sidebar takes any folder**, and several of them. A folder is listed when you
+  open it and never what is inside its folders, so your whole home folder opens as
+  fast as a small project.
+- **Only what is on screen is drawn**, and highlighted, however long the file is.
+- **Nothing is indexed on the chance that you search.** Finding a file or a text looks
+  when you ask.
+- **Slow things happen elsewhere.** A disk, a server or Git that takes its time does
+  not stop you typing.
+- **A folder can hold many projects.** A language server is started for the project a
+  file is in, not for the folder in the sidebar.
+
+### There is no main caret
+
+Every caret is a real one. Editing commands work at each of them, not only typing.
+
+### Everything is a command
+
+Any of them can have a key, a mouse button or a menu entry, and the command palette
+finds them all by name.
+
+## What comes with it
+
+- **Spelling and grammar**, by [LanguageTool](https://languagetool.org): not only
+  misspelled words, but wrong ones. It checks text and Markdown, and the comments of
+  any language you add. One command installs it, and it runs on your own computer.
 - **Language servers**: completion, hovers, problems, renames, go to definition.
   Murci offers to install most of them, beside itself.
-- **Popups inside popups**: point at a word in a language server's answer and it
-  is asked about too, as deep as you want to go.
-- **Spelling and grammar**, by [LanguageTool](https://languagetool.org), in text
-  and Markdown, and in the comments of any language you add. It asks a server you
-  choose, which can be on your own machine.
-- **Several carets everywhere**, and several windows onto the same files.
-- **A sidebar that opens at once, with millions of folders under it**: a folder is
-  read when you open it, and only the rows on screen are drawn.
-- **Linked regions**: find in files opens its results in a tab where the lines
-  are the lines of the files. Edit them there and the files change with them.
-- **Go To Anything, find in files, a command palette**, and a Git menu.
-- **Everything is a command**: any of them can have a key, a mouse button or a
-  menu entry.
+- **Sublime Text's syntaxes and color schemes**, compiled in, and your own from
+  a folder.
+- **Git** from a menu, with status, differences and history in tabs.
+- **Go To Anything, find in files and a command palette.**
+- **Every setting on one page**, and plain text files behind it.
 - **One folder**, when it is a download: the program and all it keeps. Move it and
   it all moves.
 
@@ -74,8 +128,6 @@ sudo dnf install murci
 
 ### Ubuntu and Debian
 
-From Murci 1.0.1:
-
 ```sh
 sudo curl --create-dirs -o /etc/apt/keyrings/murci.asc https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/murci.asc
 sudo curl -o /etc/apt/sources.list.d/murci.sources https://raw.githubusercontent.com/titoBouzout/murci/master/distribution/apt/murci.sources
@@ -84,7 +136,7 @@ sudo apt update && sudo apt install murci
 
 ### Homebrew
 
-From Murci 1.0.1. A Mac builds it from source, which takes some minutes:
+A Mac builds it from source, which takes some minutes:
 
 ```sh
 brew install titobouzout/murci/murci
@@ -154,6 +206,8 @@ why, and `cargo build -j16` overrides it.
 - `Ctrl+Shift+P` (`⌘⇧P` on a Mac) is every command by name, with its key beside
   it.
 - `Ctrl+P` (`⌘P`) goes to a file.
+- `Ctrl+Shift+O` (`⌘⇧O`) adds a folder to the sidebar, beside those already there.
+- **Clone Tab** in the palette is one more view of the file you are in.
 - **Settings…** in the palette, or `Ctrl+,` (`⌘,`), is a page with every setting
   on it.
 

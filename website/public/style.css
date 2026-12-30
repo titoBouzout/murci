@@ -70,6 +70,15 @@ code, pre, kbd { font-family: var(--mono); font-size: .9em; }
 .story { display: grid; grid-template-columns: 1fr 1.9fr; gap: 3rem; align-items: center; padding-block: 4rem; }
 .story h2, .part h2 { font-size: clamp(1.75rem, 3vw, 2.5rem); }
 .story p { color: var(--quiet); }
+.sketch { padding: 1.5rem; background: var(--raised); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+.sketch pre { margin: 0; line-height: 1.9; font-size: clamp(.8rem, 1.25vw, 1rem); }
+.sketch i { color: var(--quiet); font-style: normal; }
+.sketch u { text-decoration: underline wavy var(--pink); text-underline-offset: .25em; }
+.sketch mark { background: var(--selected); color: inherit; border-radius: 3px; }
+.chain pre + pre { width: fit-content; margin-top: .6rem; padding: .35rem .9rem; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+.chain pre:nth-child(2) { margin-left: 1.5rem; }
+.chain pre:nth-child(3) { margin-left: 3rem; }
+.chain pre:nth-child(4) { margin-left: 4.5rem; }
 .part { padding-block: 4.5rem; }
 .part > p { max-width: 42rem; color: var(--quiet); }
 .band { background: var(--raised); border-block: 1px solid var(--line); }
