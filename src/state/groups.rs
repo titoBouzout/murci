@@ -341,10 +341,11 @@ impl AppState {
     /// after them all, the first in front.
     pub(super) fn move_to_group(&mut self, tabs: &[TabId], group: GroupId, before: Option<TabId>, w: &Workers) {
         let win = self.win_mut();
-        if !win.groups.ids().contains(&group) {
+        let is_moving = |tab: &Tab| tabs.contains(&tab.id);
+        if !win.groups.ids().contains(&group) || !win.tabs.iter().any(is_moving) {
             return;
         }
-        let is_moving = |tab: &Tab| tabs.contains(&tab.id);
+        let front = win.tabs.iter().filter(|tab| is_moving(tab)).map(|tab| tab.id).min_by_key(|tab| tabs.iter().position(|id| id == tab));
         let before = before.filter(|tab| !tabs.contains(tab));
         let (mut moving, mut rest): (Vec<Tab>, Vec<Tab>) = win.tabs.drain(..).partition(is_moving);
         moving.sort_by_key(|tab| tabs.iter().position(|id| *id == tab.id));
@@ -352,7 +353,7 @@ impl AppState {
         let at = before.and_then(|before| rest.iter().position(|tab| tab.id == before)).unwrap_or(rest.len());
         rest.splice(at..at, moving);
         win.tabs = rest;
-        win.active_tab = tabs.first().and_then(|first| win.tabs.iter().position(|tab| tab.id == *first)).or(Some(0)).filter(|at| *at < win.tabs.len());
+        win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == front);
         win.chosen.clear();
         // A popup hangs off a view that may no longer be where it was.
         self.close_popups_from(0, w);
@@ -612,5 +613,113 @@ mod tests {
         back.restore_session(serde_json::from_str(&written).unwrap(), &w);
         assert_eq!((back.docs.len(), back.win().tabs.len(), back.win().fronts().count()), (1, 2, 2));
         assert_eq!(back.active_doc().unwrap().text.to_string().trim_end(), "pear");
+    }
+
+    /// Whatever is done to splits, each has a tab and shows one of its own, and
+    /// the session brings all of it back, written down half way there or not.
+    #[test]
+    fn splits_hold_together_whatever_is_done_to_them() {
+        let folder = crate::testing::temp_path("splits-at-random");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::disk::real(&folder).unwrap();
+        let names = ["a", "b", "c", "d", "e"];
+        names.iter().for_each(|name| std::fs::write(folder.join(name), format!("text of {name}")).unwrap());
+        let (w, rx) = Workers::new();
+        let settle = |state: &mut AppState| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !state.opening.is_empty() || !state.win().pending_order.is_empty() {
+                assert!(std::time::Instant::now() < end, "waited too long");
+                if let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    state.apply(action, &w);
+                }
+            }
+        };
+        let shape = |state: &AppState| {
+            let win = state.win();
+            let of = |tab: TabId| state.doc_of(tab).unwrap().text.to_string();
+            let strips: Vec<Vec<(String, bool)>> = win.groups.ids().into_iter().map(|group| win.tabs_in(group).into_iter().map(|at| (of(win.tabs[at].id), win.tabs[at].is_pinned)).collect()).collect();
+            let fronts: Vec<usize> = win.groups.ids().into_iter().map(|group| win.tabs_in(group).iter().position(|at| Some(*at) == win.front(group)).unwrap()).collect();
+            (win.groups.clone(), strips, fronts, win.group())
+        };
+        for seed in 1..=ROUNDS {
+            let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |sides: usize| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                (dice % sides.max(1) as u64) as usize
+            };
+            let mut state = AppState::default();
+            state.apply(Action::OpenPath(folder.join("a")), &w);
+            settle(&mut state);
+            for step in 0..40 {
+                let tabs: Vec<TabId> = state.win().tabs.iter().map(|tab| tab.id).collect();
+                let groups = state.win().groups.ids();
+                let some = tabs.get(roll(tabs.len())).copied();
+                let group = groups[roll(groups.len())];
+                let edge = [Edge::Left, Edge::Right, Edge::Up, Edge::Down][roll(4)];
+                let kind = roll(14);
+                let action = match (kind, some) {
+                    (0, _) => Some(Action::OpenPath(folder.join(names[roll(names.len())]))),
+                    (1, _) if tabs.len() < 12 => {
+                        state.apply(Action::NewFile, &w);
+                        let tab = state.active_tab_id().unwrap();
+                        Some(Action::Edit { tab, op: EditOp::Insert(format!("new {step}")) })
+                    }
+                    (2 | 3, Some(tab)) if groups.len() < 8 => Some(Action::SplitTabs { tabs: vec![tab], beside: group, edge }),
+                    (4, Some(tab)) => Some(Action::TabsToGroup { tabs: vec![tab], group, before: tabs.get(roll(tabs.len() + 2)).copied() }),
+                    (5, Some(_)) if tabs.len() > 1 => Some(Action::CloseTab(roll(tabs.len()))),
+                    (6, _) => Some(Action::FocusGroup(group)),
+                    (7, _) => Some(Action::SelectTab(roll(tabs.len()))),
+                    (8, _) => Command::MoveTab(roll(5) as isize - 2).to_action(&state),
+                    (9, Some(tab)) => Some(Action::PinTabs { tabs: vec![tab], is_pinned: roll(2) == 0 }),
+                    (10, _) => Some(Action::ReopenClosedTab),
+                    (11, Some(tab)) if roll(3) == 0 => Some(Action::CloseOtherTabs { keep: vec![tab], force: false }),
+                    (12, _) if tabs.len() < 12 => Command::CloneTab.to_action(&state),
+                    (13, _) => {
+                        let written = serde_json::to_string(&state.session()).unwrap();
+                        let was = shape(&state);
+                        state = AppState::default();
+                        state.restore_session(serde_json::from_str(&written).unwrap(), &w);
+                        if roll(2) == 0 {
+                            let again = serde_json::to_string(&state.session()).unwrap();
+                            settle(&mut state);
+                            state = AppState::default();
+                            state.restore_session(serde_json::from_str(&again).unwrap(), &w);
+                        }
+                        settle(&mut state);
+                        assert_eq!(shape(&state), was, "seed {seed}, step {step}: {written}");
+                        None
+                    }
+                    _ => None,
+                };
+                let what = format!("seed {seed}, step {step}, of kind {kind}");
+                if let Some(action) = action {
+                    state.apply(action, &w);
+                }
+                settle(&mut state);
+                if state.win().dialog.is_some() {
+                    state.win_mut().dialog = None;
+                }
+                let win = state.win();
+                assert!(win.tabs.iter().all(|tab| state.views.contains_key(&tab.id)), "{what}");
+                assert!(win.groups.ids().iter().all(|group| win.front(*group).is_some()) || win.tabs.is_empty(), "a split with nothing in it, {what}");
+                assert!(win.tabs.iter().all(|tab| win.groups.ids().contains(&tab.group)), "a tab in no split, {what}");
+                assert_eq!(win.active_tab.is_some(), !win.tabs.is_empty(), "{what}");
+                let texts: Vec<TabId> = win.tabs.iter().map(|tab| tab.id).collect();
+                assert_eq!(texts.iter().collect::<HashSet<_>>().len(), texts.len(), "{what}");
+            }
+        }
+    }
+
+    const ROUNDS: u64 = 60;
+
+    /// A drag whose tab was closed meanwhile takes the front from nobody.
+    #[test]
+    fn moving_a_tab_that_is_gone_does_nothing() {
+        let (mut state, w, _rx) = with(&["a", "b"]);
+        let group = state.win().group();
+        state.apply(Action::TabsToGroup { tabs: vec![TabId(9999)], group, before: None }, &w);
+        assert_eq!(front_of(&state), "b");
     }
 }

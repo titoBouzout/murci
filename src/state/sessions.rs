@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// A tab as the session has it, while the list of them is put together.
+struct Written {
+    /// Where it is in its window, if it is there yet.
+    index: Option<usize>,
+    /// Where the session being brought back had it.
+    rank: usize,
+    tab: session::TabSession,
+}
+
 impl AppState {
     /// How much text one buffer may have for the session to carry it.
     fn most_unsaved(&self) -> usize {
@@ -109,7 +118,11 @@ impl AppState {
             let tab = win.tabs[index].id;
             keepers.get(&self.views.get(&tab)?.doc).copied().filter(|keeper| *keeper != tab)
         };
-        let written: Vec<(usize, session::TabSession)> = win
+        // While a session is coming back, what it said of a tab stands: its
+        // place, and whether it is in front.
+        let ranks = self.restored_ranks(win);
+        let slot_of = |rank: usize| win.pending_order.get(rank);
+        let mut written: Vec<Written> = win
             .tabs
             .iter()
             .enumerate()
@@ -222,16 +235,15 @@ impl AppState {
             })
             .map(|(index, tab)| {
                 let Tab { id, is_pinned, group, .. } = win.tabs[index];
-                let is_front = win.active_tab != Some(index) && fronts.contains(&id);
-                (index, session::TabSession { is_pinned, group, is_front, ..tab })
+                let is_front = slot_of(ranks[index]).map_or_else(|| win.active_tab != Some(index) && fronts.contains(&id), |slot| slot.is_front);
+                Written { index: Some(index), rank: ranks[index], tab: session::TabSession { is_pinned, group, is_front, ..tab } }
             })
             .collect();
-        let mut written = written;
-        let place_of = |written: &[(usize, session::TabSession)], tab: TabId| written.iter().position(|(index, _)| win.tabs.get(*index).is_some_and(|other| other.id == tab));
+        let place_of = |written: &[Written], tab: TabId| written.iter().position(|one| one.index.is_some_and(|index| win.tabs[index].id == tab));
         for at in 0..written.len() {
-            if let Some(of) = keeper_of(written[at].0).and_then(|keeper| place_of(&written, keeper)) {
-                let session::TabSession { view, is_pinned, group, is_front, .. } = std::mem::take(&mut written[at].1);
-                written[at].1 = session::TabSession { copy_of: Some(of), view, is_pinned, group, is_front, ..Default::default() };
+            if let Some(of) = written[at].index.and_then(keeper_of).and_then(|keeper| place_of(&written, keeper)) {
+                let session::TabSession { view, is_pinned, group, is_front, .. } = std::mem::take(&mut written[at].tab);
+                written[at].tab = session::TabSession { copy_of: Some(of), view, is_pinned, group, is_front, ..Default::default() };
             }
         }
         // What was typed through a tab of results is in files nothing else
@@ -253,9 +265,10 @@ impl AppState {
                 if text.len_bytes() > self.most_unsaved() {
                     continue;
                 }
-                written.push((
-                    usize::MAX,
-                    session::TabSession {
+                written.push(Written {
+                    index: None,
+                    rank: win.pending_order.len(),
+                    tab: session::TabSession {
                         path: document.path.clone(),
                         encoding: document.encoding.map(|e| e.name().to_string()),
                         is_encoding_chosen: document.chosen.encoding,
@@ -268,17 +281,19 @@ impl AppState {
                         group: tab.group,
                         ..Default::default()
                     },
-                ));
+                });
             }
         }
         // Tabs whose files have not landed yet: a disk may never answer, and
         // the only other copy of these is the session this one is written over.
         for path in self.opening.iter().filter(|(_, waiting)| waiting.contains(&win.id)).map(|(path, _)| path) {
             let (syntax, indent) = self.choices_wanted.get(path).cloned().unwrap_or_default();
-            let slot = win.pending_order.iter().find(|slot| matches!(&slot.what, Restored::Path(at) if at == path));
-            written.push((
-                usize::MAX,
-                session::TabSession {
+            let rank = win.pending_order.iter().position(|slot| matches!(&slot.what, Restored::Path(at) if at == path)).unwrap_or(win.pending_order.len());
+            let slot = slot_of(rank);
+            written.push(Written {
+                index: None,
+                rank,
+                tab: session::TabSession {
                     path: Some(path.clone()),
                     encoding: self.encodings_wanted.get(path).map(|wanted| wanted.encoding.name().to_string()),
                     is_encoding_chosen: self.encodings_wanted.get(path).is_some_and(|wanted| wanted.is_chosen),
@@ -294,10 +309,10 @@ impl AppState {
                     is_front: slot.is_some_and(|slot| slot.is_front),
                     ..session::TabSession::default()
                 },
-            ));
+            });
         }
         // And the other views of what was open.
-        for slot in &win.pending_order {
+        for (rank, slot) in win.pending_order.iter().enumerate() {
             let Restored::Copy { of, view, is_pinned } = &slot.what else { continue };
             let (path, copy_of) = match win.pending_order.get(*of).map(|slot| &slot.what) {
                 Some(Restored::Path(path)) => (Some(path.clone()), None),
@@ -307,15 +322,26 @@ impl AppState {
                 },
                 _ => continue,
             };
-            let copy = session::TabSession { path, copy_of, view: view.clone(), is_pinned: *is_pinned, group: slot.group, is_front: slot.is_front, ..Default::default() };
-            written.push((usize::MAX, copy));
+            let tab = session::TabSession { path, copy_of, view: view.clone(), is_pinned: *is_pinned, group: slot.group, is_front: slot.is_front, ..Default::default() };
+            written.push(Written { index: None, rank, tab });
         }
+        // In the order of the session it is coming back from, and each copy
+        // told where what it is of went.
+        let mut order: Vec<usize> = (0..written.len()).collect();
+        order.sort_by_key(|at| written[*at].rank);
+        for one in &mut written {
+            one.tab.copy_of = one.tab.copy_of.and_then(|of| order.iter().position(|at| *at == of));
+        }
+        written.sort_by_key(|one| one.rank);
         // Tab indices shift when a tab is not written at all, so remember the
         // position within the list we are actually writing.
-        let active = win
-            .active_tab
-            .and_then(|at| written.iter().position(|(index, _)| *index == at));
-        let tabs: Vec<session::TabSession> = written.into_iter().map(|(_, tab)| tab).collect();
+        let active = match win.pending_active.filter(|_| !win.pending_order.is_empty()) {
+            Some(rank) => written.iter().position(|one| one.rank == rank),
+            None => win.active_tab.and_then(|at| written.iter().position(|one| one.index == Some(at))),
+        };
+        let mut groups = win.groups.clone();
+        win.pending_tab_scroll.iter().for_each(|(group, scroll)| groups.set_scroll(*group, *scroll));
+        let tabs: Vec<session::TabSession> = written.into_iter().map(|one| one.tab).collect();
 
         // This window's sidebar: which folders it shows and which are open.
         //
@@ -376,7 +402,7 @@ impl AppState {
                 let doc = self.views.get(&view).and_then(|v| self.docs.get(v.doc))?;
                 Some((doc.path.clone()?, doc.line_of(pos)))
             }),
-            groups: win.groups.clone(),
+            groups,
             // Where it was and how big — what the window is *built* with next
             // start, which is why it is read every frame rather than asked for
             // here: by the time the editor is exiting there is no window left

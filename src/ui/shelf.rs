@@ -88,7 +88,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
         "put this away",
     );
     if response.clicked() {
-        press(state, &Command::DismissShelf, &mut actions);
+        press(state, view, &Command::DismissShelf, &mut actions);
     }
     let room = egui::Rect::from_min_max(
         room.min,
@@ -113,6 +113,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                         .max_rect(if n == 0 { room } else { nth(n) })
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
+                        // Never over the button at the end, however narrow the page.
+                        ui.shrink_clip_rect(ui.max_rect());
                         let which = match row {
                             Row::Question => Some(Which::Query),
                             Row::Replacement => Some(Which::Replacement),
@@ -249,7 +251,14 @@ fn field(
         Which::Context => size * 3.0,
         Which::Query | Which::Replacement | Which::Include => state.theme().metrics.shelf_field_width,
     };
-    let width = width.min(ui.available_width());
+    // Beside the buttons of its row, which say nothing cut short.
+    let beside = match which {
+        Which::Query => buttons_width(state, ui, shelf, Row::Question),
+        Which::Replacement => buttons_width(state, ui, shelf, Row::Replacement),
+        Which::Include => buttons_width(state, ui, shelf, Row::Files),
+        Which::Context => 0.0,
+    };
+    let width = width.min((ui.available_width() - beside).max(size * 6.0));
     // A pattern is code, and code is coloured — the same argument the editor
     // is built on, applied to the one line of it that is typed into a widget.
     // Nothing else about the field knows what mode it is in.
@@ -370,7 +379,7 @@ fn buttons(
             super::tooltip::on(state, &response, hint.clone());
         }
         if response.clicked() {
-            press(state, &button.command, &mut actions);
+            press(state, view, &button.command, &mut actions);
         }
         if button.command == Command::ShelfContext {
             actions.extend(field(state, ui, view, shelf, Which::Context));
@@ -490,8 +499,25 @@ fn replacement(state: &AppState, ui: &egui::Ui, how: Matching, query: &str, text
 ///
 /// Through the command and never around it — that is the rule the whole row is
 /// built on, and the close button is not an exception to it.
-fn press(state: &AppState, command: &Command, actions: &mut Vec<Action>) {
-    if let Some(action) = command.to_action_for(state, &Target::None) {
+/// How much of a row its buttons take, the gap before each included.
+fn buttons_width(state: &AppState, ui: &egui::Ui, shelf: &crate::state::shelf::Shelf, row: Row) -> f32 {
+    use crate::state::shelf::Look;
+    let font = egui::FontId::proportional(state.ui_font_size());
+    let spacing = ui.spacing();
+    let width = |button: &crate::state::shelf::Button| {
+        let caption = ui.fonts_mut(|fonts| fonts.layout_no_wrap(button.caption.to_string(), font.clone(), egui::Color32::PLACEHOLDER)).size().x;
+        spacing.item_spacing.x + caption + match button.look {
+            Look::Press => spacing.button_padding.x * 2.0,
+            Look::Check => spacing.icon_width + spacing.icon_spacing,
+        }
+    };
+    shelf.buttons.iter().filter(|button| button.row == row).map(width).sum()
+}
+
+fn press(state: &AppState, view: TabId, command: &Command, actions: &mut Vec<Action>) {
+    // Of its own tab: another split may be the one worked in.
+    let target = state.win().tabs.iter().position(|tab| tab.id == view).map_or(Target::None, Target::Tab);
+    if let Some(action) = command.to_action_for(state, &target) {
         actions.push(action);
     }
 }

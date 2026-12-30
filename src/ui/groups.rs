@@ -496,4 +496,31 @@ mod tests {
         assert!(tabs.iter().all(|tab| asked.contains(tab)));
         assert!(asked.len() <= 6, "asked in turns: {}", asked.len());
     }
+
+    /// Half a window is narrower than a row of a search likes to be: the field
+    /// gives way, and what is beside it is all there, and is pressed.
+    #[test]
+    fn a_search_fits_in_half_a_window() {
+        use crate::keymap::Command;
+        let (mut shown, ..) = split_in_two();
+        let find = Command::parse("find", &serde_json::Value::Null).unwrap().to_action(&shown.state).unwrap();
+        shown.state.apply(find, &shown.w);
+        let texts = shown.settle();
+        let view = shown.state.active_shelf().expect("a shelf");
+        let page = shown.spots().into_iter().find(|spot| spot.group == shown.state.win().group()).unwrap().page;
+        let field = shown.ctx.read_response(crate::ui::shelf::query_field(view)).expect("the field").rect;
+        let close = texts.iter().filter(|(text, at)| text == crate::ui::icon::CLOSE && page.contains(*at)).map(|(_, at)| *at).next().expect("its button");
+        for caption in ["Aa", "Word", "Regexp"] {
+            let (_, at) = texts.iter().find(|(text, at)| text == caption && page.contains(*at)).expect(caption);
+            assert!(at.x > field.right() && at.x < close.x - 20.0, "{caption} at {at:?}, the button at {close:?}");
+        }
+        // Worked in or not, it is that row it is about.
+        let next = Command::FocusSplit(1).to_action(&shown.state).unwrap();
+        shown.state.apply(next, &shown.w);
+        shown.settle();
+        for pressed in [true, false] {
+            shown.button(close + vec2(5.0, 5.0), pressed);
+        }
+        assert!(!shown.state.shelves.contains_key(&view));
+    }
 }

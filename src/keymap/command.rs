@@ -2689,43 +2689,41 @@ impl Command {
                     _ => Vec::new(),
                 },
             },
-            // Aimed at the shelf that is up, whichever tab is in front — not
-            // at the tab this command was resolved against, which for a chord
-            // is the same thing and for a right-click on a tab is not: a match
-            // mode is about the row you can see, and there is one of those.
+            // Aimed at a shelf that is up, never at one behind another tab: a
+            // match mode is about a row you can see (`shown_shelf`).
             Command::ShelfMode(mode) => Action::SetShelfMode {
-                view: files_shelf(state)?,
+                view: files_shelf(state, tab)?,
                 mode: *mode,
             },
-            Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state)? },
-            Command::ShelfWholeWord => Action::ToggleWholeWord { view: replacing_shelf(state)? },
+            Command::ShelfCase => Action::ToggleShelfCase { view: query_shelf(state, tab)? },
+            Command::ShelfWholeWord => Action::ToggleWholeWord { view: replacing_shelf(state, tab)? },
             Command::ShelfRegex => Action::ToggleRegex {
-                view: find_shelf(state).or_else(|| buffer_shelf(state))?,
+                view: find_shelf(state, tab).or_else(|| buffer_shelf(state, tab))?,
             },
-            Command::ShelfContext => Action::ToggleContext { view: find_shelf(state)? },
+            Command::ShelfContext => Action::ToggleContext { view: find_shelf(state, tab)? },
             Command::ShelfChoice(choice) => Action::ToggleChoice {
                 view: match shelf::Choice::OF_A_MATCH.contains(choice) {
-                    true => replacing_shelf(state)?,
-                    false => find_shelf(state)?,
+                    true => replacing_shelf(state, tab)?,
+                    false => find_shelf(state, tab)?,
                 },
                 choice: *choice,
             },
-            Command::ShelfInSelection => Action::ToggleInSelection { view: buffer_shelf(state)? },
+            Command::ShelfInSelection => Action::ToggleInSelection { view: buffer_shelf(state, tab)? },
             Command::ShelfPreserveCase => {
-                Action::TogglePreserveCase { view: replacing_shelf(state)? }
+                Action::TogglePreserveCase { view: replacing_shelf(state, tab)? }
             }
             Command::ShelfHistoryOlder => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| !matches!(target, Target::Beside))?,
+                view: query_shelf(state, tab).filter(|_| !matches!(target, Target::Beside))?,
                 older: true,
             },
             Command::ShelfHistoryNewer => Action::ShelfHistory {
-                view: query_shelf(state).filter(|_| !matches!(target, Target::Beside))?,
+                view: query_shelf(state, tab).filter(|_| !matches!(target, Target::Beside))?,
                 older: false,
             },
             // The row on screen, and only when it is one that searches files:
             // Replace All is about the query in that field and the text in the
             // box beside it, and there is nothing it could mean without them.
-            Command::ReplaceAll => Action::ReplaceAll { view: replacing_shelf(state)? },
+            Command::ReplaceAll => Action::ReplaceAll { view: replacing_shelf(state, tab)? },
             // The view the keyboard is in, and not the shelf on screen: this
             // is the command that *opens* the row, so there is nothing on
             // screen yet for it to be about.
@@ -2744,7 +2742,7 @@ impl Command {
                 view: view?,
                 forward: false,
             },
-            Command::ReplaceNext => Action::ReplaceNext { view: buffer_shelf(state)? },
+            Command::ReplaceNext => Action::ReplaceNext { view: buffer_shelf(state, tab)? },
 
             Command::AdjustZoom(delta) => Action::AdjustZoom(*delta),
             Command::SetZoom(zoom) => Action::SetZoom(*zoom),
@@ -3283,7 +3281,7 @@ impl Command {
             // fall back to the active one — never the view the keyboard is in,
             // which may be a popup over it.
             Command::RunShelf => Action::RunShelf { view: shelved(state, tab)? },
-            Command::StopShelf => Action::StopShelf { view: query_shelf(state)? },
+            Command::StopShelf => Action::StopShelf { view: query_shelf(state, tab)? },
             Command::DismissShelf => Action::DismissShelf { view: shelved(state, tab)? },
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
@@ -3439,44 +3437,47 @@ fn shelved(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
     tab.filter(|id| state.shelves.contains_key(id))
 }
 
+/// The shelf on screen that is meant: the one of the tab pointed at, where that
+/// is in front of its strip, else the one of the tab worked in.
+fn shown_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    shelved(state, tab).filter(|view| state.win().fronts().any(|front| front == *view)).or_else(|| state.active_shelf())
+}
+
 /// The find-files shelf on screen, if that is what is on screen.
 ///
-/// The row you can see, not the tab this command was resolved against — for a
-/// chord they are the same thing, and for a right-click on some other tab they
-/// are not: a match mode is about the field the query is in.
-fn files_shelf(state: &AppState) -> Option<TabId> {
-    state
-        .active_shelf()
+/// A row you can see, not whichever tab this command was resolved against — for
+/// a chord they are the same thing, and for a right-click on a tab behind
+/// another they are not: a match mode is about the field the query is in.
+fn files_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    shown_shelf(state, tab)
         .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.files().is_some()))
 }
 
 /// The find-in-files shelf on screen, if that is what is on screen. The same
 /// question as [`files_shelf`], about the other search.
-fn find_shelf(state: &AppState) -> Option<TabId> {
-    state
-        .active_shelf()
+fn find_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    shown_shelf(state, tab)
         .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.find().is_some()))
 }
 
 /// The find-in-this-file shelf on screen, if that is what is on screen.
-fn buffer_shelf(state: &AppState) -> Option<TabId> {
-    state
-        .active_shelf()
+fn buffer_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    shown_shelf(state, tab)
         .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.buffer().is_some()))
 }
 
 /// Any of the three shelves you can type a search into: the case box, Stop and
 /// the history keys mean the same thing on all of them, and a command that
 /// means one of them means it about whichever row is up.
-fn query_shelf(state: &AppState) -> Option<TabId> {
-    files_shelf(state).or_else(|| find_shelf(state)).or_else(|| buffer_shelf(state))
+fn query_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    files_shelf(state, tab).or_else(|| find_shelf(state, tab)).or_else(|| buffer_shelf(state, tab))
 }
 
 /// The two that have a replacement box: what Replace All and the capitals box
 /// beside it are about. A find-files row has no second field and neither
 /// command means anything there.
-fn replacing_shelf(state: &AppState) -> Option<TabId> {
-    find_shelf(state).or_else(|| buffer_shelf(state))
+fn replacing_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    find_shelf(state, tab).or_else(|| buffer_shelf(state, tab))
 }
 
 /// The strip a tab is in, and its place there.
