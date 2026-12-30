@@ -335,6 +335,7 @@ syntax-if-touched: ## `make check` uses this: the syntax tests, only if touched
 CORPUS_BUDGET ?= 300
 
 conformance: ## upstream's corpus: what this colours the way Sublime says (~4 min)
+	$(BUDGET) $(BUILD_BUDGET) "build" $(CARGO) test --release --no-run
 	$(BUDGET) $(CORPUS_BUDGET) "conformance (scopes)" \
 	  $(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
 	$(BUDGET) $(CORPUS_BUDGET) "conformance (paused)" \
