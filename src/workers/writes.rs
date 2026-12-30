@@ -11,7 +11,7 @@ use crate::state::progress::{Reporter, Work};
 type Write = Box<dyn FnOnce(&Sender<Action>, &mut Reporter) + Send>;
 
 enum Message {
-    Write { file: String, write: Write, task: Reporter },
+    Write { file: String, write: Write, task: Box<Reporter> },
     Flush(Sender<()>),
 }
 
@@ -27,7 +27,7 @@ impl WritesHandle {
     pub fn write(&self, file: impl Into<String>, write: impl FnOnce(&Sender<Action>, &mut Reporter) + Send + 'static) {
         let task = Work::new("Saving the settings").passing().start(&self.actions);
         // The thread ends with the last of these handles, so it is there.
-        let _ = self.tx.send(Message::Write { file: file.into(), write: Box::new(write), task });
+        let _ = self.tx.send(Message::Write { file: file.into(), write: Box::new(write), task: Box::new(task) });
     }
 
     /// Wait until all that was asked for is written, or `patience` is over.
@@ -46,7 +46,7 @@ pub fn spawn(actions: Sender<Action>) -> WritesHandle {
 
 fn work(rx: &Receiver<Message>, actions: &Sender<Action>) {
     while let Ok(first) = rx.recv() {
-        let mut waiting: Vec<(String, Write, Reporter)> = Vec::new();
+        let mut waiting: Vec<(String, Write, Box<Reporter>)> = Vec::new();
         let mut asking = Vec::new();
         for message in std::iter::once(first).chain(rx.try_iter()) {
             match message {

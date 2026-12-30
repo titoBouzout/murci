@@ -14915,7 +14915,7 @@ fn main(el: DOMElement)
         for (ok, stopped) in [(true, false), (false, true)] {
             running(&mut state);
             // Pressed again, it is the same install.
-            state.apply(Action::InstallServer { language: Language::Rust, offer: Some("rust-analyzer".into()) }, &w);
+            state.install_server(Language::Rust, Some("rust-analyzer"), &w);
             assert!(state.win().status.starts_with("already installing"));
             state.apply(ended(ok, stopped), &w);
             assert_eq!(state.win().tabs.len(), tabs, "nothing to tell");
@@ -14935,7 +14935,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_server_that_cannot_be_installed_is_explained() {
         let (mut state, w, _) = with_a_file();
-        state.apply(Action::InstallServer { language: Language::Lua, offer: None }, &w);
+        state.install_server(Language::Lua, None, &w);
         let view = state.active_tab_id().unwrap();
         let text = state.docs[state.views[&view].doc].text.to_string();
         assert!(text.contains("- lua-language-server — "), "{text}");

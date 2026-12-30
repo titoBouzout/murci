@@ -6,10 +6,10 @@
 //! leaves on a map: the colourer says what each run of text *is*, in scopes,
 //! and what that comes to is `user::color_scheme`.
 
+pub mod blocks;
 /// Upstream's own syntax tests, which are the only thing that says what these
 /// definitions are *supposed* to produce. Tests only — the corpus is not
 /// compiled into anything and the editor never reads it.
-pub mod blocks;
 #[cfg(test)]
 pub mod conformance;
 pub mod color;

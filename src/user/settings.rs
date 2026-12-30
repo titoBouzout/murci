@@ -285,11 +285,6 @@ pub struct Settings {
     /// start at the edge of the list and the box is that much narrower, which
     /// is the answer for a list read as a list of words.
     pub completion_icons: bool,
-    /// Characters that end a word. Everything that is not one of these and not
-    /// whitespace is *in* a word, which is what a double click takes, what
-    /// "select word" selects, and what the occurrence commands match whole
-    /// words against. Written as a plain string so a language whose identifiers
-    /// use `-` is one character away.
     /// What to do with a file that has no text in it — a PNG, an archive, a
     /// compiled binary. Decided by a NUL byte in the first few kilobytes rather
     /// than by the extension, because the extension is a name and this is the
@@ -451,6 +446,11 @@ pub struct Settings {
     /// another window. The editor reads it from the file, once, for every
     /// window.
     pub color_scopes: String,
+    /// Characters that end a word. Everything that is not one of these and not
+    /// whitespace is *in* a word, which is what a double click takes, what
+    /// "select word" selects, and what the occurrence commands match whole
+    /// words against. Written as a plain string so a language whose identifiers
+    /// use `-` is one character away.
     pub word_separators: String,
     /// Whether touching a bracket marks it and its partner at all.
     ///
@@ -836,6 +836,10 @@ impl StatusItem {
     }
 }
 
+pub const FONT_SIZE: std::ops::RangeInclusive<f32> = 6.0..=48.0;
+pub const ZOOM: std::ops::RangeInclusive<f32> = 0.4..=4.0;
+pub const TAB_WIDTHS: std::ops::RangeInclusive<usize> = 1..=16;
+
 /// How light or heavy `font_weight` may be.
 pub const FONT_WEIGHT: std::ops::RangeInclusive<u16> = 100..=900;
 
@@ -899,7 +903,7 @@ pub enum Background {
     Always,
 }
 
-/// Which look is worn.
+/// What the files of a folder are sorted by.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TreeOrder {
@@ -1058,6 +1062,24 @@ impl AutoEdits {
         &[Self::TRIM, Self::FINAL_NEWLINE],
     ];
 
+    /// A switch as a row says it: `auto_indent` is "Auto Indent".
+    pub fn caption(name: &str) -> &str {
+        match name {
+            Self::INDENT => "Auto Indent",
+            Self::DEDENT => "Auto Dedent",
+            Self::CLOSE_BLOCKS => "Close Blocks on Return",
+            Self::PAIRS => "Close Brackets and Quotes",
+            Self::BRACKETS => "Indent After a Bracket",
+            Self::REINDENT_PASTE => "Reindent Pasted Text",
+            Self::LISTS => "Continue Lists",
+            Self::COMMENTS => "Continue Comments",
+            Self::CLOSED_BLOCK => "Indent a Block When It Is Closed",
+            Self::TRIM => "Trim Trailing Whitespace on Save",
+            Self::FINAL_NEWLINE => "Final Newline on Save",
+            other => other,
+        }
+    }
+
     /// The answer for the switch of this name, `None` for a name that is none.
     pub fn get(&self, name: &str) -> Option<bool> {
         Some(match name {
@@ -1128,7 +1150,7 @@ impl Settings {
     /// the one place a zero can come from and a tab stop of zero is a divide
     /// by it.
     pub fn tab_width_for(&self, syntax: Option<&str>) -> usize {
-        self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(1, 16)
+        self.indent_of(syntax).width.unwrap_or(self.tab_width).clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end())
     }
 
     /// How the folders of the sidebar are listed.
@@ -1332,7 +1354,6 @@ impl Settings {
         Ok(wrote)
     }
 
-    /// Hand-edited numbers are not to be trusted with the layout.
     /// The color scheme of a look.
     pub fn scheme(&self, shade: Shade) -> &str {
         match shade {
@@ -1356,11 +1377,12 @@ impl Settings {
         }
     }
 
+    /// Hand-edited numbers are not to be trusted with the layout.
     pub fn clamped(mut self) -> Settings {
         self.font_weight = self.font_weight.clamp(*FONT_WEIGHT.start(), *FONT_WEIGHT.end());
-        self.font_size = self.font_size.clamp(6.0, 48.0);
-        self.tab_width = self.tab_width.clamp(1, 16);
-        self.zoom = self.zoom.clamp(0.4, 4.0);
+        self.font_size = self.font_size.clamp(*FONT_SIZE.start(), *FONT_SIZE.end());
+        self.tab_width = self.tab_width.clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end());
+        self.zoom = self.zoom.clamp(*ZOOM.start(), *ZOOM.end());
         // Faster than this the caret strobes; slower and it reads as broken.
         if self.caret_blink_ms > 0 {
             self.caret_blink_ms = self.caret_blink_ms.clamp(200, 10_000);
@@ -1487,11 +1509,6 @@ fn filled(arg: &str, fill: &[(String, String)]) -> String {
     out + rest
 }
 
-/// Every setting, in the order the file lists them, and the one line each gets
-/// above it. The list is checked against the struct by a test, so a new
-/// preference that nobody described does not compile past `cargo test` — a
-/// setting the user cannot find out the meaning of is a setting they will not
-/// touch.
 /// Every setting that is about the **application**, in the order
 /// `settings/settings.json` lists them, and the one line each gets above it.
 ///

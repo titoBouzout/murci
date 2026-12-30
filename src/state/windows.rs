@@ -189,7 +189,7 @@ impl AppState {
     /// moving files, which this is not.
     ///
     /// The window is named first because both of those act on "this window":
-    /// `add_tree_root` on its sidebar, and `open_path` on the window recorded
+    /// adding a root to its sidebar, and `open_path` on the window recorded
     /// against the claim, which is answered later.
     pub(super) fn take_paths(&mut self, paths: Vec<PathBuf>, to: WindowId, w: &Workers) {
         if self.win_by(to).is_none() {

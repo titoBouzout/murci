@@ -374,7 +374,7 @@ mod tests {
 
     /// The tests work in a made-up world of one file, where a place is a line
     /// number: `at(n)` is a place on line `n`, and two of them are the same
-    /// region when they are within `REGION_LINES`.
+    /// region when they are within `place_lines` of each other.
     fn at(line: usize) -> At {
         At::Closed {
             path: PathBuf::from("/f"),

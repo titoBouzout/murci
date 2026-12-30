@@ -815,7 +815,7 @@ fn carrying(
 ///
 /// Split out so the tab under the pointer can be painted after its neighbours
 /// instead of underneath them, without a second copy of what a tab looks like.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn paint_tab(
     state: &AppState,
     ui: &egui::Ui,

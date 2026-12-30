@@ -128,9 +128,7 @@ fn main() {
 
     // Flattened and validated into `OUT_DIR`, one file at a time, because
     // `add_from_folder` gives up on the whole folder at the first definition
-    // it cannot read — and one definition upstream (`ActionScript`) uses a
-    // scope with more atoms than `syntect` can hold. Staging the ones that do
-    // load keeps the other 197.
+    // it cannot read. Staging the ones that do load keeps the rest.
     //
     // Sublime's are staged *first*, though they are added to the set second,
     // because staging is what says which languages Sublime answers for and the
@@ -429,6 +427,7 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
         ("Syntax definitions (Sublime Text)", cache.join("Packages"), licence),
         ("Syntax definitions", extra.join("syntaxes"), anything),
         ("Colour schemes", extra.join("themes"), anything),
+        ("The collection those two are from (bat)", extra.join("bat"), anything),
     ] {
         text.push_str(&format!("## {what}\n\n"));
         let mut files = Vec::new();
@@ -438,8 +437,13 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
             let Ok(rel) = file.strip_prefix(&from) else {
                 continue;
             };
-            let Ok(licence) = std::fs::read_to_string(file) else {
-                continue;
+            // Some are older than UTF-8.
+            let licence = match std::fs::read(file) {
+                Ok(licence) => String::from_utf8_lossy(&licence).into_owned(),
+                Err(why) => {
+                    println!("cargo:warning=licences: {} could not be read: {why}", file.display());
+                    continue;
+                }
             };
             text.push_str(&format!(
                 "### {}\n\n```text\n{}\n```\n\n",
@@ -450,6 +454,15 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
         }
     }
     report.push(format!("licences: {count} compiled in"));
+    for (what, here, noticed) in [("definitions", "extra", "syntaxes"), ("schemes", "extra-themes", "themes")] {
+        let folders = std::fs::read_dir(cache.join(here)).into_iter().flatten().flatten();
+        let mut without: Vec<String> = folders
+            .filter(|entry| entry.path().is_dir() && !extra.join(noticed).join(entry.file_name()).is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        without.sort();
+        report.push(format!("licences: {what} that came with none: {}", without.join(", ")));
+    }
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     gz.write_all(text.as_bytes()).expect("compressing the licences");
     std::fs::write(
@@ -605,6 +618,9 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         .trim()
         .to_string(),
     };
+    if want.is_empty() && !pinned && packages.is_dir() {
+        return format!("could not ask what there is now, cached {have}");
+    }
     // The corpus and the metadata count as part of being up to date: a cache
     // from before either was fetched has the definitions and none of them, and
     // the download is what puts them there. Asked of the cache rather than
@@ -661,18 +677,6 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     collect(&unpacked, &mut files, &|path| {
         is_definition(path) || is_metadata(path) || is_licence(path)
     });
-    let _ = std::fs::remove_dir_all(packages);
-    for file in &files {
-        let Ok(rel) = file.strip_prefix(&unpacked) else {
-            continue;
-        };
-        let target = packages.join(rel);
-        if let Some(dir) = target.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::copy(file, &target);
-    }
-
     // And upstream's own tests, which are the only oracle there is for what
     // these definitions are *supposed* to colour things. They are not compiled
     // into anything — 8 MB of sample code in a couple of hundred languages —
@@ -682,20 +686,14 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let tests_at = cache.join("Tests");
     let mut tests = Vec::new();
     collect_tests(&unpacked, &mut tests);
-    let _ = std::fs::remove_dir_all(&tests_at);
-    for file in &tests {
-        let Ok(rel) = file.strip_prefix(&unpacked) else {
-            continue;
-        };
-        let target = tests_at.join(rel);
-        if let Some(dir) = target.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::copy(file, &target);
-    }
+    let kept = harvest(&unpacked, packages, &files).and_then(|()| harvest(&unpacked, &tests_at, &tests));
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_file(&archive);
-    let _ = std::fs::write(&stamp, format!("{want}\n"));
+    // Unstamped, so that the next look fetches what is missing.
+    if let Err(why) = kept.and_then(|()| std::fs::write(&stamp, format!("{want}\n"))) {
+        println!("cargo:warning=syntaxes: not all of them were kept: {why}");
+        return format!("fetched, and not all of it could be kept ({why})");
+    }
     let (definitions, prefs) = files.iter().fold((0, 0), |(d, p), file| match is_definition(file) {
         true => (d + 1, p),
         false => (d, p + 1),
@@ -760,6 +758,9 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     // a cache filled before this build knew to keep them does not match, and
     // one filled after does, whether or not there was anything to keep.
     let want_stamp = format!("{want} {STAMP_SHAPE}");
+    if want.is_empty() && extra.is_dir() {
+        return format!("third-party: could not ask what there is now, cached {}", short(&have));
+    }
     if !want.is_empty() && want_stamp == have && extra.is_dir() {
         return format!("third-party: up to date at {}", short(&want));
     }
@@ -850,7 +851,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     collect(&syntaxes_at, &mut files, &|path| {
         is_definition(path) || is_metadata(path)
     });
-    harvest(&syntaxes_at, extra, &files);
+    let mut kept = harvest(&syntaxes_at, extra, &files);
     let definitions = files.iter().filter(|f| is_definition(f)).count();
 
     // The colour schemes, out of the same clone: around thirty `.tmTheme`
@@ -860,7 +861,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     collect(&themes_at, &mut found, &|path| {
         path.extension().is_some_and(|e| e == "tmTheme")
     });
-    harvest(&themes_at, &themes, &found);
+    kept = kept.and_then(|()| harvest(&themes_at, &themes, &found));
 
     // And the licences. These are other people's work, and most of the
     // licences they are under ask to travel with it — so the file that says so
@@ -869,16 +870,20 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     let mut notices = Vec::new();
     for (root, into) in [(&syntaxes_at, "syntaxes"), (&themes_at, "themes")] {
         let mut of = Vec::new();
-        collect(root, &mut of, &|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_uppercase();
-            name.starts_with("LICENSE") || name.starts_with("LICENCE") || name.starts_with("COPYING")
-        });
-        harvest(root, &licences.join(into), &of);
+        collect(root, &mut of, &is_licence);
+        kept = kept.and_then(|()| harvest(root, &licences.join(into), &of));
         notices.extend(of);
     }
+    // And of what is `bat`'s own among them.
+    let own: Vec<PathBuf> = std::fs::read_dir(&work).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| is_licence(path)).collect();
+    kept = kept.and_then(|()| harvest(&work, &licences.join("bat"), &own));
+    notices.extend(own);
 
     let _ = std::fs::remove_dir_all(&work);
-    let _ = std::fs::write(&stamp, format!("{want_stamp}\n"));
+    if let Err(why) = kept.and_then(|()| std::fs::write(&stamp, format!("{want_stamp}\n"))) {
+        println!("cargo:warning=syntaxes: not all of the third-party ones were kept: {why}");
+        return format!("third-party: fetched, and not all of it could be kept ({why})");
+    }
     format!(
         "third-party: fetched {} definitions, {} schemes ({patched} of {} \
          patched) and {} licences at {}",
@@ -895,18 +900,21 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
 ///
 /// The replacement happens here rather than before the download, so a cache is
 /// only ever emptied once there is something to fill it with.
-fn harvest(from: &Path, into: &Path, files: &[PathBuf]) {
-    let _ = std::fs::remove_dir_all(into);
+fn harvest(from: &Path, into: &Path, files: &[PathBuf]) -> std::io::Result<()> {
+    if into.exists() {
+        std::fs::remove_dir_all(into)?;
+    }
     for file in files {
         let Ok(rel) = file.strip_prefix(from) else {
             continue;
         };
         let target = into.join(rel);
         if let Some(dir) = target.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
-        let _ = std::fs::copy(file, &target);
+        std::fs::copy(file, &target)?;
     }
+    Ok(())
 }
 
 /// Upstream's syntax tests: a file of sample code per language, with the
@@ -928,7 +936,6 @@ fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A `.sublime-syntax`: what a language is coloured by.
 /// A relative path with `/` between its parts, as the untangle rows name files.
 fn slashed(rel: &Path) -> String {
     let parts: Vec<_> = rel.iter().map(|part| part.to_string_lossy()).collect();

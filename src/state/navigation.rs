@@ -606,6 +606,8 @@ impl AppState {
             return;
         }
         if self.doc_of(view).is_some_and(|d| d.outline.is_some()) {
+            // The followed caret alone: they all lead into one file, which can
+            // be shown at one place.
             let at = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
             self.open_link_at(view, at, w);
             return;

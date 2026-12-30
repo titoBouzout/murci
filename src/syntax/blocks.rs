@@ -193,10 +193,6 @@ fn is_blank(text: &Rope, line: usize) -> bool {
     text.line(line).chars().all(char::is_whitespace)
 }
 
-fn hides(text: &Rope, lines: Range<usize>) -> bool {
-    lines.take(BLANKS).any(|line| !is_blank(text, line))
-}
-
 /// The last line of a block that opens on `head` and is over on `end`: the one
 /// that closes it stays on screen, and so do the blank lines before it.
 pub fn last_line(text: &Rope, head: usize, end: usize) -> Option<usize> {
@@ -290,6 +286,6 @@ mod tests {
     fn the_line_that_closes_and_the_blank_ones_before_it_stay() {
         let text = Rope::from_str("{\na\n\n}\n{\n\n}\n");
         assert_eq!((last_line(&text, 0, 3), last_line(&text, 4, 6)), (Some(1), None));
-        assert_eq!((hides(&text, 1..3), hides(&text, 5..6)), (true, false));
+        assert_eq!(starts(&text, 1, 5), [Some(0), None, Some(0), Some(0), None]);
     }
 }

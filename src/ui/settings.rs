@@ -54,8 +54,10 @@
 
 use egui::{Id, RichText};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
 use crate::state::settings_page::Group;
 use crate::state::AppState;
@@ -303,63 +305,69 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
     }
 }
 
-/// How far a number may be dragged, where something already says.
-///
-/// The same limits `Settings::clamped` and the drag handles enforce, so the
-/// page cannot offer a number the editor will refuse — one list would have
-/// been better, but a clamp is code and this is data, and the test below is
-/// what keeps them the same shape.
+/// How far a number may be dragged: as far as the editor takes it, which is found
+/// by handing the code that limits it numbers past any limit. `None` where it
+/// takes them all.
 fn range(group: Group, name: &str) -> Option<(f64, f64)> {
-    // Two files call a number `timeout_ms` and they are not the same number:
-    // one is how long a prose checker may be waited for, the other how long a
-    // formatter may run. Keyed by the name alone, one of them would have been
-    // offered the other's limits — which is the drag that snaps back this
-    // table exists to stop.
-    if name == "timeout_ms" {
-        return Some(match group {
-            Group::Format => (100.0, 120_000.0),
-            _ => (500.0, 120_000.0),
-        });
+    static KNOWN: std::sync::Mutex<BTreeMap<Group, Ranges>> = std::sync::Mutex::new(BTreeMap::new());
+    if group == Group::ColorScheme {
+        return built_in_defaults(group).get(name).filter(|value| value.is_number()).map(|_| crate::user::color_scheme::width_range(name));
     }
-    let sizes = |range: std::ops::RangeInclusive<usize>| (*range.start() as f64, *range.end() as f64);
-    Some(match name {
-        "font_size" => (6.0, 48.0),
-        "tab_width" => (1.0, 16.0),
-        "font_weight" => (*crate::user::settings::FONT_WEIGHT.start() as f64, *crate::user::settings::FONT_WEIGHT.end() as f64),
-        "zoom" => (0.4, 4.0),
-        "caret_blink_ms" => (0.0, 10_000.0),
-        "pointer_hide_ms" => (0.0, 3_600_000.0),
-        "match_scan_limit" => (64.0, 1_000_000.0),
-        "place_lines" => (1.0, 100_000.0),
-        "place_dwell_ms" => (0.0, 3_600_000.0),
-        "scroll_off" => (0.0, 100.0),
-        "sticky_header_lines" => sizes(crate::user::settings::STICKY_HEADER_LINES),
-        "minified_file_size" => sizes(crate::user::find::FILE_SIZES),
-        "minified_line_length" => sizes(crate::user::find::AVERAGE_LINES),
-        "long_line_length" => sizes(crate::user::find::LONG_LINES),
-        "context_lines" => (0.0, crate::user::find::MAX_CONTEXT as f64),
-        "sidebar_width" => (crate::user::theme::SIDEBAR_WIDTH.min as f64, crate::user::theme::SIDEBAR_WIDTH.max as f64),
-        "minimap_width" => (30.0, 600.0),
-        "picker_width" => (160.0, 900.0),
-        "dialog_paths_height" => (40.0, 2000.0),
-        "menu_rounding" | "menu_row_gap" => (0.0, 20.0),
-        "menu_font_scale" => (0.6, 1.0),
-        "selection_border_width" | "selection_corner_radius" | "block_caret_corner_radius" | "line_diff_width" => crate::user::color_scheme::width_range(name),
-        // `lsp.json`, at the limits `Lsp::clamped` enforces. `0` is a real
-        // answer in some of them — never, no limit, wait for ever — which is why
-        // the floor is 0 and the clamp lifts anything between.
-        "hover_delay_ms" | "occurrence_delay_ms" => (0.0, 5_000.0),
-        "complete_after_chars" => (1.0, 8.0),
-        "popup_code_width" => (20.0, 400.0),
-        "answer_timeout_ms" => (0.0, 300_000.0),
-        "generated_line_length" => (0.0, 100_000.0),
-        "server_memory_percent" => (0.0, 100.0),
-        // And `language-tool.json`, the same way.
-        "delay_ms" => (100.0, 60_000.0),
-        "max_chars" => (500.0, 200_000.0),
-        "timeout_ms" => (500.0, 120_000.0),
-        _ => return None,
-    })
+    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    known.entry(group).or_insert_with(|| ranges(group)).get(name).copied()
+}
+
+/// The least and the most of each number of a file.
+type Ranges = BTreeMap<String, (f64, f64)>;
+
+fn ranges(group: Group) -> Ranges {
+    // From the largest there is: a field takes only what its type holds.
+    const HUGE: [u32; 3] = [u32::MAX, u16::MAX as u32, u8::MAX as u32];
+    let number = |value: &Value, at: f64| match value.is_f64() {
+        true => Value::from(at),
+        false => Value::from(at as i64),
+    };
+    let Some(defaults) = built_in_defaults(group).as_object() else { return BTreeMap::new() };
+    let (mut least, mut most) = (serde_json::Map::new(), serde_json::Map::new());
+    for (name, value) in defaults {
+        let filled = |at: f64| match value {
+            Value::Number(_) => Some(number(value, at)),
+            // The sides of an edge, which share their limits.
+            Value::Array(sides) if !sides.is_empty() && sides.iter().all(Value::is_number) => Some(sides.iter().map(|side| number(side, at)).collect()),
+            _ => None,
+        };
+        let taken = |filled: &Value| clamped(group, Value::Object([(name.clone(), filled.clone())].into_iter().collect())).is_some();
+        let Some(huge) = HUGE.iter().filter_map(|at| filled(f64::from(*at))).find(taken) else { continue };
+        let Some(tiny) = [-1e6, 0.0].into_iter().filter_map(filled).find(taken) else { continue };
+        most.insert(name.clone(), huge);
+        least.insert(name.clone(), tiny);
+    }
+    // All of them at once, so that one kept above another has the least of both.
+    let (Some(floor), Some(ceiling)) = (clamped(group, least.into()), clamped(group, most.clone().into())) else { return BTreeMap::new() };
+    let first = |value: Option<&Value>| value.and_then(|value| value.get(0).unwrap_or(value).as_f64());
+    most.iter()
+        .filter_map(|(name, asked)| {
+            let (min, max) = (first(floor.get(name))?, first(ceiling.get(name))?);
+            (first(Some(asked)) != Some(max)).then(|| (name.clone(), (min.max(0.0), max)))
+        })
+        .collect()
+}
+
+/// These answers as the editor would take them, or `None` where their types do not.
+fn clamped(group: Group, answers: Value) -> Option<Value> {
+    fn through<T: serde::de::DeserializeOwned + serde::Serialize>(answers: Value, clamped: impl Fn(T) -> T) -> Option<Value> {
+        serde_json::to_value(clamped(serde_json::from_value(answers).ok()?)).ok()
+    }
+    use crate::user::{find::Find, format::Format, language_tool::LanguageTool, lsp::Lsp, settings::Settings, theme::Metrics};
+    match group {
+        Group::Settings => through(answers, Settings::clamped),
+        Group::Theme => through(answers, Metrics::clamped),
+        Group::Lsp => through(answers, Lsp::clamped),
+        Group::LanguageTool => through(answers, LanguageTool::clamped),
+        Group::Find => through(answers, Find::clamped),
+        Group::Format => through(answers, Format::clamped),
+        Group::Colors(_) | Group::Git | Group::External | Group::ColorScheme => None,
+    }
 }
 
 /// What a row goes back to: the editor's own answers, serialised once for the
@@ -700,14 +708,23 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Zoom, from whatever `keymap.json` and `mousemap.json` bind it to —
     // Ctrl and the wheel, Ctrl+plus, Ctrl+0. The maps are dispatched here like
     // anywhere else so the gesture is the user's to rebind, and only what the
-    // *program* answers is kept: everything else in those files is about a
-    // document or about a window's tabs, and this window has neither.
+    // *program* or any window answers is kept: everything else in those files is
+    // about a document or about a window's tabs, and this window has neither.
     actions.extend(
         state
             .keymaps
             .get(crate::keymap::Layer::Main)
             .dispatch_only(state, ui.ctx(), &crate::keymap::command::Target::None, |action| {
-                matches!(action, Action::AdjustZoom(_) | Action::SetZoom(_))
+                matches!(
+                    action,
+                    Action::AdjustZoom(_)
+                        | Action::SetZoom(_)
+                        | Action::CloseWindow(_)
+                        | Action::ToggleFullscreen(_)
+                        | Action::MinimizeWindow(_)
+                        | Action::MaximizeWindow(_)
+                        | Action::Quit
+                )
             }),
     );
 
@@ -768,7 +785,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 let reset = ui.button("Reset to Defaults");
                 super::tooltip::on(state, &reset, "Reset every setting except zoom and font size. Cancel undoes it.");
                 if reset.clicked() {
-                    actions.push(Action::ResetSettings { group: None });
+                    actions.extend(Command::ResetSettings.to_action_for(state, &Target::None));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -778,12 +795,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         )
                         .clicked()
                     {
-                        actions.push(Action::CloseSettings { keep: true });
+                        actions.extend(Command::SaveSettings.to_action_for(state, &Target::None));
                     }
                     let cancel = ui.add(egui::Button::new("Cancel").min_size(egui::vec2(metrics.dialog_button_width, 0.0)));
                     super::tooltip::on(state, &cancel, "Undo every change made in this window");
                     if cancel.clicked() {
-                        actions.push(Action::CloseSettings { keep: false });
+                        actions.extend(Command::DiscardSettings.to_action_for(state, &Target::None));
                     }
                     // What Save is going to do that the editing did not: the
                     // two settings that cannot be previewed, and the restart
@@ -1542,6 +1559,7 @@ fn widget(
                 .map(|items| items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
                 .unwrap_or_else(|| vec![0.0; 4]);
             let mut changed = false;
+            let (min, max) = range(group, name).unwrap_or((0.0, 4000.0));
             // The order `theme.json` writes them in, which is the order CSS
             // writes them in, labelled so nobody has to remember which is
             // which. Backwards, each number before its letter: the row fills
@@ -1549,7 +1567,7 @@ fn widget(
             for (index, side) in ["T", "R", "B", "L"].iter().enumerate().rev() {
                 changed |= crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut edges[index])
                             .speed(0.25)
-                            .range(0.0..=400.0)))
+                            .range(min..=max)))
                     .changed();
                 crate::ui::words::label(ui, 
                     RichText::new(*side)
@@ -1563,8 +1581,9 @@ fn widget(
             let mut set = value.is_number();
             let mut number = value.as_f64().unwrap_or(0.0);
             let mut changed = false;
+            let (min, max) = range(group, name).unwrap_or((0.0, 4000.0));
             if set {
-                changed |= crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut number).speed(1.0).range(0.0..=4000.0))).changed();
+                changed |= crate::ui::caret::ringed(ui, |ui| ui.add(egui::DragValue::new(&mut number).speed(1.0).range(min..=max))).changed();
             }
             let on = ui.checkbox(&mut set, "");
             super::tooltip::on(state, &on, "Off, no value is set");
@@ -2084,31 +2103,63 @@ mod tests {
         }
     }
 
+    /// What any window answers this one does too; what is about a document it
+    /// leaves alone.
+    #[test]
+    fn the_window_answers_the_chords_of_a_window() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::OpenSettings, &w);
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers { ctrl: cfg!(not(target_os = "macos")), mac_cmd: cfg!(target_os = "macos"), command: true, ..Default::default() };
+        let struck = |struck: egui::Key| {
+            let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            let raw = egui::RawInput { events: vec![egui::Event::ModifiersChanged(modifiers), key(struck)], ..Default::default() };
+            let mut actions = Vec::new();
+            let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui));
+            actions
+        };
+        assert!(struck(egui::Key::Q).iter().any(|action| matches!(action, Action::Quit)));
+        assert!(!struck(egui::Key::N).iter().any(|action| matches!(action, Action::NewFile)));
+    }
+
     /// A number's limits here are the limits the editor enforces. The page
     /// offering a value that is clamped away the moment it is applied is a
     /// drag that snaps back under the hand.
     #[test]
     fn the_ranges_are_the_editors() {
-        use crate::user::settings::Settings;
-        let defaults = serde_json::to_value(Settings::default()).unwrap();
-        for name in ["font_size", "tab_width", "zoom", "scroll_off", "place_lines", "sticky_header_lines"] {
-            let (min, max) = range(Group::Settings, name).unwrap();
-            assert!(min <= max);
-            let mut over = defaults.clone();
-            // Past the ceiling, in whatever kind of number the field holds: a
-            // whole number field will not take 32.0.
-            over[name] = match defaults[name].is_f64() {
-                true => serde_json::json!(max * 2.0),
-                false => serde_json::json!(max as i64 * 2),
+        for (group, name, wanted) in [
+            (Group::Settings, "font_size", (6.0, 48.0)),
+            (Group::Settings, "tab_width", (1.0, 16.0)),
+            (Group::Settings, "font_weight", (*crate::user::settings::FONT_WEIGHT.start() as f64, *crate::user::settings::FONT_WEIGHT.end() as f64)),
+            // Nothing is an answer of its own, below the least of the others.
+            (Group::Settings, "caret_blink_ms", (0.0, 10_000.0)),
+            (Group::Theme, "tab_padding", (0.0, 80.0)),
+            (Group::Theme, "note_font_scale", (f64::from(0.4_f32), 1.0)),
+            (Group::Format, "timeout_ms", (100.0, 120_000.0)),
+            (Group::LanguageTool, "timeout_ms", (500.0, 120_000.0)),
+            (Group::Find, "context_lines", (0.0, crate::user::find::MAX_CONTEXT as f64)),
+            (Group::ColorScheme, "line_diff_width", (1.0, 8.0)),
+        ] {
+            assert_eq!(range(group, name), Some(wanted), "{name}");
+        }
+        // Whatever the rows can be dragged to stays.
+        for group in [Group::Settings, Group::Theme, Group::Lsp, Group::LanguageTool, Group::Find, Group::Format] {
+            let ranges = ranges(group);
+            assert!(!ranges.is_empty(), "{group:?}");
+            let farthest = |name: &String, max: f64| {
+                let default = &built_in_defaults(group)[name];
+                let is_float = default.get(0).unwrap_or(default).is_f64();
+                let side = if is_float { Value::from(max) } else { Value::from(max as i64) };
+                if default.is_array() { Value::from(vec![side; 4]) } else { side }
             };
-            let clamped =
-                serde_json::to_value(serde_json::from_value::<Settings>(over).unwrap().clamped())
-                    .unwrap();
-            assert_eq!(
-                clamped[name].as_f64().unwrap(),
-                max,
-                "`{name}` is clamped somewhere other than this page says"
-            );
+            let all: serde_json::Map<String, Value> = ranges.iter().map(|(name, (_, max))| (name.clone(), farthest(name, *max))).collect();
+            let kept = clamped(group, Value::Object(all)).unwrap();
+            for (name, (min, max)) in ranges {
+                assert!(min <= max, "{name}");
+                let value = &kept[&name];
+                assert_eq!(value.get(0).unwrap_or(value).as_f64(), Some(max), "{group:?} {name}");
+            }
         }
     }
 }

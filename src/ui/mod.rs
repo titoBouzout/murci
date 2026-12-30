@@ -79,6 +79,11 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
     if ui.ctx().input(|i| i.raw.hovered_files.iter().all(is_text)) {
         return;
     }
+    light_window(state, ui);
+}
+
+/// The whole window, lit as the place something let go of would land.
+fn light_window(state: &AppState, ui: &egui::Ui) {
     let rect = ui.ctx().content_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
@@ -109,18 +114,7 @@ fn carried_hint(state: &AppState, ui: &egui::Ui) {
     if !state.carrying_here(ui.ctx().input(|i| i.viewport().inner_rect)) {
         return;
     }
-    let rect = ui.ctx().content_rect();
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique(("carried-drop-hint", state.win().id.0)),
-    ));
-    painter.rect_filled(rect, 0.0, state.theme().accent.gamma_multiply(0.08));
-    painter.rect_stroke(
-        rect.shrink(2.0),
-        0.0,
-        egui::Stroke::new(2.0, state.theme().accent),
-        egui::StrokeKind::Inside,
-    );
+    light_window(state, ui);
 }
 
 /// How strongly a surface drawn over the document shades what it covers: the
@@ -836,7 +830,7 @@ mod tests {
         assert!(
             module.contains("MURCI PATCH"),
             "vendor/winit has been re-vendored without our patch — see \
-             vendor/PATCH.md and workflow rule 5"
+             vendor/PATCH.md and the workflow in AGENTS.md"
         );
         // And the shape of it, so the marker cannot outlive what it marks. The
         // three events are the whole point: without `DroppedFile` nothing
@@ -919,7 +913,7 @@ mod tests {
             source.contains("MURCI PATCH")
                 && source.contains("fn start_drag")
                 && source.contains("start_drag(&device, &grab.surface, surface.as_ref()"),
-            "vendor/winit can no longer start a drag: the ghost would go invisible              at the window's edge — see vendor/PATCH.md and workflow rule 5"
+            "vendor/winit can no longer start a drag: the ghost would go invisible              at the window's edge — see vendor/PATCH.md and the workflow in AGENTS.md"
         );
         assert!(
             source.contains("top_edges(tools)") && state.contains("delegate_layer!(WinitState)"),

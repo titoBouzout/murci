@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows desktop-linux x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
+.PHONY: help all build run check test desktop-windows desktop-linux x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-open bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -59,7 +59,7 @@ help: ## this list
 	@echo ""
 	@awk -F'##' '\
 	  /^#> / { sub(/^#> /, ""); printf "\n%s\n", $$0; next } \
-	  /^[a-z][a-z-]*:.*##/ { split($$1, t, ":"); printf "  make %-16s %s\n", t[1], $$2 }' $(MAKEFILE_LIST)
+	  /^[a-z][a-z0-9-]*:.*##/ { split($$1, t, ":"); printf "  make %-16s %s\n", t[1], $$2 }' $(MAKEFILE_LIST)
 	@echo ""
 	@echo "Budgets (seconds), override on the command line:"
 	@echo "  BUILD_BUDGET=$(BUILD_BUDGET)  CHECK_BUDGET=$(CHECK_BUDGET)  TEST_BUDGET=$(TEST_BUDGET)  SYNTAX_BUDGET=$(SYNTAX_BUDGET)"
@@ -78,12 +78,13 @@ build: ## release build -> target/release/murci (~4 min cold, seconds warm)
 # window closes. That is fine when a person asked for it and is looking at the
 # screen, and it is a hung shell when anything else runs it — so it declines
 # unless stdout is a terminal. `FORCE=1` says you meant it anyway.
-run: build ## [blocks] build, then open this folder in the editor
+run: ## [blocks] build, then open this folder in the editor
 	@if [ ! -t 1 ] && [ -z "$(FORCE)" ]; then \
 	  echo "make run opens a window and does not return, and this is not a terminal."; \
 	  echo "Use 'make check' to verify a change, or 'make run FORCE=1' to insist."; \
 	  exit 2; \
 	fi
+	@$(MAKE) --no-print-directory build
 	$(TARGET) . 2>&1 | cat
 
 # Clippy alone, because clippy *is* a build: it type-checks and lints every
@@ -94,15 +95,15 @@ run: build ## [blocks] build, then open this folder in the editor
 # memory.
 #
 # Its diagnostics go to stderr, so they are no longer thrown away: a warning is
-# the thing this target exists to show (workflow rule 4).
+# the thing this target exists to show (the workflow in AGENTS.md).
 #> Checking
 
-# The gate (workflow rule 4), and it has to be the whole of one. Clippy alone
+# The gate (the workflow in AGENTS.md), and it has to be the whole of one. Clippy alone
 # type-checks the tests without running any of them, so the self-checks that
 # enforce this project's rules — every setting on the settings page, every
 # target on this list, every `MURCI_*` in the README, the three vendored
 # patches still patched — all sat outside the one command anybody is told to
-# run. They run here now: `make test` is twelve seconds.
+# run. They run here now.
 check: ## clippy, then the tests, and the syntax tests if you touched them
 	$(BUDGET) $(CHECK_BUDGET) "check" $(CARGO) clippy --all-targets
 	@$(MAKE) --no-print-directory test
@@ -111,7 +112,7 @@ check: ## clippy, then the tests, and the syntax tests if you touched them
 # The ordinary run: everything that does not load the compiled syntax set.
 # Here so that the catalogue is the whole list — `cargo test` by hand is the
 # same thing without the budget.
-test: ## the ordinary test run (~12 s), no syntax set, no clipboard
+test: ## the ordinary test run, no syntax set, no clipboard
 	$(BUDGET) $(TEST_BUDGET) "test" $(CARGO) test
 
 # Cut, copy and paste against the *real* clipboard: what a file manager puts
@@ -120,7 +121,7 @@ test: ## the ordinary test run (~12 s), no syntax set, no clipboard
 # these take it over while they run, and put back only what was text.
 #
 # Run them when you have changed anything about the clipboard, and after
-# re-patching `vendor/egui-winit` (workflow rule 5), which is the thing whose
+# re-patching `vendor/egui-winit` (the workflow in AGENTS.md), which is the thing whose
 # loss they would otherwise hide.
 clipboard: ## the clipboard tests — they take the clipboard while they run
 	$(BUDGET) $(CLIPBOARD_BUDGET) "clipboard" $(CARGO) test -- --ignored --test-threads=1 through_the_real_clipboard
@@ -128,7 +129,7 @@ clipboard: ## the clipboard tests — they take the clipboard while they run
 # The only one that needs a person: the system asks for a password, once. Run it
 # when saving as administrator changed. No other target may prompt for anything.
 administrator: ## saving as administrator, for real — asks for your password
-	$(CARGO) build
+	$(BUDGET) $(BUILD_BUDGET) "build" $(CARGO) build
 	$(BUDGET) $(CLIPBOARD_BUDGET) "administrator" $(CARGO) test -- --ignored a_real_administrator
 
 # What Finder needs to open files with it: a program alone is offered for none.
@@ -155,7 +156,7 @@ mac: ## what only a Mac has: its Trash, and disks of other kinds
 
 # Every test that downloads something big. For CI, and by hand only when what it
 # covers has changed: `install` and `check` never need it. In a folder of its own.
-DOWNLOADS = what_is_installed_answers languagetool_for_real
+DOWNLOADS = what_is_installed_answers languagetool_for_real a_real_update
 downloads: ## the tests that download servers and LanguageTool (~300 MB) — never needed to install
 	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "downloads" $(CARGO) test -- --ignored --nocapture $(DOWNLOADS); \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
@@ -175,7 +176,7 @@ desktop-windows: ## Murci on a Windows desktop, over SSH — ONLY=drag narrows i
 # it when windows, their places, keys or a launch changed, and when `winit` moved.
 # `tools/desktop-linux/checks.py` is the list; ONLY= is part of a name.
 desktop-linux: ## Murci's windows on a hidden screen — ONLY=screen narrows it; needs kwin_wayland, Xwayland and kscreen-doctor
-	$(CARGO) build
+	$(BUDGET) $(BUILD_BUDGET) "build" $(CARGO) build
 	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-linux" python3 tools/desktop-linux/checks.py target/debug/$(BIN) "$(ONLY)"
 
 # Ask upstream what it has now.
@@ -183,11 +184,11 @@ desktop-linux: ## Murci's windows on a hidden screen — ONLY=screen narrows it;
 # `build.rs` compiles Sublime's own syntax definitions into the binary, along
 # with the third-party ones `bat` curates for the languages Sublime ships none
 # of, and caches both downloads in `.syntaxes/`, each keyed by the commit it
-# came from — which is why there are two stamps to remove here. Cargo
-# re-runs a build script only when something it named changes, so an ordinary
-# build never goes near the network — and never notices that upstream moved.
-# Removing the stamp is what says "look again": the next build checks, fetches
-# if the commit is new, and reports what it made of it.
+# came from. Cargo re-runs a build script only when something it named changes,
+# so an ordinary build never goes near the network — and never notices that
+# upstream moved. A script newer than its last run is what says "look again":
+# the next build checks, fetches if the commit is new, and reports what it made
+# of it. The stamps stay until then: they are what a failed look goes on with.
 #
 # The definitions are also the user's to refresh without a rebuild, from
 # Code -> Update Sublime Syntaxes... — that writes them into `user/syntaxes/`,
@@ -195,7 +196,7 @@ desktop-linux: ## Murci's windows on a hidden screen — ONLY=screen narrows it;
 #> Syntax
 
 syntaxes: ## re-fetch Sublime's definitions, then rebuild
-	rm -f .syntaxes/stamp .syntaxes/extra-stamp
+	touch build.rs
 	$(BUDGET) $(BUILD_BUDGET) "syntaxes" env MURCI_SYNTAXES_FETCH=1 $(CARGO) build --release
 
 # What a line of colouring costs. Release, because a debug build measures the
@@ -298,7 +299,7 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 # the `bench-*`), and the one taking the user's clipboard (`make clipboard`).
 # `SYNTAX_ALSO_SKIP` is for a machine without what a test asks of it: CI has no
 # LanguageTool server and no systemd session.
-syntax-tests: ## the tests that load the compiled syntax set (~22 s)
+syntax-tests: ## the tests that load the compiled syntax set
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
 	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
@@ -401,10 +402,10 @@ ICON_CHARS = $$(grep -oiE '\\u\{[0-9a-f]+\}' src/ui/icon.rs | sort -u | sed 's/\
 icons: ## re-fetch the icon font from Google Fonts
 	@chars=$$(printf '%b' "$(ICON_CHARS)"); \
 	  test -n "$$chars" || { echo "icon font: no codepoints in src/ui/icon.rs"; exit 1; }; \
-	  url=$$(curl -fsSL -G -H 'User-Agent: Mozilla/4.0' --data-urlencode "text=$$chars" \
+	  url=$$(curl --max-time 120 -fsSL -G -H 'User-Agent: Mozilla/4.0' --data-urlencode "text=$$chars" \
 	    '$(ICON_FONT_CSS)' | grep "format('truetype')" | grep -o 'https://[^)]*'); \
 	  test -n "$$url" || { echo "icon font: no truetype font in the stylesheet"; exit 1; }; \
-	  curl -fsSL -o $(ICON_FONT).new "$$url"
+	  curl --max-time 120 -fsSL -o $(ICON_FONT).new "$$url"
 	@$(call take_font,$(ICON_FONT),icon font)
 
 # The emoji font, the last place a character with no other font is looked for
@@ -415,10 +416,10 @@ EMOJI_FONT ?= assets/fonts/NotoEmoji-Regular.ttf
 EMOJI_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Noto+Emoji:wght@400
 
 emoji: ## re-fetch the fallback emoji font from Google Fonts
-	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(EMOJI_FONT_CSS)' \
+	@url=$$(curl --max-time 120 -fsSL -H 'User-Agent: Mozilla/4.0' '$(EMOJI_FONT_CSS)' \
 	    | grep "format('truetype')" | grep -o 'https://[^)]*'); \
 	  test -n "$$url" || { echo "emoji font: no truetype font in the stylesheet"; exit 1; }; \
-	  curl -fsSL -o $(EMOJI_FONT).new "$$url"
+	  curl --max-time 120 -fsSL -o $(EMOJI_FONT).new "$$url"
 	@$(call take_font,$(EMOJI_FONT),emoji font)
 
 # A fetched font replaces the committed one only when it differs: $(1) the
@@ -438,26 +439,26 @@ install: install-bin install-desktop
 	@echo "installed $(BIN) to $(INSTALL_DIR)"
 
 install-bin: build ## the binary and its icon only
-	install -d $(INSTALL_DIR)
-	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
-	install -m 644 assets/desktop/murci.svg $(INSTALL_DIR)/$(BIN).svg
+	install -d "$(INSTALL_DIR)"
+	install -m 755 $(TARGET) "$(INSTALL_DIR)/$(BIN)"
+	install -m 644 assets/desktop/murci.svg "$(INSTALL_DIR)/$(BIN).svg"
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
 install-desktop: ## the .desktop entry only
 	@if [ "$$(uname -s)" = "Linux" ]; then \
-	  install -d $(APPDIR); \
+	  install -d "$(APPDIR)"; \
 	  sed -e 's|@BIN@|$(INSTALL_DIR)/$(BIN)|' \
 	      -e 's|^Icon=.*|Icon=$(INSTALL_DIR)/$(BIN).svg|' \
-	    assets/desktop/murci.desktop > $(APPDIR)/$(BIN).desktop; \
-	  update-desktop-database $(APPDIR) 2>/dev/null || true; \
+	    assets/desktop/murci.desktop > "$(APPDIR)/$(BIN).desktop"; \
+	  update-desktop-database "$(APPDIR)" 2>/dev/null || true; \
 	fi
 
 # Only the entry outside the install folder. The folder itself is the install,
 # and removing it is `rm -r` on one directory — which is also how you take the
 # settings and the language servers with you, so it is not ours to guess at.
 uninstall: ## remove the desktop entry (the install is one folder: rm -r it)
-	rm -f $(APPDIR)/$(BIN).desktop
-	@update-desktop-database $(APPDIR) 2>/dev/null || true
+	rm -f "$(APPDIR)/$(BIN).desktop"
+	@update-desktop-database "$(APPDIR)" 2>/dev/null || true
 	@echo "removed the desktop entry; the install itself is $(INSTALL_DIR)"
 
 # Sublime Text is the only oracle for what a syntax definition is *supposed* to

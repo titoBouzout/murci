@@ -423,7 +423,7 @@ impl FsHandle {
     /// waiting for, and the walk stops the moment it is not the one it was sent
     /// with. One per search rather than one for the worker, because there is a
     /// tab per search and two of them may be walking at once.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn find_files(
         &self,
         roots: Vec<PathBuf>,
@@ -461,7 +461,7 @@ impl FsHandle {
     /// Ask about the one name the pointer is on. Coalesced in the worker: a
     /// pointer crossing a line of code asks about every word on it, and only
     /// the last of them is a question anybody is still waiting for.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn probe(
         &self,
         spec: crate::state::paths::Spec,
@@ -856,13 +856,13 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                 // pressed for it: none of them waits for another.
                 FsRequest::Resolve { specs, bases, extensions } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || { let _task = Work::new("Looking for the file under the cursor").passing().start(&actions);
+                    std::thread::spawn(move || { let _task = Work::new("Looking for the file under the cursor").start(&actions);
                         let _ = actions.send(resolved(specs, &bases, &extensions));
                     });
                 }
                 FsRequest::Companion { from, candidates } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || { let _task = Work::new("Looking for the companion file").passing().start(&actions);
+                    std::thread::spawn(move || { let _task = Work::new("Looking for the companion file").start(&actions);
                         let found = candidates.into_iter().find(|path| path.is_file());
                         let _ = actions.send(Action::CompanionFound { from, found });
                     });
@@ -3155,6 +3155,8 @@ fn search(search: Search, actions: Sender<Action>) {
     // Asked between files: the question this is answering has been superseded
     // or called off.
     let current = || still_asked(&asked, generation);
+    // Folders the disk would not list.
+    let unlisted = std::sync::atomic::AtomicUsize::new(0);
 
     // The walk names files, a few threads read them, and this one puts the
     // answers back in the order of the walk. The channels are short, so a
@@ -3164,7 +3166,7 @@ fn search(search: Search, actions: Sender<Action>) {
         let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
         let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
         scope.spawn({
-            let (roots, ignore, include, only, current) = (&roots, &ignore, &include, &only, &current);
+            let (roots, ignore, include, only, current, unlisted) = (&roots, &ignore, &include, &only, &current, &unlisted);
             move || {
                 if let Some(only) = only {
                     // A glob is of the folder searched that a file is in, or of its own.
@@ -3185,7 +3187,13 @@ fn search(search: Search, actions: Sender<Action>) {
                     // A file picked by itself is matched from its folder.
                     let folder = root.parent().filter(|_| root.is_file()).unwrap_or(&root);
                     let included = Included::new(include, folder).ok();
-                    included.into_iter().flat_map(move |included| files_included(&root, ignore, reach, included))
+                    included.into_iter().flat_map(move |included| files_included(&root, ignore, reach, included, |is_read| {
+                        if !is_read {
+                            unlisted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        // Asked of every entry: none of them may be one of those looked for.
+                        current()
+                    }))
                 });
                 let mut once = Once::new(roots.iter().map(|root| crate::disk::real(root).unwrap_or_else(|_| root.clone())));
                 // Through a link a file goes by another name, and may be met twice.
@@ -3269,6 +3277,7 @@ fn search(search: Search, actions: Sender<Action>) {
         }
         match current() {
             true => {
+                left_out.unread += unlisted.load(std::sync::atomic::Ordering::Relaxed);
                 send(batch, left_out, true);
             }
             false => task.finish(Ended::Stopped),
@@ -3279,11 +3288,12 @@ fn search(search: Search, actions: Sender<Action>) {
 /// Every file under `root`, past what `.gitignore` names and the names in
 /// `ignore`. A folder named in either is not gone into at all.
 pub(super) fn files_under(root: &Path, ignore: &[String]) -> impl Iterator<Item = PathBuf> + use<> {
-    files_included(root, ignore, Reach::default(), Included::default())
+    files_included(root, ignore, Reach::default(), Included::default(), |_| true)
 }
 
-/// The same, only those `included` names, and into no folder it leaves out.
-fn files_included(root: &Path, ignore: &[String], reach: Reach, included: Included) -> impl Iterator<Item = PathBuf> + use<> {
+/// The same, only those `included` names, and into no folder it leaves out. `go`
+/// hears of every entry whether it was read, and says whether to go on.
+fn files_included<G: Fn(bool) -> bool>(root: &Path, ignore: &[String], reach: Reach, included: Included, go: G) -> impl Iterator<Item = PathBuf> + use<G> {
     let included = std::sync::Arc::new(included);
     let entered = included.clone();
     let skip = crate::user::find::Find { ignore: ignore.to_vec(), ..Default::default() };
@@ -3303,6 +3313,7 @@ fn files_included(root: &Path, ignore: &[String], reach: Reach, included: Includ
             !skip.skips(&entry.file_name().to_string_lossy()) && !(folder && entered.leaves_out(entry.path(), true))
         })
         .build()
+        .take_while(move |entry| go(entry.is_ok()))
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .map(|entry| entry.into_path())
@@ -3559,7 +3570,7 @@ fn hits_in(path: &Path, text: &Rope, pattern: &crate::state::needle::Pattern, co
 /// whole answer to sort it, so the first line could not be read until the last
 /// file had been looked at; the walk arrives as it is found and the list is in
 /// the order the tree is laid out in, which is an order the user already knows.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn find_files(
     roots: &[PathBuf],
     query: &str,
@@ -4853,7 +4864,7 @@ mod tests {
             let found = |folder: &str, ignore: &[&str], reach: Reach| {
                 let folder = root.join(folder);
                 let ignore: Vec<String> = ignore.iter().map(|name| name.to_string()).collect();
-                let mut found: Vec<String> = files_included(&folder, &ignore, reach, Included::default())
+                let mut found: Vec<String> = files_included(&folder, &ignore, reach, Included::default(), |_| true)
                     .filter(|path| path.extension().is_some_and(|end| end == "js"))
                     .map(|path| slashed(path.strip_prefix(&folder).unwrap()).into_owned())
                     .collect();
@@ -4946,6 +4957,34 @@ mod tests {
 
     /// Which files a search looks in: any of the globs, none of those after a
     /// `!`, and still nothing git ignores.
+    /// A walk is told of what it leaves out and of what it cannot read, so it
+    /// can be stopped among files of which none is looked for.
+    #[test]
+    fn a_walk_is_asked_about_at_every_entry() {
+        let root = crate::testing::temp_path("walked");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        for n in 0..20 {
+            std::fs::write(root.join(format!("a/{n}.txt")), "").unwrap();
+        }
+        let walk = |go: &dyn Fn(bool) -> bool| files_included(&root, &[], Reach::default(), Included::new("*.none", &root).unwrap(), go).count();
+        let seen = std::cell::Cell::new(0);
+        let count = |_: bool| {
+            seen.set(seen.get() + 1);
+            true
+        };
+        assert_eq!((walk(&count), seen.get()), (0, 22));
+        seen.set(0);
+        assert_eq!((walk(&|is_read| count(is_read) && seen.get() < 5), seen.get()), (0, 5));
+        // A folder that is not there is one it cannot read.
+        let unread = std::cell::Cell::new(0);
+        let gone = files_included(&root.join("gone"), &[], Reach::default(), Included::default(), |is_read| {
+            unread.set(unread.get() + usize::from(!is_read));
+            true
+        });
+        assert_eq!((gone.count(), unread.get()), (0, 1));
+        crate::workers::delete::dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_search_looks_only_in_the_files_named() {
         let root = crate::testing::temp_path("globs");
@@ -4957,7 +4996,7 @@ mod tests {
             std::fs::write(root.join(file), "").unwrap();
         }
         let found = |typed: &str| {
-            let mut found: Vec<String> = files_included(&root, &[], Reach::default(), Included::new(typed, &root).unwrap())
+            let mut found: Vec<String> = files_included(&root, &[], Reach::default(), Included::new(typed, &root).unwrap(), |_| true)
                 .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
                 .collect();
             found.sort();

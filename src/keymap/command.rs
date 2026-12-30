@@ -21,7 +21,7 @@ use crate::state::tab::{Case, EditOp, Motion, Occurrence, TabId, Transform, Tran
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
-use crate::user::settings::{CaretStyle, StatusItem, TreeOrder};
+use crate::user::settings::{AutoEdits, CaretStyle, StatusItem, TreeOrder, TAB_WIDTHS};
 use crate::workers::lsp::{Ask, ServerOp};
 
 /// What is known of a box when its menu opens.
@@ -98,6 +98,9 @@ pub enum Edge {
     DocStart,
     DocEnd,
 }
+
+/// The tab widths there is a row for.
+pub const OFFERED_WIDTHS: [usize; 4] = [2, 3, 4, 8];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
@@ -758,7 +761,7 @@ pub enum Command {
     /// four palettes here — this one, the syntax one, its pinning one and the
     /// one that closes whichever is up — and `Palette` alone would be the
     /// least clear of the four.
-    #[allow(clippy::enum_variant_names)]
+    #[expect(clippy::enum_variant_names, reason = "it is what it is called, here and in every other editor")]
     CommandPalette,
     /// Take it down again. Nothing to do when it is not up, which leaves
     /// Escape for whoever else wants it.
@@ -787,6 +790,11 @@ pub enum Command {
     /// checkboxes, numbers and colours. A window of its own, with no tabs and
     /// no sidebar, because it is about the program rather than about a file.
     Settings,
+    /// Close that window, with what was changed in it kept, or undone.
+    SaveSettings,
+    DiscardSettings,
+    /// Every answer in it back to the editor's own, until it is closed.
+    ResetSettings,
     /// Open `settings.json`: how the application behaves. The file, as text —
     /// `Settings` is the same answers with widgets on them.
     OpenSettings,
@@ -814,6 +822,8 @@ pub enum Command {
     /// Show the built-in answers of one of the user folder's files, read-only:
     /// what the user's file is read over (or, for a menu, replaces).
     OpenDefault(&'static str),
+    /// Open the user's own file of this name, which holds only what differs.
+    OpenUserFile(&'static str),
     /// Show the user folder in the file tree.
     OpenUserFolder,
     /// Whose the syntax definitions and the colour schemes are: the licences
@@ -1024,16 +1034,11 @@ impl Command {
             // That menu was the only way to reach any of these, which makes
             // them a feature reachable by clicking one particular pixel — and
             // "Convert Indentation to Spaces" is a thing somebody goes looking
-            // for by name rather than by remembering where it lives. The tab
-            // widths are the same four the menu shows; a width nobody offers
-            // is still bindable in `keymap.json`, which is what the argument
-            // is for.
+            // for by name rather than by remembering where it lives. Its tab
+            // widths are below; one nobody offers is still bindable in
+            // `keymap.json`, which is what the argument is for.
             ("Indent Using Tabs".into(), Command::SetIndent { tabs: true }),
             ("Indent Using Spaces".into(), Command::SetIndent { tabs: false }),
-            ("Tab Width: 2".into(), Command::SetTabWidth(2)),
-            ("Tab Width: 3".into(), Command::SetTabWidth(3)),
-            ("Tab Width: 4".into(), Command::SetTabWidth(4)),
-            ("Tab Width: 8".into(), Command::SetTabWidth(8)),
             (
                 "Convert Indentation to Tabs".into(),
                 Command::ConvertIndent { tabs: true },
@@ -1330,20 +1335,6 @@ impl Command {
             ),
             // The three automatic edits, about the file in front of you — the
             // same rows the status bar's whitespace menu carries, by name.
-            (
-                "Auto Indent Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::INDENT.into(),
-                },
-            ),
-            (
-                "Auto Dedent Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::DEDENT.into(),
-                },
-            ),
             ("Indent This Syntax Automatically".into(), Command::SetSyntaxIndent {
                 syntax: None,
                 tabs: None,
@@ -1360,78 +1351,6 @@ impl Command {
                 syntax: None,
                 width: None,
             }),
-            ("Tab Width for This Syntax: 2".into(), Command::SetSyntaxTabWidth {
-                syntax: None,
-                width: Some(2),
-            }),
-            ("Tab Width for This Syntax: 3".into(), Command::SetSyntaxTabWidth {
-                syntax: None,
-                width: Some(3),
-            }),
-            ("Tab Width for This Syntax: 4".into(), Command::SetSyntaxTabWidth {
-                syntax: None,
-                width: Some(4),
-            }),
-            ("Tab Width for This Syntax: 8".into(), Command::SetSyntaxTabWidth {
-                syntax: None,
-                width: Some(8),
-            }),
-            (
-                "Close Blocks on Return Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::CLOSE_BLOCKS.into(),
-                },
-            ),
-            (
-                "Indent After a Bracket Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::BRACKETS.into(),
-                },
-            ),
-            (
-                "Reindent Pasted Text Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::REINDENT_PASTE.into(),
-                },
-            ),
-            (
-                "Continue Lists Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::LISTS.into(),
-                },
-            ),
-            (
-                "Continue Comments Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::COMMENTS.into(),
-                },
-            ),
-            (
-                "Indent a Block When It Is Closed Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::CLOSED_BLOCK.into(),
-                },
-            ),
-            (
-                "Trim Trailing Whitespace on Save Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::TRIM.into(),
-                },
-            ),
-            (
-                "Final Newline on Save Here".into(),
-                Command::ToggleAutoEdit {
-                    syntax: None,
-                    setting: crate::user::settings::AutoEdits::FINAL_NEWLINE.into(),
-                },
-            ),
             ("Settings…".into(), Command::Settings),
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
@@ -1451,6 +1370,17 @@ impl Command {
             ("Edit File Tree Order Menu…".into(), Command::OpenMenu(MenuId::Order)),
             ("Edit Input Menu…".into(), Command::OpenMenu(MenuId::Field)),
         ];
+        for width in OFFERED_WIDTHS {
+            out.push((format!("Tab Width: {width}"), Command::SetTabWidth(width)));
+            out.push((format!("Tab Width for This Syntax: {width}"), Command::SetSyntaxTabWidth { syntax: None, width: Some(width) }));
+        }
+        out.extend(AutoEdits::GROUPS.iter().copied().flatten().map(|setting| {
+            (format!("{} Here", AutoEdits::caption(setting)), Command::ToggleAutoEdit { syntax: None, setting: (*setting).into() })
+        }));
+        // The rest of the files, which have no command of their own.
+        let opened: Vec<&str> = out.iter().filter_map(|(_, command)| command.user_file()).collect();
+        let others = crate::user::BUILT_IN.iter().filter(|file| !opened.contains(&file.name));
+        out.extend(others.map(|file| (format!("Edit {}…", file.caption), Command::OpenUserFile(file.name))).collect::<Vec<_>>());
         out.extend(shelf::Choice::ALL.map(|choice| (choice.title().into(), Command::ShelfChoice(choice))));
         out.extend(
             StatusItem::ALL
@@ -1527,12 +1457,6 @@ impl Command {
         Some(read(&view.prefs, state.settings(), state.syntax_of(view.doc)))
     }
 
-    /// Whether this command is a *switch*, and which way it is set.
-    ///
-    /// `None` is the ordinary case of a command that does something rather
-    /// than being on or off; `Some` puts a tick in front of the entry in a
-    /// menu, so "Language Tool" reads as a checkbox instead of as a verb
-    /// whose current state you have to remember.
     /// What this row says when what it will do depends on what is under the
     /// carets — the line and block comment toggles, which comment, uncomment,
     /// or swap one style for the other.
@@ -1567,6 +1491,31 @@ impl Command {
         }
     }
 
+    /// The user's file this opens, for those that do nothing else.
+    fn user_file(&self) -> Option<&'static str> {
+        Some(match self {
+            Command::OpenSettings => crate::user::SETTINGS,
+            Command::OpenEditorSettings => crate::user::EDITOR,
+            Command::OpenOsSettings => crate::user::SETTINGS_OS,
+            Command::OpenOsEditorSettings => crate::user::EDITOR_OS,
+            Command::OpenKeymap => crate::user::KEYMAP,
+            Command::OpenOsKeymap => crate::user::KEYMAP_OS,
+            Command::OpenMousemap => crate::user::MOUSEMAP,
+            Command::OpenTheme => crate::user::THEME,
+            Command::OpenColors => crate::user::COLORS,
+            Command::OpenColorsLight => crate::user::COLORS_LIGHT,
+            Command::OpenMenu(id) => id.file_name(),
+            Command::OpenUserFile(name) => name,
+            _ => return None,
+        })
+    }
+
+    /// Whether this command is a *switch*, and which way it is set.
+    ///
+    /// `None` is the ordinary case of a command that does something rather
+    /// than being on or off; `Some` puts a tick in front of the entry in a
+    /// menu, so "Language Tool" reads as a checkbox instead of as a verb
+    /// whose current state you have to remember.
     pub fn checked(&self, state: &AppState) -> Option<bool> {
         let view = state.focus();
         Some(match self {
@@ -2061,7 +2010,7 @@ impl Command {
             "indent_using_spaces" => Command::SetIndent { tabs: false },
             "convert_indent_to_tabs" => Command::ConvertIndent { tabs: true },
             "convert_indent_to_spaces" => Command::ConvertIndent { tabs: false },
-            "set_tab_width" => Command::SetTabWidth(integer("width", 4)?.clamp(1, 16) as usize),
+            "set_tab_width" => Command::SetTabWidth((integer("width", 4)?.max(0) as usize).clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end())),
             "set_line_ending" | "line_endings" => Command::SetLineEnding(
                 match string("ending")?.to_ascii_lowercase().as_str() {
                     "lf" | "unix" | "linux" => crate::state::document::LineEnding::Lf,
@@ -2174,9 +2123,8 @@ impl Command {
                 width: match args.get("width") {
                     None | Some(Value::Null) => None,
                     Some(Value::Number(n)) => Some(
-                        n.as_u64()
-                            .ok_or_else(|| format!("`width` must be a whole number, got {n}"))?
-                            .clamp(1, 16) as usize,
+                        (n.as_u64().ok_or_else(|| format!("`width` must be a whole number, got {n}"))? as usize)
+                            .clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end()),
                     ),
                     Some(other) => return Err(format!("`width` must be a number, got {other}")),
                 },
@@ -2193,6 +2141,9 @@ impl Command {
                 },
             },
             "acknowledgements" => Command::Acknowledgements,
+            "save_settings" => Command::SaveSettings,
+            "discard_settings" => Command::DiscardSettings,
+            "reset_settings_page" => Command::ResetSettings,
             "open_settings" => Command::OpenSettings,
             "open_editor_settings" => Command::OpenEditorSettings,
             "open_os_settings" => Command::OpenOsSettings,
@@ -2213,13 +2164,13 @@ impl Command {
                 "field" | "input" => MenuId::Field,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
-            "open_default" => {
+            "open_default" | "open_user_file" => {
                 let file = string("file")?;
-                Command::OpenDefault(
-                    crate::user::built_in(&file)
-                        .ok_or_else(|| format!("nothing built in is called `{file}`"))?
-                        .name,
-                )
+                let file = crate::user::built_in(&file).ok_or_else(|| format!("nothing built in is called `{file}`"))?.name;
+                match name {
+                    "open_default" => Command::OpenDefault(file),
+                    _ => Command::OpenUserFile(file),
+                }
             }
             "settings" | "preferences" | "settings_window" => Command::Settings,
             "open_user_folder" => Command::OpenUserFolder,
@@ -2707,8 +2658,7 @@ impl Command {
             // opens.
             Command::FindFilesNamed => Action::FindFilesNamed {
                 scopes: match target {
-                    Target::Paths(paths) => paths.clone(),
-                    Target::Selection => state.tree().targets(),
+                    Target::Row(_) | Target::Paths(_) | Target::Selection => paths(),
                     _ => Vec::new(),
                 },
             },
@@ -3396,17 +3346,16 @@ impl Command {
 
             Command::Acknowledgements => Action::Acknowledgements,
             Command::Settings => Action::OpenSettings,
-            Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
-            Command::OpenEditorSettings => Action::OpenUserFile(crate::user::EDITOR),
-            Command::OpenOsSettings => Action::OpenUserFile(crate::user::SETTINGS_OS),
-            Command::OpenOsEditorSettings => Action::OpenUserFile(crate::user::EDITOR_OS),
-            Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
-            Command::OpenColors => Action::OpenUserFile(crate::user::COLORS),
-            Command::OpenColorsLight => Action::OpenUserFile(crate::user::COLORS_LIGHT),
-            Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
-            Command::OpenOsKeymap => Action::OpenUserFile(crate::user::KEYMAP_OS),
-            Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
-            Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
+            Command::OpenSettings | Command::OpenEditorSettings | Command::OpenOsSettings | Command::OpenOsEditorSettings | Command::OpenKeymap | Command::OpenOsKeymap | Command::OpenMousemap | Command::OpenTheme | Command::OpenColors | Command::OpenColorsLight | Command::OpenMenu(_) | Command::OpenUserFile(_) => Action::OpenUserFile(self.user_file()?),
+            // About the settings window, so nothing in any other.
+            Command::SaveSettings | Command::DiscardSettings => {
+                state.win().settings.as_ref()?;
+                Action::CloseSettings { keep: *self == Command::SaveSettings }
+            }
+            Command::ResetSettings => {
+                state.win().settings.as_ref()?;
+                Action::ResetSettings { group: None }
+            }
             Command::OpenDefault(name) => {
                 let file = crate::user::built_in(name)?;
                 Action::ShowText {
@@ -3454,7 +3403,6 @@ impl Command {
     }
 }
 
-/// Several things on the clipboard are several lines.
 /// The tab a shelf command means: the one pointed at, when it has a shelf.
 ///
 /// `None` when it has none, which is what makes the two shelf commands mean
@@ -3667,9 +3615,55 @@ mod tests {
             crate::user::COLORS_LIGHT,
             crate::user::KEYMAP,
             crate::user::KEYMAP_OS,
+            crate::user::KEYMAP_TREE,
+            crate::user::KEYMAP_PALETTE,
+            crate::user::KEYMAP_FIELD,
             crate::user::MOUSEMAP,
+            crate::user::MOUSEMAP_TREE,
         ] {
-            assert!(opens.contains(&wanted), "nothing opens {wanted}");
+            assert_eq!(opens.iter().filter(|name| **name == wanted).count(), 1, "{wanted}");
+        }
+    }
+
+    /// Every switch of what typing does by itself, and every width there is a
+    /// row for, is found by name; and no name is on two rows.
+    #[test]
+    fn the_palette_has_each_switch_once() {
+        let rows = Command::catalogue();
+        for setting in AutoEdits::GROUPS.iter().copied().flatten() {
+            let of_it = |(_, command): &&(String, Command)| matches!(command, Command::ToggleAutoEdit { syntax: None, setting: named } if named == setting);
+            assert_eq!(rows.iter().filter(of_it).count(), 1, "{setting}");
+        }
+        let mut names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        let twice: Vec<_> = names.windows(2).filter(|pair| pair[0] == pair[1]).collect();
+        assert!(twice.is_empty(), "{twice:?}");
+    }
+
+    /// The buttons of the settings window are commands, which mean nothing where
+    /// there is none.
+    #[test]
+    fn the_settings_window_is_answered_by_name() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let named = |name: &str| Command::parse(name, &Value::Null).unwrap();
+        for name in ["save_settings", "discard_settings", "reset_settings_page"] {
+            assert!(named(name).to_action(&state).is_none(), "{name}");
+        }
+        state.apply(Action::OpenSettings, &w);
+        assert!(matches!(named("save_settings").to_action(&state), Some(Action::CloseSettings { keep: true })));
+        assert!(matches!(named("discard_settings").to_action(&state), Some(Action::CloseSettings { keep: false })));
+        assert!(matches!(named("reset_settings_page").to_action(&state), Some(Action::ResetSettings { group: None })));
+    }
+
+    /// A row of the tree is what is searched under, however it was pointed at.
+    #[test]
+    fn files_are_looked_for_under_the_row_pointed_at() {
+        let state = AppState::default();
+        let row = crate::state::filetree::Place::new("/orchard", "/orchard/pears");
+        for target in [Target::Row(row), Target::Paths(vec!["/orchard/pears".into()])] {
+            let Some(Action::FindFilesNamed { scopes }) = Command::FindFilesNamed.to_action_for(&state, &target) else { panic!("nothing") };
+            assert_eq!(scopes, [PathBuf::from("/orchard/pears")]);
         }
     }
 }

@@ -5,6 +5,8 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crossbeam_channel::Sender;
@@ -194,10 +196,13 @@ pub(super) struct Sweep {
     files: Option<usize>,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
+    /// Set when it is over, for the walk that lists its files.
+    is_over: Arc<AtomicBool>,
 }
 
 impl Drop for Sweep {
     fn drop(&mut self) {
+        self.is_over.store(true, Ordering::Relaxed);
         let ended = std::mem::replace(&mut self.ended, Ended::Stopped);
         if let Some(reporter) = self.reporter.take() {
             reporter.finish(match &ended {
@@ -239,6 +244,7 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
             let _ = supervisor.send(LspMessage::Uncheck { language, root: root.clone() });
         });
     }
+    let is_over = Arc::new(AtomicBool::new(false));
     server.sweep = Some(Sweep {
         run,
         key: key.clone(),
@@ -253,6 +259,7 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
         files: None,
         supervisor: supervisor.clone(),
         actions: actions.clone(),
+        is_over: is_over.clone(),
     });
     match way {
         Way::Workspace => put(server, run, Step::Workspace, &path),
@@ -261,7 +268,7 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
             let (key, pid, tx) = (key.clone(), server.pid(), supervisor.clone());
             let lister = std::thread::Builder::new().name("lsp-sweep".into()).spawn(move || {
                 let ours = |path: &PathBuf| languages.contains(&Language::from_path(path));
-                let names = crate::workers::fs::files_under(&root, &skip).filter(ours).collect();
+                let names = crate::workers::fs::files_under(&root, &skip).take_while(|_| !is_over.load(Ordering::Relaxed)).filter(ours).collect();
                 let _ = tx.send(LspMessage::Internal(key, pid, Said::Checked { run, about: root, found: Found::Names(names) }));
             });
             if let Err(error) = lister {

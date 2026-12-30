@@ -122,7 +122,7 @@ fn run(rx: Receiver<Ask>, actions: Sender<Action>, roots: Vec<PathBuf>, ignore: 
     let mut best: Vec<(i32, usize)> = Vec::new();
     let mut scored = 0;
     let mut said = Instant::now();
-    let mut task = Some(Work::new("Listing files").passing().once_slow(&actions));
+    let mut task = Some(Work::new("Listing files").passing().start(&actions));
     loop {
         // Idle with nothing left to walk; otherwise only a look.
         let next = match walking || asked.is_some() && scored < files.len() {

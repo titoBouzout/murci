@@ -1,5 +1,6 @@
-use crate::keymap::command::{Command, Target};
+use crate::keymap::command::{Command, Target, OFFERED_WIDTHS};
 use crate::state::action::Action;
+use crate::state::menu::Offer;
 use crate::state::document::{Document, LineEnding, Severity};
 use crate::state::AppState;
 use crate::syntax::Language;
@@ -564,6 +565,8 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
             false => "what this file indents with, how it ends its lines, and what it is written in",
         },
     );
+    // The file on the line, not a popup over it that has the keyboard.
+    let target = view_shown(state, doc).map_or(Target::None, |view| Target::Char { view, pos: 0 });
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
         .show(|ui| {
@@ -573,16 +576,18 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                label: &str,
                                command: Command| {
                     let chord = state.keymaps.chord_for(&command, &Target::None);
-                    if super::menu::item(state, ui, mark, label, chord).clicked() {
+                    let action = command.to_action_for(state, &target);
+                    let is_offered = action.as_ref().is_some_and(|action| state.offers(action, None) == Offer::Yes);
+                    if super::menu::item_if(state, ui, is_offered, mark, label, chord).clicked() {
                         ui.close();
-                        actions.extend(command.to_action_for(state, &Target::None));
+                        actions.extend(action);
                     }
                 };
                 use super::menu::Mark;
                 run(ui, Mark::Radio(tabs), "Indent Using Tabs", Command::SetIndent { tabs: true });
                 run(ui, Mark::Radio(!tabs), "Indent Using Spaces", Command::SetIndent { tabs: false });
                 ui.separator();
-                for n in [2usize, 3, 4, 8] {
+                for n in OFFERED_WIDTHS {
                     run(ui, Mark::Radio(n == width), &format!("Tab Width: {n}"), Command::SetTabWidth(n));
                 }
                 ui.separator();
@@ -669,7 +674,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                         // And how wide a tab is *drawn* in them, which is about
                         // reading the file rather than about what goes into it:
                         // this one answers whatever the file already holds.
-                        for width in [None, Some(2usize), Some(3), Some(4), Some(8)] {
+                        for width in std::iter::once(None).chain(OFFERED_WIDTHS.map(Some)) {
                             let caption = match width {
                                 Some(width) => format!("Tab Width: {width}"),
                                 None => "Tab Width: Automatic".to_string(),
@@ -695,7 +700,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                     setting: (*setting).to_string(),
                                 };
                                 let mark = Mark::Check(command.checked(state).unwrap_or(false));
-                                run(ui, mark, &caption_of(setting), command);
+                                run(ui, mark, crate::user::settings::AutoEdits::caption(setting), command);
                             }
                         }
                         // With what a save does, the last of the groups above.
@@ -720,31 +725,6 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
             });
         });
     actions
-}
-
-/// One automatic edit's name as a row reads: `auto_indent` is "Auto Indent".
-///
-/// Written out rather than title-cased, because a menu row is not a settings
-/// page: "Continue Lists" is what the row says, and `continue_lists` is what
-/// the file says.
-fn caption_of(setting: &str) -> String {
-    use crate::user::settings::AutoEdits;
-
-    match setting {
-        AutoEdits::INDENT => "Auto Indent",
-        AutoEdits::DEDENT => "Auto Dedent",
-        AutoEdits::CLOSE_BLOCKS => "Close Blocks on Return",
-        AutoEdits::PAIRS => "Close Brackets and Quotes",
-        AutoEdits::BRACKETS => "Indent After a Bracket",
-        AutoEdits::REINDENT_PASTE => "Reindent Pasted Text",
-        AutoEdits::LISTS => "Continue Lists",
-        AutoEdits::COMMENTS => "Continue Comments",
-        AutoEdits::CLOSED_BLOCK => "Indent a Block When It Is Closed",
-        AutoEdits::TRIM => "Trim Trailing Whitespace on Save",
-        AutoEdits::FINAL_NEWLINE => "Final Newline on Save",
-        other => other,
-    }
-    .to_string()
 }
 
 /// What is colouring this file, and the way to change it.
@@ -779,6 +759,13 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     actions
 }
 
+/// The view the line speaks of: the one with the keyboard where that shows this
+/// document, and otherwise the tab in front, whatever popup is over it.
+fn view_shown(state: &AppState, doc: &Document) -> Option<crate::state::tab::TabId> {
+    let is_of_it = |view: &crate::state::tab::TabId| state.doc_of(*view).is_some_and(|on| std::ptr::eq(on, doc));
+    state.focus().filter(is_of_it).or(state.active_tab_id())
+}
+
 /// What the language server has complained about in this file, and the way to
 /// ask it about the whole project.
 fn problems(
@@ -797,7 +784,7 @@ fn problems(
 
     // Last of the marks: what is wrong here, then everywhere. Only when asked,
     // since it is the one thing here that costs what the project is.
-    if let Some(view) = state.focus().filter(|view| state.doc_of(*view).is_some_and(|on| std::ptr::eq(on, doc))).or(state.active_tab_id())
+    if let Some(view) = view_shown(state, doc)
         && let Some(running) = state.checks_project(view)
     {
         let hint = match running {
@@ -807,7 +794,7 @@ fn problems(
         let response = item(state, ui, Look::Link, Some(super::icon::CHECK_PROJECT), "", theme.text_dim);
         super::tooltip::on(state, &response, hint);
         if response.clicked() {
-            actions.push(Action::CheckProject { view });
+            actions.extend(Command::CheckProject.to_action_for(state, &Target::Char { view, pos: 0 }));
         }
     }
 
@@ -893,7 +880,8 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
                 None => (tried.split(',').next().unwrap_or(&tried).trim(), "no language server for this file: click to see how to get one".into()),
             };
             if install_button(state, ui, &format!("install {name} lsp"), &hint) {
-                actions.push(Action::InstallServer { language: doc.language, offer });
+                let target = view_shown(state, doc).map_or(Target::None, |view| Target::Char { view, pos: 0 });
+                actions.extend(Command::InstallLanguageServer.to_action_for(state, &target));
             }
         }
         // A server that is up needs no room on the line. Which one answered is

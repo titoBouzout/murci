@@ -843,10 +843,6 @@ impl AppState {
         )
     }
 
-    /// The same question for the four the settings window edits: which of them
-    /// were moved and have not reached disk yet. Written on the way out by
-    /// `App::on_exit`, in the thread that is closing the editor, because there
-    /// is no next frame for the clock to run out in.
     /// A colour picked on the scheme last left, which the load reading the next
     /// one has not yet answered for having written. Written on the way out.
     pub fn unwritten_scheme(&self) -> Option<&(String, crate::user::color_scheme::SchemeFile)> {
@@ -948,14 +944,11 @@ impl AppState {
         });
     }
 
-    /// Where the user is, as a folder: what a dialog opens on, and what an
-    /// unsaved buffer is offered to be saved into.
-    ///
-    /// A project root is where the *project* is, which is rarely where the
-    /// person is — a file five folders down, or a folder they just picked in
-    /// the sidebar. So: what the sidebar is pointing at when that is the half
-    /// being worked in, else the folder of the last file on disk the editor
-    /// showed.
+    /// The files with something unsaved, for the rows that say so.
+    pub fn unsaved_paths(&self) -> HashSet<&Path> {
+        self.docs.values().filter(|doc| doc.is_dirty()).filter_map(|doc| doc.path.as_deref()).collect()
+    }
+
     /// Whether this row is on its way somewhere else: it was cut, or a folder
     /// that was cut holds it. Drawn faded, the way a file manager does it, so
     /// what a paste will move is on screen rather than remembered.
@@ -965,10 +958,6 @@ impl AppState {
     /// it, so the nearest entry at or before the path is the only one that can
     /// contain it. The same trick [`crate::state::filetree::FileTree::targets`]
     /// is sorted for.
-    pub fn unsaved_paths(&self) -> HashSet<&Path> {
-        self.docs.values().filter(|doc| doc.is_dirty()).filter_map(|doc| doc.path.as_deref()).collect()
-    }
-
     pub fn is_cut(&self, path: &Path) -> bool {
         let at = self.cut.partition_point(|cut| cut.as_path() <= path);
         self.cut
@@ -991,6 +980,14 @@ impl AppState {
             && self.win().dialog.is_none()
     }
 
+    /// Where the user is, as a folder: what a dialog opens on, and what an
+    /// unsaved buffer is offered to be saved into.
+    ///
+    /// A project root is where the *project* is, which is rarely where the
+    /// person is — a file five folders down, or a folder they just picked in
+    /// the sidebar. So: what the sidebar is pointing at when that is the half
+    /// being worked in, else the folder of the last file on disk the editor
+    /// showed.
     pub fn cwd(&self) -> Option<PathBuf> {
         if self.win().pane == Pane::Sidebar {
             // The row last clicked, not the first of the selection: with
@@ -1109,7 +1106,7 @@ impl AppState {
     pub(super) fn open_user_file(&mut self, name: &'static str, w: &Workers) {
                 // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
                     let _ = tx.send(match crate::user::ensure_file(name) {
                         Ok(path) => Action::OpenPath(path),
                         Err(err) => return task.fail(err),
@@ -1121,7 +1118,7 @@ impl AppState {
                 // Show the tree straight away; the folder arrives as an action.
                 self.show_sidebar();
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
                     let _ = tx.send(match crate::user::ensure() {
                         Ok(dir) => Action::AddTreeRoot(dir),
                         Err(err) => return task.fail(err),
@@ -1160,7 +1157,7 @@ impl AppState {
                 //
                 // The removals touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Restoring the default settings").passing().start(&tx);
+                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Restoring the default settings").start(&tx);
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just removed.
@@ -1176,7 +1173,7 @@ impl AppState {
 
     pub(super) fn acknowledgements(&mut self, w: &Workers) {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Gathering the acknowledgements").passing().start(&tx);
+                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Gathering the acknowledgements").start(&tx);
                     let _ = tx.send(Action::ShowText {
                         label: "Acknowledgements".to_string(),
                         text: crate::user::color_scheme::acknowledgements(),

@@ -177,12 +177,14 @@ fn answer(root: &std::path::Path, argv: &[&str], input: Option<Vec<u8>>) -> Resu
     git.args(argv).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = git.spawn().map_err(failed)?;
     // Read whole by the only one given any before it prints a word.
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        std::io::Write::write_all(&mut stdin, &input).map_err(failed)?;
-    }
+    let given = match (input, child.stdin.take()) {
+        (Some(input), Some(mut stdin)) => std::io::Write::write_all(&mut stdin, &input),
+        _ => Ok(()),
+    };
+    // One that closes its input has a reason, which is what is to be said.
     let out = child.wait_with_output().map_err(failed)?;
     match out.status.success() {
-        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        true => given.map(|()| String::from_utf8_lossy(&out.stdout).into_owned()).map_err(failed),
         false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
     }
 }
@@ -284,7 +286,8 @@ fn stands(repo: &crate::git::Repo, cancel: &AtomicBool) -> Option<crate::git::St
         if cancel.load(Ordering::Relaxed) || !ended.success() {
             return None;
         }
-        Some(String::from_utf8_lossy(&reader.join().ok()?.ok()?).into_owned())
+        let said = program::read_out(vec![reader], cancel)?.pop()?.ok()?;
+        Some(String::from_utf8_lossy(&said).into_owned())
     };
     let mut args = vec!["status", "--porcelain", "-z", "--branch", "--untracked-files=normal", "--"];
     args.extend(repo.rel.iter().map(String::as_str));
@@ -373,9 +376,9 @@ fn invoke(
     if cancel.load(Ordering::Relaxed) {
         return Outcome::Cancelled;
     }
-    for reader in readers {
-        let _ = reader.join();
-    }
+    // A hook may have left something running that holds them: what git itself
+    // said has been read by then.
+    let _ = program::read_out(readers, cancel);
     // A non-zero exit is a failure for everything except the one command whose
     // answer *is* its exit status: `diff --no-index` says "they differ" with a
     // 1, and having found a difference is not something going wrong.
@@ -612,6 +615,15 @@ fn join(paths: &[&String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git's own reason, though it stopped reading what it was given.
+    #[test]
+    fn a_refusal_is_said_in_the_words_of_git() {
+        let root = crate::testing::temp_path("refused");
+        std::fs::create_dir_all(&root).unwrap();
+        let said = answer(&root, &["no-such-command"], Some(vec![b'x'; 1 << 20])).unwrap_err();
+        assert!(said.contains("no-such-command"), "{said}");
+    }
 
     /// A checkout converts, so what is compared with a buffer is converted too.
     #[test]

@@ -3464,7 +3464,7 @@ const GRACE_MS: f64 = 400.0;
 /// The whole feature, and it is small because the popup it produces is the one
 /// the chord produces: this only decides *when* to ask, and when the answer has
 /// stopped being about what the pointer is on.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn hover_watch(
     cx: &Ctx<'_>,
     ui: &egui::Ui,
@@ -3727,7 +3727,7 @@ fn links_on_screen(ui: &egui::Ui, tab: TabId, view: &EditorView, doc: &Document,
 /// ([`Action::ProbeLink`]) and underlines nothing, and the frames after it
 /// draw the answer. Nothing that is not there ever underlines itself, and the
 /// asking is one `metadata` call per name the pointer stops on.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn link_under(
     state: &AppState,
     ui: &egui::Ui,
@@ -4584,7 +4584,7 @@ impl Layout {
     // Nine independent inputs to a layout: the document, what is folded in
     // it, and seven numbers about how this one view is drawing it. A struct of
     // them would have to be built at the one call site and taken apart here.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     fn visible(
         doc: &Document,
         folds: &Folds,
@@ -5647,7 +5647,7 @@ struct MapWindow {
 
 /// The rows of one visible line into `ranges` — its wrapped rows, or the
 /// whole line — and where the line starts and the hash of its text.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn rows_of_line(
     doc: &Document,
     folds: &Folds,
@@ -5709,7 +5709,7 @@ impl MapMemory {
 
     /// The rows for this rail, from last frame when nothing they were made of
     /// has moved, walked again otherwise.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     fn window(
         ctx: &egui::Context,
         tab: TabId,
@@ -5806,7 +5806,6 @@ impl MapMemory {
 /// The rows under the strip, hung off the thumb: the row at the top of the
 /// screen is drawn at the top of the thumb, and the rest are walked up and
 /// down from it until the strip is full. Costs the rows the strip shows.
-#[allow(clippy::too_many_arguments)]
 fn map_window(
     rail: &Rail,
     doc: &Document,
@@ -6089,7 +6088,7 @@ impl Rail {
 /// the bar is the whole file at once. With both on screen the map says where
 /// the matches are in what you are reading and the bar says where they are in
 /// the file.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn draw_match_marks(
     painter: &egui::Painter,
     (color, selected): (Color32, Color32),
@@ -6194,7 +6193,7 @@ fn draw_scrollbar(painter: &egui::Painter, g: &crate::user::color_scheme::Global
 /// frame of typing or scrolling, measured at nearly two milliseconds.
 // Ten, for the same reason `paint_row` has eight: every one is something the
 // caller holds already and the map needs to draw a line.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn draw_minimap(
     painter: &egui::Painter,
     tab: TabId,
@@ -6307,7 +6306,6 @@ struct MapKeys {
     rows: Vec<u64>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn map_keys<'a>(
     folds: &Folds,
     rows: &[MapRow],
@@ -6347,7 +6345,7 @@ fn map_keys<'a>(
 
 /// One row's texels: each non-blank character one texel wide in its colour,
 /// dimmed, and blank where the text is.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn map_row_texels<'a>(
     doc: &Document,
     folds: &Folds,
@@ -6520,7 +6518,7 @@ struct Glide {
 const GLIDE_TAU: f32 = 0.06;
 
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn glide(
     ui: &egui::Ui,
     tab: TabId,
@@ -6970,7 +6968,6 @@ fn typed(
         }
     }
 
-    let _ = cx;
     actions
 }
 

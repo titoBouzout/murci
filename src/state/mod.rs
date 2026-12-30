@@ -63,7 +63,7 @@ use crate::tabs::editor::{Chrome, EditorTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
-use crate::user::settings::Settings;
+use crate::user::settings::{Settings, FONT_SIZE, ZOOM};
 use crate::user::colors::Shade;
 use crate::user::color_scheme::ColorScheme;
 
@@ -796,14 +796,14 @@ pub struct AppState {
     /// scheme was picked afterwards, and fixing the scheme must not clear it
     /// either.
     /// What was wrong with `settings.json` or `editor.json` when they were
-    /// last read, and which of the two could not be read at all.
+    /// last read.
+    pub settings_errors: Vec<String>,
+    /// Which of the two could not be read at all.
     ///
-    /// The second list is not for reporting: it is what `save_settings`
-    /// leaves alone. A file that would not parse contributed nothing, so the
+    /// Not for reporting: it is what `save_settings` leaves alone. A file that would not parse contributed nothing, so the
     /// struct in memory holds the defaults where its answers should be, and
     /// writing that back would take the user's file away — a missing comma
     /// plus one zoom step. The sixth rule, and the one read that can break it.
-    pub settings_errors: Vec<String>,
     settings_unreadable: Vec<PathBuf>,
     /// The same complaints about the other files of answers, by file.
     answers_errors: std::collections::BTreeMap<crate::user::UserFile, Vec<String>>,
@@ -1158,14 +1158,10 @@ pub struct AppState {
     metrics_known: crate::user::theme::Metrics,
     /// When the geometry last moved away from that, if it has.
     metrics_touched: Option<std::time::Instant>,
-    /// And the same pair for `colors.json`, which the settings window picks
-    /// colours in. Its own clock, like the two above: choosing a colour is not
-    /// a reason to rewrite the preferences beside it.
-    /// The four files the settings window edits that nothing else in the
-    /// editor writes on a stream: `lsp.json`, `language-tool.json`,
-    /// `git.json`, `find.json`. A set rather than a `known` copy of each,
+    /// The files the settings window edits that nothing else in the editor
+    /// writes on a stream, `lsp.json` and `git.json` among them. A set rather than a `known` copy of each,
     /// because the only thing that moves them is the settings window and it
-    /// says so as it does it — and one clock for the four, since a drag is in
+    /// says so as it does it — and one clock for them all, since a drag is in
     /// one of them at a time.
     user_files_touched: std::collections::BTreeSet<crate::user::UserFile>,
     user_files_at: Option<std::time::Instant>,
@@ -1576,9 +1572,9 @@ impl AppState {
 
     /// The editor's preferences. *The* way to read a setting.
     ///
-    /// What a *view* draws is not in here — see `EditorView::prefs` and
-    /// `AppState::pref`, which answer for one view of one file and fall back
-    /// to this when that view has said nothing.
+    /// What a *view* draws is not in here — see `EditorView::prefs`, which
+    /// answers for one view of one file and falls back to this when that view
+    /// has said nothing.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -3032,16 +3028,16 @@ impl AppState {
             // hand-edited file cannot disagree about the limits.
             Action::SetMinimapWidth(width) => self.metrics_mut().minimap_width = width.clamp(30.0, 600.0),
             Action::SetPickerWidth(width) => self.metrics_mut().picker_width = width.clamp(160.0, 900.0),
-            Action::SetFontSize(size) => self.settings_mut().font_size = size.clamp(6.0, 48.0),
+            Action::SetFontSize(size) => self.settings_mut().font_size = size.clamp(*FONT_SIZE.start(), *FONT_SIZE.end()),
             // Relative, so several wheel notches in one frame accumulate
             // instead of the last one winning.
             Action::AdjustFontSize(delta) => {
-                self.settings_mut().font_size = (self.settings().font_size + delta).clamp(6.0, 48.0);
+                self.settings_mut().font_size = (self.settings().font_size + delta).clamp(*FONT_SIZE.start(), *FONT_SIZE.end());
                 self.set_status(format!("font size {:.0}", self.settings().font_size));
             }
-            Action::SetZoom(zoom) => self.settings_mut().zoom = zoom.clamp(0.4, 4.0),
+            Action::SetZoom(zoom) => self.settings_mut().zoom = zoom.clamp(*ZOOM.start(), *ZOOM.end()),
             Action::AdjustZoom(delta) => {
-                self.settings_mut().zoom = (self.settings().zoom + delta).clamp(0.4, 4.0);
+                self.settings_mut().zoom = (self.settings().zoom + delta).clamp(*ZOOM.start(), *ZOOM.end());
                 self.set_status(format!("zoom {:.0}%", self.settings().zoom * 100.0));
             }
             Action::ToggleWordWrap => self.toggle_word_wrap(),
@@ -3600,7 +3596,6 @@ impl AppState {
                 }
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
-            Action::InstallServer { language, offer } => self.install_server(language, offer.as_deref(), w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
             Action::LspLog { server, language, root, log } => self.show_lsp_log(server, language, root, log, w),
@@ -3831,7 +3826,7 @@ impl AppState {
             }
             Action::GitOutput { req, chunk } => self.git_output(req, chunk, w),
             Action::GitFinished { req, outcome } => self.git_finished(req, outcome, w),
-            Action::CancelGit => self.git_cancel(w),
+            Action::CancelGit => self.git_cancel(),
             Action::GitBranchesListed { req, branches, ok, detail } => {
                 self.git_branches_listed(req, branches, ok, &detail)
             }
@@ -4639,20 +4634,6 @@ impl AppState {
         }
     }
 
-    /// Ask the colourer for the window this document is showing, or mark for
-    /// redispatch if a pass is already running. At most one job per document
-    /// is ever in flight, so a slow pass can never build a backlog.
-    ///
-    /// A document nobody is showing asks for nothing. Colours are for a view
-    /// to draw, and a buffer behind nine other tabs has no view to draw them
-    /// in — so ten files restored are not ten passes ahead of the one the user
-    /// is looking at, and a replace across files does not colour a window of
-    /// every file it touched. Nothing is lost by not asking: `dirty` is
-    /// only spent by a request that goes out, so it keeps accumulating, and the
-    /// editor asks for exactly the lines it is drawing on the first frame it
-    /// draws them — `covers` and the map's version are the two questions it
-    /// puts, and either one says the map in hand cannot answer. Being drawn is
-    /// what makes a document worth colouring, so being drawn is what asks.
     /// How a tab of results is coloured over the lines it is showing: each
     /// block as its file would be, the head, headers and gaps as results.
     fn results_segments(&self, doc: DocId) -> Option<Vec<Segment>> {
@@ -4684,6 +4665,20 @@ impl AppState {
         )
     }
 
+    /// Ask the colourer for the window this document is showing, or mark for
+    /// redispatch if a pass is already running. At most one job per document
+    /// is ever in flight, so a slow pass can never build a backlog.
+    ///
+    /// A document nobody is showing asks for nothing. Colours are for a view
+    /// to draw, and a buffer behind nine other tabs has no view to draw them
+    /// in — so ten files restored are not ten passes ahead of the one the user
+    /// is looking at, and a replace across files does not colour a window of
+    /// every file it touched. Nothing is lost by not asking: `dirty` is
+    /// only spent by a request that goes out, so it keeps accumulating, and the
+    /// editor asks for exactly the lines it is drawing on the first frame it
+    /// draws them — `covers` and the map's version are the two questions it
+    /// puts, and either one says the map in hand cannot answer. Being drawn is
+    /// what makes a document worth colouring, so being drawn is what asks.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
         if !self.is_shown(doc) {
             return;
@@ -6152,7 +6147,7 @@ impl AppState {
     /// The answer, in a popup at the character it was asked about — innermost
     /// scope last, the order a `.sublime-syntax` writes them in and the order a
     /// colour scheme's selectors are read in.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     fn show_scope(
         &mut self,
         doc: DocId,
@@ -6365,8 +6360,7 @@ impl AppState {
         // The shelf is the view's, so it goes with it — here as well as in
         // `close_tab`, because a window closing drops its tabs through this
         // route and never through that one. A shelf left behind would be an
-        // entry keyed by a view nobody has, which is what makes `shelf_view`
-        // point at nothing for the rest of the session.
+        // entry keyed by a view nobody has for the rest of the session.
         self.shelves.remove(&id);
         self.settle_trails(id, view.doc);
         // A report points into a view. The view going means the report is

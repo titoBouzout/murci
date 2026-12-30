@@ -3,7 +3,7 @@ Type=Application
 Name=Murci
 GenericName=Code Editor
 Comment=Edit code with syntax highlighting and language servers
-Exec=@BIN@ %F
+Exec="@BIN@" %F
 Icon=murci
 Terminal=false
 Categories=Development;TextEditor;
@@ -15,4 +15,4 @@ Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
-Exec=@BIN@ --new-window
+Exec="@BIN@" --new-window

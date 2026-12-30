@@ -18,6 +18,7 @@
 
 use egui::{Pos2, Rect, Vec2};
 
+use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
 use crate::state::document::Correction;
 use crate::state::popup::Report;
@@ -253,7 +254,7 @@ fn rows(
         // pressed by guess.
         crate::ui::tooltip::on(state, &rule, disabling(correction));
         if rule.clicked() {
-            actions.push(Action::IgnoreRule { view, at });
+            actions.extend(Command::IgnoreRule.to_action_for(state, &Target::Char { view, pos: at }));
         }
         // Said in words, because "scope" is the one of the three that does not
         // say what it is about: the word and the rule are on screen above, the
@@ -275,7 +276,7 @@ fn rows(
         let file = button(ui, DISABLE[2], state);
         crate::ui::tooltip::on(state, &file, "never check the prose in this file");
         if file.clicked() {
-            actions.push(Action::ToggleFileChecked { view });
+            actions.extend(Command::ToggleFileChecked.to_action_for(state, &Target::Char { view, pos: at }));
         }
     });
 
@@ -328,11 +329,11 @@ fn rows(
                     first = Some(button.rect);
                 }
                 if button.clicked() {
-                    actions.push(Action::ApplyCorrection { view, at, index });
+                    actions.extend(Command::ApplyCorrection { index }.to_action_for(state, &Target::Char { view, pos: at }));
                 }
             }
             if answer(ui, IGNORE, state, false, height).clicked() {
-                actions.push(Action::IgnoreWord { view, at });
+                actions.extend(Command::IgnoreWord.to_action_for(state, &Target::Char { view, pos: at }));
             }
         });
     });

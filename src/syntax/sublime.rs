@@ -3925,8 +3925,7 @@ contexts:
     /// A v2 host's `embed_scope` *replaces* the guest's `meta_content_scope`:
     /// the wrapper frame carries both, and the guest's own push is suppressed.
     /// The pops have to know that, and they cannot work it out from the stack
-    /// afterwards — which is why the frame records it
-    /// (`StateLevel::mcs_suppressed` in the fork).
+    /// afterwards — which is why the frame records it.
     ///
     /// Without that, the guest's first `set:` popped an atom nothing had
     /// pushed and the stack ran one short from there on: in a Markdown
@@ -4960,8 +4959,7 @@ contexts:
 
     /// More branch points on one line than the parser will hold.
     ///
-    /// `MAX_BRANCH_POINTS` is 32 and the oldest is dropped to make room, so a
-    /// line cannot grow the list without bound. What has to keep working is the
+    /// The oldest is dropped to make room, so a line cannot grow the list without bound. What has to keep working is the
     /// *current* decision: every word here opens a point, fails, and is read
     /// the second way, well past the point where the early ones have been
     /// forgotten.
@@ -5391,7 +5389,7 @@ contexts:
     ///
     /// `#[ignore]`d and named, like the bench and the clipboard tests: half a
     /// minute is too long to spend on every `cargo test`. `make conformance`
-    /// runs it, and workflow rule 5 asks for it after touching
+    /// runs it, and the workflow asks for it after touching
     /// `vendor/syntect`.
     /// Each file of upstream's corpus, its text, and the definition it is for.
     type Corpus<'s> = Vec<(std::path::PathBuf, String, &'s syntect::parsing::SyntaxReference)>;

@@ -78,7 +78,7 @@ fn everything_named_after_a_folder_moves_with_it() {
 
     mv(&mut state, &w, &from, &to);
 
-    assert_eq!(state.docs[doc].commit.as_ref().unwrap().paths, [now.clone()]);
+    assert_eq!(state.docs[doc].commit.as_ref().unwrap().paths, std::slice::from_ref(&now));
     assert_eq!(state.docs[doc].git.as_ref().unwrap().root, to);
     let closed = state.windows.iter().find_map(|win| win.closed.last()?.git.clone()).unwrap();
     assert_eq!((closed.root, closed.rel), (PathBuf::from("/orchard"), vec!["new/pear.rs".to_string()]));

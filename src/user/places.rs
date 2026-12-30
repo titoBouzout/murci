@@ -29,6 +29,7 @@
 //!   very likely changed since — by another program, by another machine, or by
 //!   this editor before the record was written.
 
+use super::undo::Reader;
 use crate::state::fold::Told;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -225,9 +226,6 @@ fn finite(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// A switch is three-valued on the way in — off, on, or "whatever the setting
-/// says", which is what a view that never disagreed with the preference has —
-/// so it is two bits rather than one.
 /// The view's own answers, two bits each: nothing said, `false`, `true`.
 /// Nothing said is the common case and is what a fresh view has for all of
 /// them, so an entry for a file nobody has toggled anything in costs the four
@@ -315,7 +313,7 @@ pub fn decode(bytes: &[u8]) -> Places {
     let hint = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     places.at.reserve(hint.min(MAX_PLACES));
 
-    let mut r = Reader { bytes, at: 12 };
+    let mut r = Reader::new(bytes, 12);
     while places.at.len() < MAX_PLACES {
         let Some((path, place)) = decode_one(&mut r) else {
             break;
@@ -360,35 +358,6 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         told_folds,
     };
     Some((path, Place { view, seen }))
-}
-
-/// A position in the block. Every read is checked, so a corrupt length can
-/// only end the parse — never index past the end, never allocate on a number
-/// the file made up.
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.at.checked_add(n)?;
-        let slice = self.bytes.get(self.at..end)?;
-        self.at = end;
-        Some(slice)
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn f32(&mut self) -> Option<f32> {
-        Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
 }
 
 #[cfg(test)]

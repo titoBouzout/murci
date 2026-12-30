@@ -1700,7 +1700,7 @@ fn unsaid(section: &str) -> Value {
 
 /// Put a question to a server, or hold it for one still starting. `false` for
 /// one it has died of, which fails here, but for whoever waits in the worker.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 pub(super) fn ask(
     server: &mut Server,
     request: u64,
@@ -2466,7 +2466,7 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypes
 /// `lsp.json` has settled: start again the servers it now starts another way,
 /// and see which it wants others for. The ones given up on are tried again
 /// where something was changed about them.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn resettle(
     servers: &mut HashMap<Key, Server>,
     pending: &mut HashMap<PathBuf, Batch>,

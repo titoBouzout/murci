@@ -204,6 +204,22 @@ fn parse_within(
     Some(convert(raw, origin, errors, open))
 }
 
+/// What a menu says and where that is: the user's own, or the built-in one where
+/// they have none, or have one that cannot be read, which is said.
+fn text_of(name: &str, path: Option<std::path::PathBuf>, errors: &mut Vec<String>) -> Option<(String, String)> {
+    if let Some(path) = path {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => return Some((text, path.display().to_string())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => errors.push(format!("{}: {err}", path.display())),
+        }
+    }
+    // Neither is not an error: the entry that named it goes, and the menu
+    // around it is unchanged.
+    let file = super::built_in(name)?;
+    Some((file.text.to_string(), format!("built-in {name}")))
+}
+
 /// The entries of an included file, or nothing at all.
 ///
 /// Nothing at all covers three things that are all "there is no such submenu
@@ -220,24 +236,8 @@ fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<
         errors.push(format!("{name}: included from itself"));
         return Vec::new();
     }
-    let path = super::path_for(name);
-    let text = match path.as_ref().map(std::fs::read_to_string) {
-        Some(Ok(text)) => Some(text),
-        // Not there is not an error: the entry that named it goes, and the
-        // menu around it is unchanged.
-        Some(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Some(Err(err)) => {
-            errors.push(format!("{}: {err}", path.as_ref().unwrap().display()));
-            return Vec::new();
-        }
-        None => None,
-    };
-    let (text, origin) = match text {
-        Some(text) => (text, path.map_or_else(|| name.to_string(), |p| p.display().to_string())),
-        None => match super::built_in(name) {
-            Some(file) => (file.text.to_string(), format!("built-in {name}")),
-            None => return Vec::new(),
-        },
+    let Some((text, origin)) = text_of(name, super::path_for(name), errors) else {
+        return Vec::new();
     };
     open.push(name.to_string());
     // The built-in one while the user's cannot be read: the menu that includes
@@ -316,6 +316,20 @@ mod tests {
             let entries = parse(included, "test", &mut errors).expect("a whole menu");
             assert!(errors.is_empty(), "{errors:?}");
             assert!(!entries.is_empty(), "an included menu is empty");
+        }
+    }
+
+    /// One of the user's that cannot be read is said, and the built-in one is there.
+    #[test]
+    fn a_menu_that_cannot_be_read_is_the_built_in_one() {
+        let folder = crate::testing::temp_path("menu.json");
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = "menus/git.json";
+        for (path, said) in [(Some(folder), 1), (Some(crate::testing::temp_path("none.json")), 0), (None, 0)] {
+            let mut errors = Vec::new();
+            let (text, _) = text_of(name, path, &mut errors).unwrap();
+            assert_eq!(text, crate::user::built_in(name).unwrap().text);
+            assert_eq!(errors.len(), said, "{errors:?}");
         }
     }
 

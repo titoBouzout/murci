@@ -14,6 +14,7 @@ jobs:
   # One after the last tag, and whether its commit passed `check.yml` already.
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -54,6 +55,7 @@ jobs:
           - { os: ubuntu-22.04, name: linux, target: x86_64-unknown-linux-gnu }
           - { os: windows-latest, name: windows, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -105,6 +107,7 @@ jobs:
   packages:
     needs: [version, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -139,6 +142,7 @@ jobs:
   try-homebrew:
     needs: packages
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/download-artifact@v8
         with: { pattern: murci-*, path: files, merge-multiple: true }
@@ -157,6 +161,7 @@ jobs:
   try-chocolatey:
     needs: packages
     runs-on: windows-latest
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -186,6 +191,7 @@ jobs:
       && needs.try-homebrew.result == 'success' && needs.try-chocolatey.result == 'success'
       && (needs.check.result == 'success' || needs.version.outputs.checked == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # Holds the key, for master only.
     environment: tag
     env:

@@ -1165,7 +1165,7 @@ impl LspHandle {
     pub fn did_close(&self, path: PathBuf, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::DidClose { path, language, root });
     }
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn query(
         &self,
         request: u64,
@@ -1192,7 +1192,7 @@ impl LspHandle {
     }
     /// Ask for the rest of the completion at `index` of the answer to
     /// `answer`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn resolve(&self, request: u64, kind: Ask, answer: u64, index: usize, path: PathBuf, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::Resolve { request, kind, answer, index, path, language, root });
     }
@@ -1200,7 +1200,7 @@ impl LspHandle {
         let _ = self.tx.send(LspMessage::WillSave { path, language, root });
     }
     /// Run the code action at `index` of the answer to `answer`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn invoke(
         &self,
         request: u64,
@@ -3027,7 +3027,7 @@ while True:
     static HTML: Mutex<()> = Mutex::new(());
 
     /// A stand-in run for `language`, and what waits for something from it.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "a closure cannot be named")]
     fn stand_in(language: Language, name: &str, body: &str) -> Option<(LspHandle, PathBuf, impl Fn(u64, &dyn Fn(&Action) -> bool) -> Option<Action>)> {
         Command::new("python3").arg("-V").output().ok()?;
         let dir = crate::testing::temp_root().join(name);

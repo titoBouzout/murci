@@ -21,6 +21,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -40,6 +41,7 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-pc-windows-msvc]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -71,7 +73,7 @@ jobs:
           cargo test -- --ignored
           --skip upstreams_own_tests --skip the_parser_agrees
           --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does
-          --skip through_the_real_clipboard --skip what_is_installed_answers --skip languagetool_for_real
+          --skip through_the_real_clipboard --skip what_is_installed_answers --skip languagetool_for_real --skip a_real_update
       # Printed for whoever sets how often the disk is looked at: no other
       # machine of ours says what that costs there.
       - run: cargo test -- --ignored --nocapture what_a_check_costs
@@ -126,6 +128,7 @@ jobs:
   # The editor itself, its windows, and what Finder and the Dock do with it.
   mac-desktop:
     runs-on: macos-latest
+    timeout-minutes: 60
     env:
       # Sooner built, and as fast as a window drawn without a graphics card can be.
       CARGO_PROFILE_RELEASE_LTO: 'off'

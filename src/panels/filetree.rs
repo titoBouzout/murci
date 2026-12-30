@@ -1116,7 +1116,7 @@ fn blink(elapsed: f64) -> Option<f32> {
 // Each one is a separate fact about this row that the caller
 // already has in hand. Bundling them into a struct would be the same list
 // written twice — once to fill it in and once to read it out.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn paint_row(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -1192,7 +1192,7 @@ fn paint_row(
 /// What a click, a double click or a right click on a row means. Shared with
 /// the pinned folders for the same reason the painting is: a folder at the top
 /// of the list answers the pointer the way it does anywhere else in it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn row_input(
     state: &crate::state::AppState,
     response: &egui::Response,

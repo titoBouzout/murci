@@ -360,9 +360,9 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
 
     // The selector stops at the closing comment token, and what is after that
     // decides whether the line is only an assertion.
-    let (selector, tail) = match header.close.and_then(|close| rest.find(close)) {
-        Some(end) => (&rest[..end], rest[end..].trim()),
-        None => (rest, ""),
+    let selector = match header.close.and_then(|close| rest.find(close)) {
+        Some(end) => &rest[..end],
+        None => rest,
     };
     // Nothing is left to decide: a line that got this far has nothing but
     // whitespace before the token, so it is an assertion and it is not source.
@@ -371,7 +371,6 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
     // can land inside a scope name it is arbitrary text (`foo.bar foo`) and
     // that test would call a pure assertion line "source" and measure every
     // assertion after it against the wrong line.
-    let _ = tail;
     Some(Assertion {
         from,
         to,

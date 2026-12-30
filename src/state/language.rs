@@ -449,7 +449,7 @@ impl AppState {
     }
 
     /// Answer a question no server can be asked, as [`Refusal::response`] says.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub(super) fn refuse(
         &mut self,
         why: Refusal,
@@ -1199,6 +1199,7 @@ impl AppState {
                     && let Some((start, end)) = run
                     && let Some(view) = self.views.get_mut(&ask.view)
                 {
+                    // One caret: what was made has one name, which is typed next.
                     view.set_carets(vec![Caret { anchor: start, cursor: end, goal_col: None, primary: true }]);
                     if stop.named {
                         self.lsp_query(ask.view, Question { at: Some(start), ..Question::about(Ask::Naming) }, w);
@@ -1735,6 +1736,7 @@ impl AppState {
         let Some(view) = self.active_tab_id() else { return };
         let Some(doc) = self.doc_of(view).filter(|doc| doc.path.as_deref() == Some(path)) else { return };
         let at = doc.char_of_lsp(line, character);
+        // One caret: a server names one place, and a rename is of one name.
         if let Some(editor) = self.views.get_mut(&view) {
             editor.set_cursor(at, false);
         }
@@ -2772,7 +2774,7 @@ impl AppState {
 
     /// The scope a keystroke was typed into is known: ask for the list if the
     /// selector it is held to names it, and the caret has not moved on.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub(super) fn complete_in_scope(
         &mut self,
         doc: DocId,

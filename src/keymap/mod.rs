@@ -1355,7 +1355,7 @@ mod tests {
         assert!(
             vendored.contains("MURCI PATCH"),
             "vendor/egui-winit has been re-vendored without our patch — see \
-             vendor/PATCH.md and workflow rule 5"
+             vendor/PATCH.md and the workflow in AGENTS.md"
         );
         // And the shape of it, so the marker cannot outlive what it marks: the
         // `return` belongs *inside* the branch that pushed the event, which is

@@ -461,16 +461,17 @@ impl LanguageTool {
         self.ignored_words.iter().any(|w| known(w) == word)
     }
 
+    /// Whether a file switched off by name is in this folder, or is it.
+    pub fn names_under(&self, folder: &std::path::Path) -> bool {
+        self.skipped_files.iter().any(|path| std::path::Path::new(path).starts_with(folder))
+    }
+
     /// Is this file one the user said to leave alone — this one by name, or
     /// its whole kind by extension?
     ///
     /// Both lists are short by construction (a person types them, one entry
     /// per click), so this is two walks of a handful of strings and is asked
     /// once per document rather than once per line.
-    pub fn names_under(&self, folder: &std::path::Path) -> bool {
-        self.skipped_files.iter().any(|path| std::path::Path::new(path).starts_with(folder))
-    }
-
     pub fn skips_file(&self, path: &std::path::Path) -> bool {
         if self.skips_extension(path) {
             return true;

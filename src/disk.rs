@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 /// The one name a file or folder is known by here, whatever it was reached
 /// through: links, dots, a drive's letter for a share. Asks the disk.
 pub fn real(path: &Path) -> io::Result<PathBuf> {
-    #[allow(clippy::disallowed_methods)]
+    #[expect(clippy::disallowed_methods, reason = "this is what is to be called instead")]
     let real = std::fs::canonicalize(path)?;
     #[cfg(target_os = "macos")]
     if let Some(short) = from_the_root(&real).filter(|short| is_one(short, &real)) {

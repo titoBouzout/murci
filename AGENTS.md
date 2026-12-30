@@ -377,7 +377,7 @@ src/
   user/         the user folder: settings, keymaps, menus, session
   ui/           palette, tab bar, sidebar, status bar, dialogs, popups, settings page
   panels/       the file tree (`Panel` is a trait for `&self`)
-  tabs/         TabContent + registry: editor
+  tabs/         TabContent + registry: editor, picture
   workers/      fs (and `check`, its watcher on Windows), highlight, LSP, git, ipc, find, format, glyphs, …
   syntax/       language registry, sublime set, scope colours, conformance
 assets/         templates, laid out exactly like the user folder
@@ -427,7 +427,8 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
   Mac and Ctrl elsewhere; `ctrl` is the Control key and `cmd` is ⌘ (Super elsewhere).
 - `menus/`: the context menus, one file per surface.
 - `session/`: `session.json` (what was open), `places.bin` (recent positions),
-  `undo.bin` (undo stacks, read on first Ctrl+Z), `folders.json` (the folders
+  `undo.bin` (undo stacks, read on first Ctrl+Z), `highlights.bin` (the colours
+  on screen, so a start draws them), `folders.json` (the folders
   on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
 - `log.txt`: what the editor printed, on Windows, where a program with windows

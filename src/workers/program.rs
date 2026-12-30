@@ -57,6 +57,9 @@ pub struct Running {
     child: Child,
     #[cfg(windows)]
     job: Option<windows::Job>,
+    /// Whether it is the first of a process group, with all it starts in it.
+    #[cfg(unix)]
+    leads_group: bool,
     #[cfg(unix)]
     _minder: Option<Minder>,
 }
@@ -125,6 +128,8 @@ impl Running {
             #[cfg(windows)]
             job,
             #[cfg(unix)]
+            leads_group: is_owned,
+            #[cfg(unix)]
             _minder: minder,
         })
     }
@@ -149,11 +154,25 @@ impl Running {
             return;
         }
         #[cfg(unix)]
-        if matches!(self.child.try_wait(), Ok(None)) {
+        if self.has_ended().is_some() {
             signal_all(self.id(), rustix::process::Signal::KILL);
+            // Of one that has ended, what it started is told by its group alone.
+            if let Some(group) = process_id(self.id()).filter(|_| self.leads_group) {
+                // It may be empty, which is what is wanted.
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
         }
         // Refused only for one that has ended.
         let _ = self.child.kill();
+    }
+
+    /// Whether it has ended, looked at without taking its end: until that is done
+    /// no other process or group can be given its number. `None` once it is.
+    #[cfg(unix)]
+    fn has_ended(&self) -> Option<bool> {
+        use rustix::process::{waitid, WaitId, WaitIdOptions};
+        let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        waitid(WaitId::Pid(process_id(self.id())?), look).ok().map(|ended| ended.is_some())
     }
 
     #[cfg(all(test, unix))]
@@ -306,6 +325,11 @@ pub fn wait(child: &mut Running, cancel: &AtomicBool) -> std::io::Result<ExitSta
             Some(at) if at.elapsed() > GRACE => child.kill_all(),
             _ => {}
         }
+        // Before its end is taken, after which its group cannot be told.
+        #[cfg(unix)]
+        if asked.is_some() && child.leads_group && child.has_ended() == Some(true) {
+            child.kill_all();
+        }
         match child.try_wait()? {
             Some(status) => {
                 // It went, and what did not go with it still holds its output.
@@ -344,12 +368,29 @@ pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: 
         child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
         child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
     ];
+    let (tx, said) = crossbeam_channel::unbounded();
     // Both read, and to their end: a full pipe blocks the child, a closed one kills it.
+    for stream in streams.into_iter().flatten() {
+        let tx = tx.clone();
+        // Nobody left to tell: what it left running still talks.
+        std::thread::spawn(move || lines(stream, |line| _ = tx.send(line)));
+    }
+    drop(tx);
     let ended = std::thread::scope(|scope| {
-        for stream in streams.into_iter().flatten() {
-            scope.spawn(|| lines(stream, &say));
+        let waiter = scope.spawn(|| wait(&mut child, cancel));
+        let mut over: Option<Instant> = None;
+        loop {
+            match said.recv_timeout(TICK) {
+                Ok(line) => say(line),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            }
+            // What it left running may hold its output open for as long as that runs.
+            if waiter.is_finished() && (cancel.load(Ordering::Relaxed) || over.get_or_insert_with(Instant::now).elapsed() > GRACE) {
+                break;
+            }
         }
-        wait(&mut child, cancel)
+        waiter.join().unwrap_or_else(|_| Err(std::io::Error::other("it could not be waited for")))
     });
     match ended {
         _ if cancel.load(Ordering::Relaxed) => Err("stopped".to_string()),
@@ -359,14 +400,33 @@ pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: 
     }
 }
 
+#[cfg(unix)]
+fn process_id(id: u32) -> Option<rustix::process::Pid> {
+    i32::try_from(id).ok().and_then(rustix::process::Pid::from_raw)
+}
+
+/// Wait for what a program said to be read, once it has ended, and not once
+/// `cancel` is set. What it left running may hold its output open for as long as
+/// that runs, so it is only given a while; `None` when that was not enough.
+pub fn read_out<T>(readers: Vec<std::thread::JoinHandle<T>>, cancel: &AtomicBool) -> Option<Vec<T>> {
+    let until = Instant::now() + GRACE;
+    while readers.iter().any(|reader| !reader.is_finished()) {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    readers.into_iter().map(|reader| reader.join().ok()).collect()
+}
+
 /// Tell a program and everything it started: git's transports, a hook and what
 /// it runs, outlive git alone.
 #[cfg(unix)]
 fn signal_all(pid: u32, signal: rustix::process::Signal) {
-    use rustix::process::{kill_process, Pid};
+    use rustix::process::kill_process;
     for pid in std::iter::once(pid).chain(started_by(pid)) {
         // One that has gone already is what was wanted.
-        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        if let Some(pid) = process_id(pid) {
             let _ = kill_process(pid, signal);
         }
     }
@@ -483,6 +543,56 @@ mod tests {
         }
     }
 
+    /// A server that ended and left something running, which its group tells.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_ended_one_started_is_killed_with_it() {
+        let runs = |pid: i32| rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+        for by_wait in [false, true] {
+            let mut command = bare("sh");
+            command.args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"]).stdout(Stdio::piped());
+            let mut child = Running::start_owned(&mut command).unwrap();
+            let mut said = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+            let left: i32 = said.trim().parse().unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while child.has_ended() != Some(true) {
+                assert!(Instant::now() < until, "it did not end");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(runs(left), "it was left running");
+            match by_wait {
+                true => _ = wait(&mut child, &AtomicBool::new(true)).unwrap(),
+                false => child.kill_all(),
+            }
+            while runs(left) {
+                assert!(Instant::now() < until, "it runs still");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Something left running with the output of what started it is not waited
+    /// for, and what was said before is heard.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_over_when_it_ends() {
+        let since = Instant::now();
+        let heard = std::sync::Mutex::new(Vec::new());
+        let script = "sleep 30 & echo $!; echo done";
+        run(&["sh", "-c", script], &[], None, &AtomicBool::new(false), |line| heard.lock().unwrap().push(line)).unwrap();
+        assert!(since.elapsed() < Duration::from_secs(20));
+        let heard = heard.into_inner().unwrap();
+        assert_eq!(heard.last().map(String::as_str), Some("done"));
+        signal_all(heard[1].parse().unwrap(), rustix::process::Signal::KILL);
+
+        let (hold, held) = crossbeam_channel::bounded::<()>(0);
+        let reader = std::thread::spawn(move || held.recv().is_ok());
+        assert!(read_out(vec![reader], &AtomicBool::new(true)).is_none());
+        drop(hold);
+        assert_eq!(read_out(vec![std::thread::spawn(|| 3)], &AtomicBool::new(false)), Some(vec![3]));
+    }
+
     /// Killed, the editor says goodbye to nobody.
     #[cfg(unix)]
     #[test]
@@ -529,7 +639,7 @@ mod tests {
     fn nothing_minds_a_program_that_is_let_go() {
         let running = Running::start_owned(bare("sleep").arg("60").stdin(Stdio::null())).unwrap();
         let minder = running._minder.as_ref().unwrap().0.id() as i32;
-        let Running { mut child, _minder } = running;
+        let Running { mut child, _minder, .. } = running;
         drop(_minder);
         assert!(rustix::process::test_kill_process(rustix::process::Pid::from_raw(minder).unwrap()).is_err(), "still there");
         std::thread::sleep(Duration::from_millis(200));

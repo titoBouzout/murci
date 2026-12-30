@@ -73,7 +73,7 @@ impl AppState {
         }
 
         let (tx, window) = (w.actions.clone(), self.window);
-        std::thread::spawn(move || { let _task = progress::Work::new("Looking for the repository").passing().start(&tx);
+        std::thread::spawn(move || { let _task = progress::Work::new("Looking for the repository").start(&tx);
             let repos = crate::git::places(&op, &paths);
             let _ = tx.send(Action::GitRunIn { op, paths, repos, confirmed, from, window });
         });
@@ -169,7 +169,7 @@ impl AppState {
                     let req = self.next_git;
                     self.next_git += 1;
                     let window = self.window;
-                    let task = progress::Work::new("Listing branches").passing().start(&w.actions);
+                    let task = progress::Work::new("Listing branches").start(&w.actions);
                     self.git_jobs
                         .insert(req, GitJob::Branches { op, paths, window, task });
                     crate::workers::git::branches(&w.actions, req, root, remotes);
@@ -471,7 +471,7 @@ impl AppState {
     /// A store into an atomic and nothing else: the worker notices, kills its
     /// child and replies as it would have anyway, so the job is cleared by the
     /// reply rather than by anyone guessing here that it has stopped.
-    pub(super) fn git_cancel(&mut self, w: &Workers) {
+    pub(super) fn git_cancel(&mut self) {
         let window = self.window;
         // What has not started yet simply goes: there is no child to kill and
         // nothing has happened, so it is dropped rather than run and stopped.
@@ -487,7 +487,6 @@ impl AppState {
                     stopped += 1;
                 }
         }
-        let _ = w;
         if stopped > 0 {
             self.set_status("stopping…");
         }

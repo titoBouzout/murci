@@ -295,7 +295,7 @@ impl App {
         // from there, and putting either on the sidebar lists the whole of
         // somebody's home and offers it to the next search. Nothing worth
         // showing means no root, and the file opens under no folder — which
-        // is honest, and what `AppState::root_for` is written to survive.
+        // is honest.
         let named: Vec<std::path::PathBuf> = launch.folders().map(std::path::Path::to_path_buf).collect();
         let roots: Vec<std::path::PathBuf> = match named.is_empty() {
             true => crate::launch::folder()

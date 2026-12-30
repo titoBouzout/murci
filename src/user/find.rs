@@ -100,17 +100,25 @@ impl Find {
         self.ignore.iter().any(|pattern| matches(pattern, name))
     }
 
+    /// Only numbers there is an answer to.
+    pub fn clamped(mut self) -> Find {
+        let within = |size: usize, range: std::ops::RangeInclusive<usize>| size.clamp(*range.start(), *range.end());
+        self.context_lines = self.context_lines.min(MAX_CONTEXT);
+        self.minified_file_size = within(self.minified_file_size, FILE_SIZES);
+        self.minified_line_length = within(self.minified_line_length, AVERAGE_LINES);
+        self.long_line_length = within(self.long_line_length, LONG_LINES);
+        self
+    }
+
     pub fn context(&self) -> usize {
-        self.context_lines.min(MAX_CONTEXT)
+        self.clone().clamped().context_lines
     }
 
     /// `None` where everything is shown: as a search says, or as this does.
     pub fn limits(&self, search_minified: Option<bool>) -> Option<Limits> {
-        let within = |size: usize, range: std::ops::RangeInclusive<usize>| size.clamp(*range.start(), *range.end());
-        (!search_minified.unwrap_or(self.search_minified)).then(|| Limits {
-            file_size: within(self.minified_file_size, FILE_SIZES),
-            average_line: within(self.minified_line_length, AVERAGE_LINES),
-            line: within(self.long_line_length, LONG_LINES),
+        (!search_minified.unwrap_or(self.search_minified)).then(|| {
+            let within = self.clone().clamped();
+            Limits { file_size: within.minified_file_size, average_line: within.minified_line_length, line: within.long_line_length }
         })
     }
 }

@@ -20,7 +20,7 @@
 //! The editor writes it, since the settings window can pick a colour: it
 //! joins `settings.json` and `theme.json` as a file written back once a frame
 //! and coalesced (`AppState::sync_settings`), and what is written is marked in
-//! `self_writes` so the watcher's report of our own write is dropped rather
+//! `user_marks` so the watcher's report of our own write is dropped rather
 //! than read back over the colour that caused it. Only the colours that differ
 //! from the table are written.
 
@@ -193,7 +193,7 @@ impl Colors {
 
 /// The colours a text names, and what is wrong with the rest of it. `Err` when
 /// it cannot be read as a whole.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "what it found and what is wrong, for one caller")]
 fn rules(shade: Shade, text: &str) -> Result<(Vec<(String, Color32)>, Vec<String>), String> {
     let mut out = Vec::new();
     let mut errors = Vec::new();

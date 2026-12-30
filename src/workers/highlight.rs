@@ -2194,7 +2194,7 @@ fn flush_color(pending: &mut Option<Pending>, line: &str, sink: &mut ColorSink<'
 ///
 /// Answers the earliest line it rebuilt, because a checkpoint laid down over
 /// one of them describes a stack that has just been revised.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
 fn correct(
     replayed: &[(usize, Vec<(usize, ScopeStackOp)>)],
     buffered: &mut [Buffered],
@@ -3223,6 +3223,7 @@ mod tests {
     /// is the one a single pass makes. A window of minified lines is where
     /// that matters: one of them can be the whole of a slice.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_window_cut_into_slices_comes_out_whole() {
         let source = "s = \"\"\"\nstill in the string\n\"\"\"\nx = 1  # note\n".repeat(50);
         let whole = Worker::new().ask(&source, Language::Python, (0, 120), 0);
@@ -3520,6 +3521,7 @@ mod tests {
     /// The whole point: a TypeScript declaration is comments, strings,
     /// keywords, types and functions — not a page of types alone.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn typescript_gets_every_kind_of_colour() {
         let source = "// a comment\nexport function greet(name: string): number {\n  return 42;\n}\n";
         let map = map_of(source, Language::TypeScript, (0, 4));
@@ -3537,6 +3539,7 @@ mod tests {
     /// A `<script>` body is JavaScript because the HTML definition says so —
     /// no injection machinery of ours involved.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn html_colours_the_script_it_embeds() {
         let source = "<p>hi</p>\n<script>\nconst x = \"s\";\n</script>\n";
         let map = map_of(source, Language::Html, (0, 4));
@@ -3557,6 +3560,7 @@ mod tests {
     /// bracket and tries the other. Without that both lines come out the same,
     /// and it is the wrong one.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_definition_may_read_the_same_text_two_ways() {
         if crate::syntax::sublime::without_sublimes_definitions("a_definition_may_read_the_same_text_two_ways") {
             return;
@@ -3806,6 +3810,7 @@ mod tests {
     /// and a page of `invalid.illegal`: inside a block, `a.x {` is a selector
     /// and `color:` is a property, and both are behind one branch point.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn css_tells_a_property_from_a_selector() {
         let source = "@media screen {\n  a.x { color: red; }\n}\n";
         let map = map_of(source, Language::Css, (0, 3));
@@ -3829,6 +3834,7 @@ mod tests {
     /// A window is the lines asked for, and a line outside it answers empty
     /// rather than wrongly.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_window_covers_what_was_asked_for_and_no_less() {
         let source = "fn a() {}\n".repeat(1000);
         let map = map_of(&source, Language::Rust, (500, 520));
@@ -3842,6 +3848,7 @@ mod tests {
     /// a state machine resumed in the wrong place: nothing about the line
     /// itself says it is a string, only the state it was reached in.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_resumed_window_matches_one_read_from_the_top() {
         let mut source = String::from("x = 1\n");
         source.push_str(&"# filler\n".repeat(600));
@@ -3874,6 +3881,7 @@ mod tests {
     /// own checkpoint in the wrong place would colour the far window as if the
     /// text above it were not there.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_long_walk_is_taken_in_bounded_pieces() {
         // A string opened at the top and closed at the bottom: every line
         // between is a string only because of what came thousands of lines
@@ -3927,6 +3935,7 @@ mod tests {
     /// An edit invalidates what is below it and keeps what is above: the cost
     /// of typing on the last line of a long file is not the long file.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn an_edit_keeps_the_checkpoints_above_it() {
         let source = "fn a() {}\n".repeat(2000);
         let mut worker = Worker::new();
@@ -4063,6 +4072,7 @@ mod tests {
     /// the Markdown definition embeds the language its fence names. No
     /// segments, no injection machinery of ours.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn markdown_colours_the_code_it_fences() {
         if crate::syntax::sublime::without_sublimes_definitions("markdown_colours_the_code_it_fences") {
             return;
@@ -4079,6 +4089,7 @@ mod tests {
     /// The checker is given the prose and nothing else: the comment is prose,
     /// the code beside it is not, and the run stops where the comment does.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn prose_runs_cover_the_comment_and_not_the_code() {
         let source = "let x = 1; // a sentence here\n";
         let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, "comment", "");
@@ -4114,6 +4125,7 @@ mod tests {
     /// `skip_scopes` wins over `scopes`, which is the whole of how a markdown
     /// file is checked without its fenced code being checked.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_skipped_scope_is_not_prose_however_it_is_covered() {
         let source = "A paragraph of prose.\n\n```\nlet code = 1;\n```\n";
         let scopes = "text.html.markdown";
@@ -4131,6 +4143,7 @@ mod tests {
     /// Nothing to look for is nothing done: a file nobody is checking pays
     /// for none of this.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn no_scopes_means_no_prose() {
         let source = "// a sentence here\n";
         let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, "", "");
@@ -4144,6 +4157,7 @@ mod tests {
     /// token boundary would be three characters of function name and no
     /// colour at all.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_colour_run_is_the_whole_value() {
         let mut worker = Worker::new();
         worker.color_scopes = crate::user::settings::DEFAULT_COLOR_SCOPES.to_string();
@@ -4171,6 +4185,7 @@ mod tests {
     /// cannot tell them apart and is not asked to: what is not a colour is
     /// thrown out when the text is read.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn what_the_selector_catches_and_is_not_a_colour_is_dropped() {
         let mut worker = Worker::new();
         worker.color_scopes = crate::user::settings::DEFAULT_COLOR_SCOPES.to_string();
@@ -4182,6 +4197,7 @@ mod tests {
     /// Nobody showing swatches means nothing is looked for — the selector is
     /// empty, and the walk does not even ask the scope stack.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn no_scopes_means_no_colours() {
         let source = "a { color: #f80; }\n";
         let map = Worker::new().ask(source, Language::Css, (0, 1), 0);
@@ -4304,6 +4320,7 @@ mod tests {
     /// has to answer with the *innermost* scope at that exact character, not
     /// with the scope of the line or of the file.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_scope_is_reported_where_the_caret_stands() {
         let mut worker = Worker::new();
         let source = "fn main() {\n    let s = \"text\";\n}\n";
@@ -4330,6 +4347,7 @@ mod tests {
 
     /// A key is a key, not a string that happens to sit on the left.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_json_key_reads_as_a_key() {
         let map = map_of("{\n  \"name\": \"value\"\n}\n", Language::Json, (0, 3));
         assert!(has(&map, 1, "meta.mapping.key"), "no key: {:?}", runs(&map, 1));
@@ -4343,6 +4361,7 @@ mod tests {
     /// a push at the same offset, and the stack between them covers no
     /// characters at all.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_table_holds_no_stack_that_nothing_is_drawn_under() {
         // A window part way down, so the walk that rebuilds the parse state
         // has crossed hundreds of lines whose runs are thrown away. Their
@@ -4373,6 +4392,7 @@ mod tests {
     /// a real scheme. The unit tests either side of this one can both pass
     /// while the two halves disagree about what an index means.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_line_of_rust_comes_out_in_more_than_one_colour() {
         if crate::syntax::sublime::without_sublimes_definitions("a_line_of_rust_comes_out_in_more_than_one_colour") {
             return;
@@ -4402,6 +4422,7 @@ mod tests {
 
     /// Tabs and multi-byte characters are columns, not bytes.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn spans_are_character_columns() {
         let map = map_of("let s = \"héllo\";\n", Language::Rust, (0, 1));
         let inside: Vec<&Span> = map
@@ -4478,6 +4499,7 @@ mod tests {
     /// difference between "an HTML page's words are checked" and "we listed
     /// text.html.markdown and thought we had".
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_default_selectors_pick_the_prose_out_of_a_file() {
         let config = crate::user::language_tool::LanguageTool::default();
         let prose = |source: &str, language: Language| -> Vec<String> {

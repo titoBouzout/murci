@@ -77,7 +77,7 @@ fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Look>, act
     // No room in it: what is sent has been taken, or is still here to send on.
     let (tx, rx) = crossbeam_channel::bounded(0);
     let later = later.clone();
-    let task = crate::state::progress::Work::new(format!("Opening {}", asked.file_name().unwrap_or(asked.as_os_str()).to_string_lossy())).passing().start(actions);
+    let task = crate::state::progress::Work::new(format!("Opening {}", asked.file_name().unwrap_or(asked.as_os_str()).to_string_lossy())).start(actions);
     std::thread::spawn(move || {
         let _task = task;
         let real = crate::disk::real(&asked).unwrap_or_else(|_| asked.clone());

@@ -497,7 +497,7 @@ pub fn save_list(path: Option<PathBuf>, list: &[String], fresh: &str) -> Result<
 /// yet, and hand back what was written.
 ///
 /// The text is returned rather than dropped because every write of ours is
-/// marked in `self_writes` by what it holds: the watcher's report of it is
+/// marked in `user_marks` by what it holds: the watcher's report of it is
 /// then recognised as ours and dropped, instead of being read back over the
 /// answer that caused it (the sixth rule).
 pub fn write_user(path: Option<PathBuf>, text: &str) -> Result<String, String> {
@@ -825,24 +825,22 @@ pub fn skipped_files_path() -> Option<PathBuf> {
 }
 
 /// What the language server is asked and how its answers are shown. Watched
-/// like the rest; the editor never writes it.
+/// like the rest, and written back as the settings window moves an answer.
 pub fn lsp_path() -> Option<PathBuf> {
     path_for(lsp::LSP)
 }
 
-/// The argv the Git menu runs. Watched and never written, like `lsp.json`.
+/// The argv the Git menu runs.
 pub fn git_settings_path() -> Option<PathBuf> {
     path_for(git::GIT)
 }
 
-/// What a find-files walk leaves out. Watched and never written, like
-/// `git.json`.
+/// What a find-files walk leaves out.
 pub fn find_settings_path() -> Option<PathBuf> {
     path_for(find::FIND)
 }
 
-/// How a file is laid out, and by what. Watched like the rest, and written
-/// back when the settings window moves one of its answers.
+/// How a file is laid out, and by what.
 pub fn format_settings_path() -> Option<PathBuf> {
     path_for(format::FORMAT)
 }

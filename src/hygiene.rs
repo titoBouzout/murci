@@ -320,3 +320,36 @@ fn a_budget_is_kept_without_timeout() {
     assert!(code == Some(124) && said.contains("one exceeded 1s"), "{code:?} {said}");
     assert!(begun.elapsed() < std::time::Duration::from_secs(15));
 }
+
+/// Whatever is documented is printed, whatever its name is made of.
+#[cfg(unix)]
+#[test]
+fn the_help_list_prints_every_make_target() {
+    let makefile = std::fs::read_to_string(root().join("Makefile")).unwrap();
+    let documented = makefile.lines().filter(|line| line.contains("##") && !line.starts_with(['#', '\t', ' ', '@'])).filter_map(|line| line.split_once(':'));
+    let out = std::process::Command::new("make").arg("help").current_dir(root()).output();
+    // A Mac may come without.
+    let Ok(out) = out else { return };
+    let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+    for (target, _) in documented {
+        assert!(printed.contains(&format!("make {target} ")), "{target} is not on it");
+    }
+}
+
+/// An install in a folder with a space in its name is started by the desktop.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_entry_names_a_folder_with_a_space() {
+    let dir = crate::testing::temp_path("an install");
+    let applications = dir.join("the data");
+    let named = |name: &str, path: &Path| format!("{name}={}", path.display());
+    let made = std::process::Command::new("make")
+        .args(["install-desktop", &named("INSTALL_DIR", &dir), &named("XDG_DATA", &applications)])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let entry = std::fs::read_to_string(applications.join("applications/murci.desktop")).unwrap();
+    assert!(entry.contains(&format!("Exec=\"{}/murci\" %F", dir.display())), "{entry}");
+    assert!(entry.contains(&format!("Icon={}/murci.svg", dir.display())), "{entry}");
+}
