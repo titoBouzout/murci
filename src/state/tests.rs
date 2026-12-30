@@ -3821,6 +3821,31 @@
         }
     }
 
+    /// A file made, opened and renamed in one moment is heard of only as made
+    /// under its last name, and what was typed in it goes there all the same.
+    #[test]
+    fn a_file_renamed_as_soon_as_it_is_made_is_followed() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tab-hasty", &["a"]);
+            shown.toggle("a");
+            shown.until_rows(&["a"]);
+            shown.settle();
+            let root = shown.root.clone();
+            for name in ["one", "three"] {
+                std::fs::write(root.join("a").join(name), name).unwrap();
+            }
+            shown.state.apply(Action::OpenPath(root.join("a/one")), &shown.w);
+            shown.until("opened", |shown| shown.state.docs.values().any(|doc| doc.text == "one"));
+            shown.settle();
+            let view = shown.state.active_tab_id().unwrap();
+            shown.state.apply(Action::Edit { tab: view, op: EditOp::Insert("typed ".into()) }, &shown.w);
+            crate::testing::rename(&root.join("a/one"), &root.join("a/two")).unwrap();
+            shown.until("renamed", |shown| shown.state.docs.values().any(|doc| doc.path == Some(root.join("a/two"))));
+            let doc = shown.state.docs.values().next().unwrap();
+            assert!(doc.text == "typed one" && !doc.gone, "{how:?}");
+        }
+    }
+
     /// A rename made here is known before the disk is looked at, which says it
     /// again and must not say it of what has the old name by then.
     #[test]

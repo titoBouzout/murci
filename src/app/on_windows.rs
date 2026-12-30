@@ -41,7 +41,7 @@ const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Per
 fn follow_appearance() {
     // SAFETY: a plain question.
     let ours = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || {
+    crate::workers::start("on-windows", move || {
         watch(PERSONALIZE, || {
             for window in windows_of(ours) {
                 // SAFETY: nothing goes with the message, and a window that is gone only fails it.

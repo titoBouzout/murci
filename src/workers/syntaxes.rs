@@ -43,9 +43,7 @@ const STOPPED: &str = "stopped";
 
 pub fn run(actions: &Sender<Action>, fs: &FsHandle, dir: PathBuf, source: String) {
     let (actions, fs) = (actions.clone(), fs.clone());
-    std::thread::Builder::new()
-        .name("syntaxes".into())
-        .spawn(move || {
+    crate::workers::start("syntaxes", move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new("Fetching syntax definitions").stopped_at(&cancel).start(&actions);
             let updated = update(&actions, &fs, &dir, &source, &cancel);
@@ -61,8 +59,7 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, dir: PathBuf, source: String
                 stopped,
                 detail,
             });
-        })
-        .expect("spawn syntaxes thread");
+        });
 }
 
 fn say(actions: &Sender<Action>, line: impl Into<String>) {

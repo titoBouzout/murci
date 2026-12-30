@@ -160,7 +160,7 @@ impl AppState {
             return;
         }
         let (text, version, tab_width, tx) = (doc.text.clone(), doc.version, self.tab_width(doc), w.actions.clone());
-        std::thread::spawn(move || {
+        crate::workers::start("folding", move || {
             let _task = progress::Work::new("Finding the blocks to fold").start(&tx);
             let _ = tx.send(Action::LevelFound { tab, version, level, blocks: fold::at_level(&text, tab_width, level) });
         });

@@ -69,9 +69,7 @@ impl GlyphsHandle {
 
 pub fn spawn(actions: Sender<Action>) -> GlyphsHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::Builder::new()
-        .name("glyphs-worker".into())
-        .spawn(move || {
+    crate::workers::start("glyphs-worker", move || {
             // Made on the first question, not at startup: it enumerates the
             // system's fonts, and a session may never ask one.
             let system = std::cell::OnceCell::new();
@@ -80,8 +78,7 @@ pub fn spawn(actions: Sender<Action>) -> GlyphsHandle {
                     .get_or_init(egui_system_font_provider::SystemFontProvider::new)
                     .font_for(request)
             });
-        })
-        .expect("spawn glyphs worker");
+        });
     GlyphsHandle { tx }
 }
 

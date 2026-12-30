@@ -91,10 +91,7 @@ impl Listing {
 /// Start a listing of `roots`. It ends, and is freed, when the sender goes.
 pub fn spawn(actions: Sender<Action>, roots: Vec<PathBuf>, ignore: Vec<String>) -> Sender<Ask> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::Builder::new()
-        .name("anything".into())
-        .spawn(move || run(rx, actions, roots, ignore))
-        .expect("spawn the anything worker");
+    crate::workers::start("anything", move || run(rx, actions, roots, ignore));
     tx
 }
 

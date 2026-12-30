@@ -1272,10 +1272,7 @@ pub fn spawn(actions: Sender<Action>) -> LspHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
     let self_tx = tx.clone();
     let registry = Registry::from_env();
-    std::thread::Builder::new()
-        .name("lsp-supervisor".into())
-        .spawn(move || run(rx, self_tx, actions, registry))
-        .expect("spawn lsp supervisor");
+    crate::workers::start("lsp-supervisor", move || run(rx, self_tx, actions, registry));
     LspHandle { tx }
 }
 

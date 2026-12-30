@@ -19,6 +19,8 @@ mod server;
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -65,6 +67,9 @@ enum Message {
 #[derive(Clone)]
 pub struct ProseHandle {
     tx: Sender<Message>,
+    /// How many of these messages ask for the server to end and are not read
+    /// yet: one that is starting gives up for them.
+    enders: Arc<AtomicUsize>,
 }
 
 impl ProseHandle {
@@ -78,7 +83,12 @@ impl ProseHandle {
     }
 
     pub fn stop(&self) {
-        let _ = self.tx.send(Message::Stop);
+        self.end(Message::Stop);
+    }
+
+    fn end(&self, message: Message) {
+        self.enders.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(message);
     }
 
     /// Wait for the server started here to end. None is started until what
@@ -86,7 +96,7 @@ impl ProseHandle {
     pub fn release(&self) -> Sender<()> {
         let (stopped, gone) = crossbeam_channel::bounded(1);
         let (held, until) = crossbeam_channel::bounded(1);
-        let _ = self.tx.send(Message::Release { stopped, until });
+        self.end(Message::Release { stopped, until });
         // Nothing is ever sent: it ends when the worker lets go of its end.
         let _ = gone.recv();
         held
@@ -94,27 +104,26 @@ impl ProseHandle {
 
     /// Delete what was installed.
     pub fn uninstall(&self) {
-        let _ = self.tx.send(Message::Uninstall);
+        self.end(Message::Uninstall);
     }
 }
 
 pub fn spawn(actions: Sender<Action>) -> ProseHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::Builder::new()
-        .name("languagetool".into())
-        .spawn(move || run(rx, actions))
-        .expect("spawn languagetool worker");
-    ProseHandle { tx }
+    let enders = Arc::<AtomicUsize>::default();
+    let asked = enders.clone();
+    crate::workers::start("languagetool", move || run(rx, actions, asked));
+    ProseHandle { tx, enders }
 }
 
-fn run(rx: Receiver<Message>, actions: Sender<Action>) {
+fn run(rx: Receiver<Message>, actions: Sender<Action>, enders: Arc<AtomicUsize>) {
     // One entry per document, newest text wins: work that arrives while a
     // check is waiting replaces it rather than queueing behind it.
     let mut waiting: HashMap<DocId, (Instant, Box<Check>)> = HashMap::new();
     // What the server last failed with, so a server that is not running is
     // reported once rather than every time the user scrolls.
     let mut reported: Option<String> = None;
-    let mut local = server::Local::at(server::folder());
+    let mut local = server::Local::at(server::folder(), enders.clone());
     // Said when it changes: the status line offers to install it.
     let mut missing = false;
     let mut look = |local: &server::Local| {
@@ -138,6 +147,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Some(left) => rx.recv_timeout(left),
             None => rx.recv().map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected),
         };
+        if matches!(next, Ok(Message::Stop | Message::Release { .. } | Message::Uninstall)) {
+            enders.fetch_sub(1, Ordering::Relaxed);
+        }
         match next {
             Ok(Message::Check(check)) => {
                 let due = Instant::now() + Duration::from_millis(check.config.delay_ms);

@@ -64,7 +64,7 @@ fn ask(shell: &Path, patience: Duration) -> Option<OsString> {
     let (tell, heard) = std::sync::mpsc::channel();
     // Left to itself when the time is up: something the files started may hold
     // the pipe for as long as it runs.
-    std::thread::spawn(move || {
+    crate::workers::start("login", move || {
         let mut said = [0; 4096];
         while let Ok(read @ 1..) = out.read(&mut said) {
             if tell.send(said[..read].to_vec()).is_err() {

@@ -76,7 +76,7 @@ impl AppState {
         }
         self.user_reads.insert(kind, UserReading { held: self.held(kind), again: false });
         let tx = w.actions.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the settings").passing().start(&tx);
+        crate::workers::start("preferences", move || { let _task = crate::state::progress::Work::new("Reading the settings").passing().start(&tx);
             // A read that panics must still answer, or that file would never be
             // read again.
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last.again())).ok().map(Box::new);
@@ -341,7 +341,7 @@ impl AppState {
         self.scheme_loading = true;
         let tx = w.actions.clone();
         let last = self.scheme.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Reading the color scheme").passing().start(&tx);
+        crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Reading the color scheme").passing().start(&tx);
             if let Some((was, file)) = flush {
                 match file.save(&was) {
                     Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
@@ -926,7 +926,7 @@ impl AppState {
         }
         self.icon_drawing = true;
         let tx = w.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Drawing the icon").passing().start(&tx);
+        crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Drawing the icon").passing().start(&tx);
             let _ = tx.send(Action::IconDrawn { plate, icon: crate::ui::icon::app_icon(plate) });
             if let Err(err) = crate::user::save_icon(plate) {
                 task.fail(format!("icon: {err}"));
@@ -1106,7 +1106,7 @@ impl AppState {
     pub(super) fn open_user_file(&mut self, name: &'static str, w: &Workers) {
                 // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
+                crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
                     let _ = tx.send(match crate::user::ensure_file(name) {
                         Ok(path) => Action::OpenPath(path),
                         Err(err) => return task.fail(err),
@@ -1118,7 +1118,7 @@ impl AppState {
                 // Show the tree straight away; the folder arrives as an action.
                 self.show_sidebar();
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
+                crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Opening the user folder").start(&tx);
                     let _ = tx.send(match crate::user::ensure() {
                         Ok(dir) => Action::AddTreeRoot(dir),
                         Err(err) => return task.fail(err),
@@ -1157,7 +1157,7 @@ impl AppState {
                 //
                 // The removals touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Restoring the default settings").start(&tx);
+                crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Restoring the default settings").start(&tx);
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just removed.
@@ -1173,7 +1173,7 @@ impl AppState {
 
     pub(super) fn acknowledgements(&mut self, w: &Workers) {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Gathering the acknowledgements").start(&tx);
+                crate::workers::start("preferences", move || { let _task = crate::state::progress::Work::new("Gathering the acknowledgements").start(&tx);
                     let _ = tx.send(Action::ShowText {
                         label: "Acknowledgements".to_string(),
                         text: crate::user::color_scheme::acknowledgements(),

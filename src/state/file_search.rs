@@ -598,7 +598,7 @@ impl AppState {
             return;
         }
         let (text, editor, version, actions) = (doc.text.clone(), editor.clone(), doc.version, w.actions.clone());
-        std::thread::spawn(move || {
+        crate::workers::start("file-search", move || {
             let _task = progress::Work::new("Finding text").start(&actions);
             if let Some(found) = find(&text, &editor) {
                 let _ = actions.send(Action::CaretsFound { view, version, was: editor.carets().to_vec(), found });

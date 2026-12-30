@@ -106,7 +106,7 @@ pub fn open_many_files() {
 /// Keyboard ones, under Text Replacements.
 pub fn read_replacements(actions: Sender<Action>) {
     // The preferences are kept by another program, which may take its time.
-    std::thread::spawn(move || {
+    crate::workers::start("on-macos", move || {
         let _ = actions.send(Action::TextReplacements(replacements()));
     });
 }
@@ -135,7 +135,7 @@ pub fn take_files(actions: Sender<Action>) {
     winit::platform::macos::set_open_handler(move |paths| {
         let actions = actions.clone();
         // It looks at the disk, and this is the thread of the windows.
-        std::thread::spawn(move || {
+        crate::workers::start("on-macos", move || {
             let launch = Launch { named: paths.into_iter().map(Named::of).collect(), ..Default::default() };
             let _ = actions.send(Action::Launched { launch: Box::new(launch), held: None });
         });

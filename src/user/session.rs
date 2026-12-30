@@ -768,7 +768,7 @@ impl Session {
             .cloned()
             .collect();
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::spawn(move || {
+        crate::workers::start("session", move || {
             for dir in named {
                 if !dir.is_dir() && tx.send(dir).is_err() {
                     return;

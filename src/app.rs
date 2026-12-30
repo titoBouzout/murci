@@ -216,7 +216,7 @@ impl App {
         // frame or the reads of those files for, and whichever arrives second
         // is where they meet (`AppState::adopt_saved_highlights`).
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the colors of the last session").passing().start(&tx);
+        crate::workers::start("app", move || { let _task = crate::state::progress::Work::new("Reading the colors of the last session").passing().start(&tx);
             let store = crate::user::highlights::Store::load();
             let _ = tx.send(Action::RestoreHighlights(Box::new(store)));
         });
@@ -228,7 +228,7 @@ impl App {
         // Then the folders of the user folder, on a thread of its own, so the
         // watches on them hold. No file is written: the answers are built in.
         let tx = app.workers.actions.clone();
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Making the user folder").passing().start(&tx); match crate::user::create_missing() {
+        crate::workers::start("app", move || { let mut task = crate::state::progress::Work::new("Making the user folder").passing().start(&tx); match crate::user::create_missing() {
             Ok(true) => {
                 let _ = tx.send(Action::UserFoldersMade);
             }
@@ -529,7 +529,7 @@ fn write_what_paused(ctx: &egui::Context, state: &mut AppState, workers: &Worker
             Ok(session) => {
                 let tx = workers.actions.clone();
                 let session = named(*session);
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
+                crate::workers::start("app", move || { let mut task = crate::state::progress::Work::new("Saving the session").passing().start(&tx);
                     let written = session.journal();
                     if let Err(err) = &written {
                         task.fail(format!("session: {err}"));

@@ -20,7 +20,7 @@ pub fn text(text: Rope) {
     if text.len_bytes() < LONG {
         return;
     }
-    std::thread::spawn(move || {
+    crate::workers::start("release", move || {
         std::thread::sleep(OTHERS);
         drop(text);
         trim();

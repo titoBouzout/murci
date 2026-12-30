@@ -2913,7 +2913,7 @@ fn welcome(
     logs.insert(key.clone(), (spec_command.clone(), written.clone()));
     if let Some(stderr) = child.stderr.take() {
         let tail = Arc::clone(&written.stderr);
-        std::thread::spawn(move || {
+        crate::workers::start("supervisor", move || {
             let mut sink = BufReader::new(stderr);
             let mut buf = [0u8; 4096];
             while let Ok(n) = sink.read(&mut buf) {

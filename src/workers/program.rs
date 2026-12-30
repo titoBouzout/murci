@@ -373,11 +373,11 @@ pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: 
     for stream in streams.into_iter().flatten() {
         let tx = tx.clone();
         // Nobody left to tell: what it left running still talks.
-        std::thread::spawn(move || lines(stream, |line| _ = tx.send(line)));
+        crate::workers::start("program", move || lines(stream, |line| _ = tx.send(line)));
     }
     drop(tx);
     let ended = std::thread::scope(|scope| {
-        let waiter = scope.spawn(|| wait(&mut child, cancel));
+        let waiter = std::thread::Builder::new().spawn_scoped(scope, || wait(&mut child, cancel))?;
         let mut over: Option<Instant> = None;
         loop {
             match said.recv_timeout(TICK) {
@@ -390,7 +390,12 @@ pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: 
                 break;
             }
         }
-        waiter.join().unwrap_or_else(|_| Err(std::io::Error::other("it could not be waited for")))
+        Ok(waiter.join().unwrap_or_else(|_| Err(std::io::Error::other("it could not be waited for"))))
+    });
+    // Not waited for by anybody: it does not go on by itself.
+    let ended = ended.unwrap_or_else(|why: std::io::Error| {
+        child.kill_all();
+        child.wait().and(Err(why))
     });
     match ended {
         _ if cancel.load(Ordering::Relaxed) => Err("stopped".to_string()),
@@ -403,6 +408,24 @@ pub fn run(argv: &[&str], env: &[(String, String)], dir: Option<&Path>, cancel: 
 #[cfg(unix)]
 fn process_id(id: u32) -> Option<rustix::process::Pid> {
     i32::try_from(id).ok().and_then(rustix::process::Pid::from_raw)
+}
+
+/// Read what a program says, on a thread for each of its pipes, so that neither
+/// fills and holds it. One nobody can read is ended.
+pub fn readers<T: Send + 'static>(child: &mut Running, read: impl Fn(Box<dyn Read + Send>) -> T + Clone + Send + 'static) -> std::io::Result<Vec<std::thread::JoinHandle<T>>> {
+    let pipes = [
+        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
+    ];
+    let begin = |pipe| {
+        let read = read.clone();
+        std::thread::Builder::new().spawn(move || read(pipe))
+    };
+    let readers: std::io::Result<Vec<_>> = pipes.into_iter().flatten().map(begin).collect();
+    readers.or_else(|why| {
+        child.kill_all();
+        child.wait().and(Err(why))
+    })
 }
 
 /// Wait for what a program said to be read, once it has ended, and not once

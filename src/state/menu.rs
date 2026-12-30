@@ -56,7 +56,7 @@ impl AppState {
             && let Some(Action::GitRun { op, paths, .. }) = Command::Git(Op::Status).to_action_for(self, &target)
         {
             let tx = w.actions.clone();
-            std::thread::spawn(move || {
+            crate::workers::start("menu", move || {
                 let _task = progress::Work::new("Looking for the repository").passing().start(&tx);
                 let _ = tx.send(Action::MenuRepos { request, repos: crate::git::places(&op, &paths) });
             });

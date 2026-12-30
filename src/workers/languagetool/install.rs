@@ -50,9 +50,7 @@ fn java_url(external: &External) -> Result<String, String> {
 
 pub fn run(actions: &Sender<Action>, fs: &FsHandle, prose: &ProseHandle, external: &Arc<External>) {
     let (actions, fs, prose, external) = (actions.clone(), fs.clone(), prose.clone(), external.clone());
-    std::thread::Builder::new()
-        .name("install".into())
-        .spawn(move || {
+    crate::workers::start("install", move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new("Installing LanguageTool").stopped_at(&cancel).start(&actions);
             let mut held = None;
@@ -72,8 +70,7 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, prose: &ProseHandle, externa
                 stopped: done.is_err() && cancel.load(Ordering::Relaxed),
                 detail: done.err().unwrap_or_default(),
             });
-        })
-        .expect("spawn install thread");
+        });
 }
 
 /// `let_go` is asked to stop the one that runs, where that is in the way.
@@ -199,7 +196,7 @@ mod tests {
         std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
         install(folder.clone(), &External::default(), &crate::workers::Workers::new().0.fs, || panic!("nothing runs"), &AtomicBool::new(false)).unwrap();
         let (actions, _heard) = crossbeam_channel::unbounded();
-        let mut local = Local::at(Some(folder.clone()));
+        let mut local = Local::at(Some(folder.clone()), Default::default());
         // Killed under us in between, and started again.
         for _ in 0..2 {
             assert_it_finds_the_mistakes(|check| local.ask(&actions, |server, wait| ask(check, server, wait)));

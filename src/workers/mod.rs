@@ -25,6 +25,7 @@ pub mod program;
 pub mod project;
 #[cfg(target_os = "linux")]
 pub mod scope;
+mod start;
 pub mod syntaxes;
 pub mod writes;
 
@@ -33,6 +34,7 @@ use std::sync::{Arc, OnceLock};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::state::action::Action;
+pub use start::{at_once, start};
 
 /// Handles to every background thread. Requests are fire-and-forget; replies
 /// arrive as `Action`s on a single channel, drained at the top of each frame.
@@ -87,7 +89,7 @@ fn crossing() -> (Sender<Action>, Receiver<Action>, Arc<OnceLock<egui::Context>>
         let (tx, rx) = crossbeam_channel::unbounded::<Action>();
         let (out, inbox) = crossbeam_channel::unbounded::<Action>();
         let wake: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
-        std::thread::spawn({
+        crate::workers::start("workers", {
             let wake = wake.clone();
             move || {
                 while let Ok(action) = rx.recv() {
@@ -114,6 +116,7 @@ fn crossing() -> (Sender<Action>, Receiver<Action>, Arc<OnceLock<egui::Context>>
 impl Workers {
     pub fn new() -> (Workers, Receiver<Action>) {
         let (tx, inbox, wake) = crossing();
+        start::prepare(&tx);
         let desktops = desktops::spawn(tx.clone());
         let workers = Workers {
             administrator: fs::write_as_administrator,

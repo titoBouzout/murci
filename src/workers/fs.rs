@@ -30,7 +30,7 @@ use crate::user::find::Limits;
 use crate::state::needle::{Matching, Place};
 use crate::state::shelf::{Match, Reach};
 use crate::workers::anything::SAY_EVERY;
-use crate::workers::check::Checker;
+use crate::workers::check::{Checker, Id};
 use crate::workers::delete;
 use crate::disk::is_one;
 use crate::workers::disks::Disks;
@@ -559,14 +559,8 @@ fn spawn_with(actions: Sender<Action>, run_tree: Run) -> FsHandle {
     let (io, io_rx) = crossbeam_channel::unbounded();
     let trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree, turns.clone());
     let ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io, turns);
-    std::thread::Builder::new()
-        .name("fs-tree".into())
-        .spawn(move || route_tree(tree_rx, trees, Disks::now))
-        .expect("spawn fs tree router");
-    std::thread::Builder::new()
-        .name("fs-io".into())
-        .spawn(move || route_io(io_rx, ios, Disks::now))
-        .expect("spawn fs io router");
+    crate::workers::start("fs-tree", move || route_tree(tree_rx, trees, Disks::now));
+    crate::workers::start("fs-io", move || route_io(io_rx, ios, Disks::now));
     FsHandle { tree, io }
 }
 
@@ -680,10 +674,7 @@ impl Lanes {
             let (tx, rx) = crossbeam_channel::unbounded();
             let load = Load::default();
             let (actions, taken) = (actions.clone(), load.clone());
-            std::thread::Builder::new()
-                .name(name.into())
-                .spawn(move || run(rx, actions, taken, turn))
-                .expect("spawn a disk's worker");
+            crate::workers::start(name, move || run(rx, actions, taken, turn));
             Lane { tx, load, told: false }
         });
         lane.load.add(|| work.start(actions));
@@ -856,13 +847,13 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                 // pressed for it: none of them waits for another.
                 FsRequest::Resolve { specs, bases, extensions } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || { let _task = Work::new("Looking for the file under the cursor").start(&actions);
+                    crate::workers::start("fs", move || { let _task = Work::new("Looking for the file under the cursor").start(&actions);
                         let _ = actions.send(resolved(specs, &bases, &extensions));
                     });
                 }
                 FsRequest::Companion { from, candidates } => {
                     let actions = lanes.actions.clone();
-                    std::thread::spawn(move || { let _task = Work::new("Looking for the companion file").start(&actions);
+                    crate::workers::start("fs", move || { let _task = Work::new("Looking for the companion file").start(&actions);
                         let found = candidates.into_iter().find(|path| path.is_file());
                         let _ = actions.send(Action::CompanionFound { from, found });
                     });
@@ -973,9 +964,33 @@ struct Interest {
     files: HashSet<PathBuf>,
     /// Every folder watched, whole or not.
     watched: HashSet<PathBuf>,
+    /// Which file each of `files` is. One made and renamed in a moment is only
+    /// heard of as made, under its last name.
+    known: HashMap<PathBuf, Id>,
 }
 
 impl Interest {
+    /// Which files these are, with what is `known` already.
+    fn knowing(mut self, known: &HashMap<PathBuf, Id>) -> Interest {
+        let id_of = |path: &PathBuf| known.get(path).copied().or_else(|| crate::workers::check::id_of(path));
+        self.known = self.files.iter().filter_map(|path| Some((path.clone(), id_of(path)?))).collect();
+        self
+    }
+
+    /// The files followed that went, and are what was just made by another name.
+    /// Asks the disk of no more than what is followed until one of them went.
+    fn renamed_unheard(&self, made: &[&Path], heard: &[(&Path, &Path)]) -> Vec<(PathBuf, PathBuf)> {
+        if made.is_empty() {
+            return Vec::new();
+        }
+        let is_gone = |path: &Path| !heard.iter().any(|(from, _)| *from == path) && !path.exists();
+        let gone: HashMap<Id, &PathBuf> = self.known.iter().filter(|(path, _)| is_gone(path)).map(|(path, id)| (*id, path)).collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        made.iter().filter_map(|to| Some(((*gone.get(&crate::workers::check::id_of(to)?)?).clone(), to.to_path_buf()))).collect()
+    }
+
     fn wants(&self, path: &Path) -> bool {
         // A folder the tree shows: anything appearing in it, going from it or
         // renamed inside it is a row that has to change, open or not.
@@ -1171,7 +1186,15 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                     }
                     named.push((event, now));
                 }
-                let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+                let mut wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+                let made: Vec<&Path> = events
+                    .iter()
+                    .filter(|event| matches!(touches(&event.event.kind), Some((Touch::Created, _))))
+                    .flat_map(|event| event.event.paths.iter().map(PathBuf::as_path))
+                    .collect();
+                for (from, to) in wanted.renamed_unheard(&made, &moves) {
+                    let _ = watch_actions.send(Action::PathMoved { from, to });
+                }
                 let mut touched: BTreeMap<PathBuf, Touch> = BTreeMap::new();
                 for (event, now_named) in &named {
                     let Some(touches) = touches(&event.event.kind) else { continue };
@@ -1185,6 +1208,12 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                         let now = if n == last { touches.1 } else { touches.0 };
                         let first = touched.get(now_named).copied();
                         touched.insert(now_named.clone(), first.map_or(now, |first| both(first, now)));
+                    }
+                }
+                // One written again whole is another file by the same name.
+                for path in touched.keys().filter(|path| wanted.files.contains(*path)).cloned().collect::<Vec<_>>() {
+                    if let Some(id) = crate::workers::check::id_of(&path) {
+                        wanted.known.insert(path, id);
                     }
                 }
                 if !touched.is_empty() {
@@ -1257,6 +1286,17 @@ fn list_waits(looks: Receiver<Receiver<()>>, actions: &Sender<Action>) {
     }
 }
 
+/// Tell the watcher what is wanted now. A checker knows by itself which file is
+/// which. The disk is asked while nobody waits for the lock.
+fn declare(interest: &Mutex<Interest>, watches: &Watches, is_watched: bool) {
+    let mut wanted = watches.interest();
+    if is_watched {
+        let known = interest.lock().unwrap_or_else(|e| e.into_inner()).known.clone();
+        wanted = wanted.knowing(&known);
+    }
+    *interest.lock().unwrap_or_else(|e| e.into_inner()) = wanted;
+}
+
 /// With a `checker` that is not told where, nothing is watched: it looks, between
 /// one request and the next. So it is on Windows, on a disk other machines write
 /// on, which no system tells of, and where there are no watches left to take. On this thread, so that a folder has been looked at by the time the
@@ -1290,7 +1330,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     let looks = looks.get_or_insert_with(|| {
                         let (looks, begun) = crossbeam_channel::unbounded();
                         let actions = actions.clone();
-                        std::thread::spawn(move || list_waits(begun, &actions));
+                        crate::workers::start("fs", move || list_waits(begun, &actions));
                         looks
                     });
                     check(checker, &wanted, &mut row, looks, &actions, &turn);
@@ -1323,7 +1363,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                         watches.declare_repos(&dirs);
                     }
                     watches.declare(scope, dirs, files);
-                    *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
+                    declare(&interest, &watches, checker.is_none());
                 }
                 FsRequest::Check => {
                     checker.get_or_insert_default().look_by_itself();
@@ -1393,7 +1433,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 let _turn = take(&turn);
                 watches.declare_repos(&dirs);
             }
-            *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
+            declare(&interest, &watches, checker.is_none());
         }
         for dir in heads {
             let branch = {
@@ -1692,7 +1732,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     // must not delay directory listings or file opens, and one
                     // waiting to be told whether to go on must not hold up a save.
                     let actions = actions.clone();
-                    std::thread::spawn(move || search(*request, actions));
+                    crate::workers::start("fs", move || search(*request, actions));
                 }
                 FsRequest::FindFiles {
                     roots,
@@ -1707,7 +1747,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                     // the walk is bounded by the tree, and the tree is the
                     // user's.
                     let actions = actions.clone();
-                    std::thread::spawn(move || {
+                    crate::workers::start("fs", move || {
                         find_files(&roots, &query, mode, case, &ignore, generation, &asked, actions)
                     });
                 }
@@ -1844,7 +1884,7 @@ pub type WriteAsAdministrator = fn(&Sender<Action>, u64, PathBuf, Rope, Option<c
 /// its own: the system asks for that first, and no other save may wait for it.
 pub fn write_as_administrator(actions: &Sender<Action>, save: u64, path: PathBuf, text: Rope, encoding: Option<crate::state::encoding::Enc>) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("fs", move || {
         let is_new = !path.exists();
         let written = encoded(&text, encoding).and_then(|bytes| {
             let staged = crate::disk::aside(|out| match &bytes {
@@ -1973,9 +2013,7 @@ impl Bulk {
         let rows = actions.clone();
         let pending: Arc<Mutex<VecDeque<Vec<PathBuf>>>> = Default::default();
         let done = pending.clone();
-        std::thread::Builder::new()
-            .name("fs-bulk".into())
-            .spawn(move || {
+        crate::workers::start("fs-bulk", move || {
                 if let Some((arrivals, disks)) = arrivals {
                     // One that is gone says no more, and has nothing left to do.
                     for () in arrivals.iter().take(disks) {}
@@ -1985,8 +2023,7 @@ impl Bulk {
                     bulk(req, task, cancel, &actions, &turns);
                     done.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 }
-            })
-            .expect("spawn fs bulk worker");
+            });
         Bulk { tx, pending, actions: rows }
     }
 
@@ -2675,17 +2712,8 @@ fn read_in_parts(file: &std::fs::File, long: u64) -> std::io::Result<Rope> {
     }
     // The last reads to wherever the file ends by then.
     let ends = starts[1..].iter().copied().chain([u64::MAX]);
-    let read: Vec<std::io::Result<Rope>> = std::thread::scope(|scope| {
-        let readers: Vec<_> = starts
-            .iter()
-            .zip(ends)
-            .map(|(&at, end)| {
-                let part = Part { file, at, end };
-                scope.spawn(move || Rope::from_reader(std::io::BufReader::with_capacity(256 * 1024, part)))
-            })
-            .collect();
-        readers.into_iter().map(|reader| reader.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-    });
+    let parts: Vec<(u64, u64)> = starts.iter().copied().zip(ends).collect();
+    let read = crate::workers::at_once(&parts, |&(at, end)| Rope::from_reader(std::io::BufReader::with_capacity(256 * 1024, Part { file, at, end })));
     let mut whole = Rope::new();
     for part in read {
         match part {
@@ -2789,19 +2817,9 @@ pub(crate) fn mark_rope(text: &Rope) -> u64 {
     }
     let blocks = long.div_ceil(MARK_BYTES);
     let each = blocks.div_ceil(threads());
-    let marks: Vec<u64> = std::thread::scope(|scope| {
-        let hashers: Vec<_> = (0..blocks)
-            .step_by(each)
-            .map(|first| {
-                let run = first..blocks.min(first + each);
-                scope.spawn(move || run.map(|block| mark_block(text, block * MARK_BYTES)).collect::<Vec<_>>())
-            })
-            .collect();
-        hashers
-            .into_iter()
-            .flat_map(|hasher| hasher.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
-    });
+    let runs: Vec<_> = (0..blocks).step_by(each).map(|first| first..blocks.min(first + each)).collect();
+    let marks = crate::workers::at_once(&runs, |run| run.clone().map(|block| mark_block(text, block * MARK_BYTES)).collect::<Vec<_>>());
+    let marks: Vec<u64> = marks.into_iter().flatten().collect();
     let mut whole = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&marks, &mut whole);
     std::hash::Hasher::finish(&whole)
@@ -3185,7 +3203,7 @@ fn search(search: Search, actions: Sender<Action>) {
     std::thread::scope(|scope| {
         let (named, names) = crossbeam_channel::bounded::<(usize, PathBuf)>(readers * 16);
         let (told, answers) = crossbeam_channel::bounded::<(usize, Looked)>(readers * 16);
-        scope.spawn({
+        let walker = std::thread::Builder::new().spawn_scoped(scope, {
             let (roots, ignore, include, only, current, unlisted) = (&roots, &ignore, &include, &only, &current, &unlisted);
             move || {
                 if let Some(only) = only {
@@ -3226,10 +3244,10 @@ fn search(search: Search, actions: Sender<Action>) {
                 }
             }
         });
-        for _ in 0..readers {
+        let reader = |_| {
             let (names, told) = (names.clone(), told.clone());
             let (pattern, open, current) = (&pattern, &open, &current);
-            scope.spawn(move || {
+            std::thread::Builder::new().spawn_scoped(scope, move || {
                 for (at, path) in names {
                     let look = || match without {
                         true => look_without(&path, open.get(&path), pattern),
@@ -3239,10 +3257,17 @@ fn search(search: Search, actions: Sender<Action>) {
                         return;
                     }
                 }
-            });
-        }
+            })
+        };
+        // Fewer read as well, and one is enough.
+        let reading = (0..readers).map(reader).reduce(std::io::Result::or);
         // Only the threads hold their ends now, so each stops with the next.
         drop((names, told));
+        if let Err(why) = walker.and(reading.unwrap_or_else(|| Err(std::io::ErrorKind::WouldBlock.into()))) {
+            listed().fail(format!("Not searched: {why}"));
+            send(Vec::new(), LeftOut::default(), true);
+            return;
+        }
 
         let mut task = listed();
         let mut early: std::collections::HashMap<usize, Looked> = Default::default();

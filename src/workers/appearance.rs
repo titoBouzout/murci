@@ -20,7 +20,7 @@ const TEXT_SCALE: &str = "text-scaling-factor";
 /// With `has_text_scale` how large it has text drawn too, which on X11 is in
 /// the scale of the screen already.
 pub fn follow(actions: Sender<Action>, has_text_scale: bool) {
-    std::thread::spawn(move || {
+    crate::workers::start("appearance", move || {
         if let Err(err) = listen(&actions, has_text_scale) {
             eprintln!("appearance: {err}");
         }

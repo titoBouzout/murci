@@ -86,7 +86,7 @@ impl System for Silent {
 
 pub fn spawn(actions: Sender<Action>) -> DesktopsHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::spawn(move || {
+    crate::workers::start("desktops", move || {
         let connect = |actions: &Sender<Action>| -> Box<dyn System> {
             #[cfg(target_os = "linux")]
             match x11::Desktops::connect(actions.clone()) {

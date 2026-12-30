@@ -8,12 +8,14 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
-use crate::state::progress::Work;
+use crate::state::progress::{Ended, Work};
 use crate::workers::program::{self, Running};
 
 /// Where Java and LanguageTool are, below the folder of the install.
@@ -49,11 +51,15 @@ pub struct Local {
     running: Option<Server>,
     /// How many have ended by themselves since one last answered.
     lost: u32,
+    /// The user stopped it as it started: none is started until it is asked for.
+    is_unwanted: bool,
+    /// How many are waiting for it to end, whoever they are.
+    enders: Arc<AtomicUsize>,
 }
 
 impl Local {
-    pub fn at(folder: Option<PathBuf>) -> Local {
-        Local { folder, running: None, lost: 0 }
+    pub fn at(folder: Option<PathBuf>, enders: Arc<AtomicUsize>) -> Local {
+        Local { folder, running: None, lost: 0, is_unwanted: false, enders }
     }
 
     fn java(&self) -> Option<PathBuf> {
@@ -95,18 +101,31 @@ impl Local {
         }
     }
 
-    fn start(&self, actions: &Sender<Action>) -> Result<Server, String> {
+    fn start(&mut self, actions: &Sender<Action>) -> Result<Server, String> {
         let (Some(folder), Some(java)) = (&self.folder, self.java()) else {
             return Err("LanguageTool is not installed".into());
         };
-        let mut task = Work::new("Starting LanguageTool").passing().start(actions);
-        Server::start(&java, &folder.join(TOOL)).inspect_err(|why| task.failed(why.clone()))
+        if self.is_unwanted {
+            return Err("LanguageTool was stopped; turn Language Tool off and on to start it".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut task = Work::new("Starting LanguageTool").passing().stopped_at(&cancel).start(actions);
+        let is_over = || cancel.load(Ordering::Relaxed) || self.enders.load(Ordering::Relaxed) > 0;
+        let started = Server::start(&java, &folder.join(TOOL), is_over);
+        self.is_unwanted = cancel.load(Ordering::Relaxed);
+        match &started {
+            Err(_) if is_over() => task.finish(Ended::Stopped),
+            Err(why) => task.failed(why.clone()),
+            Ok(_) => {}
+        }
+        started
     }
 
     /// End it, and forgive it what it did. The next text starts it again.
     pub fn stop(&mut self) {
         self.running = None;
         self.lost = 0;
+        self.is_unwanted = false;
     }
 
     #[cfg(test)]
@@ -135,7 +154,7 @@ struct Server {
 }
 
 impl Server {
-    fn start(java: &Path, tool: &Path) -> Result<Server, String> {
+    fn start(java: &Path, tool: &Path, is_over: impl Fn() -> bool) -> Result<Server, String> {
         let port = free_port().map_err(|err| err.to_string())?;
         let mut command = program::quiet(java);
         command
@@ -151,12 +170,15 @@ impl Server {
         let errors = child.stderr.take();
         let mut server = Server { child, port };
         // Read to its end whatever it says: a full pipe would stop it.
-        let said = std::thread::spawn(move || errors.map(last_said).unwrap_or_default());
+        let said = std::thread::Builder::new().spawn(move || errors.map(last_said).unwrap_or_default()).map_err(|err| err.to_string())?;
         let since = Instant::now();
         while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
             if server.has_ended() {
                 let said = said.join().unwrap_or_default();
                 return Err(format!("LanguageTool did not start: {said}"));
+            }
+            if is_over() {
+                return Err("LanguageTool was stopped as it started".into());
             }
             if since.elapsed() > PATIENCE {
                 return Err("LanguageTool takes too long to start".into());
@@ -227,7 +249,7 @@ mod tests {
     #[test]
     fn what_is_not_installed_is_not_started() {
         let (actions, heard) = crossbeam_channel::unbounded();
-        let mut local = Local::at(Some(crate::testing::temp_path("no-languagetool")));
+        let mut local = Local::at(Some(crate::testing::temp_path("no-languagetool")), Default::default());
         assert!(!local.is_installed());
         assert!(local.ask(&actions, |_, _| Ok(())).unwrap_err().contains("not installed"));
         assert!(local.uninstall().unwrap_err().contains("not installed"));
@@ -239,5 +261,43 @@ mod tests {
         let trace = "WARNING: x\nException in thread \"main\" java.lang.Error: no\n\tat a.b(C.java)\n\n";
         assert_eq!(last_said(trace.as_bytes()), "Exception in thread \"main\" java.lang.Error: no");
         assert_eq!(last_said("".as_bytes()), "");
+    }
+
+    /// One that never answers is stopped by its row, and then not started by the
+    /// next word typed; or by whoever is waiting for it to end.
+    #[cfg(unix)]
+    #[test]
+    fn one_that_is_starting_can_be_stopped() {
+        use crate::state::progress::Step;
+        let folder = crate::testing::temp_path("slow-languagetool");
+        let java = folder.join(JAVA).join(JAVA_PROGRAM);
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(folder.join(TOOL)).unwrap();
+        std::fs::write(&java, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&java, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let enders = Arc::<AtomicUsize>::default();
+        let mut local = Local::at(Some(folder), enders.clone());
+        let (actions, heard) = crossbeam_channel::unbounded();
+        let mut tasks = crate::state::progress::Tasks::default();
+        let ask = |local: &mut Local| local.ask(&actions, |_, _| Ok(()));
+        let begun = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while let Ok(Action::Task { id, step }) = heard.recv() {
+                    let is_begun = matches!(step, Step::Started { .. });
+                    tasks.apply(id, step, Default::default());
+                    if is_begun {
+                        return tasks.stop(id);
+                    }
+                }
+            });
+            assert!(ask(&mut local).unwrap_err().contains("was stopped"));
+        });
+        assert!(ask(&mut local).unwrap_err().contains("off and on"));
+        local.stop();
+        enders.store(1, Ordering::Relaxed);
+        assert!(ask(&mut local).unwrap_err().contains("was stopped as it started"));
+        assert!(!local.is_unwanted, "asked for again, it starts");
+        assert!(begun.elapsed() < Duration::from_secs(20));
     }
 }

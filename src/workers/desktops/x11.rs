@@ -60,7 +60,7 @@ impl Desktops {
         desktops.listen_to(root)?;
         desktops.say_shown()?;
         let listener = desktops.clone();
-        std::thread::spawn(move || {
+        crate::workers::start("x11", move || {
             while let Ok(event) = listener.0.x.wait_for_event() {
                 if let Event::PropertyNotify(event) = event {
                     said(listener.changed(event.window, event.atom));

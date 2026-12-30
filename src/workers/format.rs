@@ -88,7 +88,7 @@ pub struct Job {
 /// queue" exists to stop.
 pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("format", move || {
         let cancel = Arc::new(AtomicBool::new(false));
         let name = job.path.file_name().unwrap_or_default().to_string_lossy();
         let task = Work::new(format!("Formatting {name}")).stopped_at(&cancel).start(&actions);
@@ -107,7 +107,7 @@ pub fn lay_out(actions: &Sender<Action>, request: u64, job: Job) {
 /// has nowhere to stay.
 pub fn narrow(actions: &Sender<Action>, request: u64, text: ropey::Rope, runs: Vec<(usize, usize, String)>) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("format", move || {
         let _task = Work::new("Comparing the formatted text").passing().start(&actions);
         let _ = actions.send(Action::LaidOut { request, laid: narrowed(&text, &runs) });
     });
@@ -346,7 +346,7 @@ fn pipe(
 
     if let Some(mut stdin) = child.stdin.take() {
         let text = input.to_string();
-        std::thread::spawn(move || {
+        crate::workers::start("format", move || {
             // A formatter that refuses the input closes its stdin and exits;
             // the broken pipe that causes is its answer, not an error of ours.
             let _ = stdin.write_all(text.as_bytes());
@@ -354,7 +354,7 @@ fn pipe(
     }
     let drained = |stream: Option<Box<dyn std::io::Read + Send>>| {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        std::thread::spawn(move || {
+        crate::workers::start("format", move || {
             let mut out = Vec::new();
             if let Some(mut stream) = stream {
                 let _ = stream.read_to_end(&mut out);

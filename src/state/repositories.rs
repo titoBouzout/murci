@@ -73,7 +73,7 @@ impl AppState {
         }
 
         let (tx, window) = (w.actions.clone(), self.window);
-        std::thread::spawn(move || { let _task = progress::Work::new("Looking for the repository").start(&tx);
+        crate::workers::start("repositories", move || { let _task = progress::Work::new("Looking for the repository").start(&tx);
             let repos = crate::git::places(&op, &paths);
             let _ = tx.send(Action::GitRunIn { op, paths, repos, confirmed, from, window });
         });

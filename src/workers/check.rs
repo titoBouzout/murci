@@ -21,7 +21,13 @@ use crate::workers::fs::both;
 use crate::workers::lsp::Touch;
 #[cfg(windows)]
 pub use disk::has_other_names;
-use disk::{Id, Listing, Stamp};
+pub use disk::Id;
+use disk::{Listing, Stamp};
+
+/// Which file is at `path`, where the disk can say so for good.
+pub fn id_of(path: &std::path::Path) -> Option<Id> {
+    disk::stamp(path).ok()?.id
+}
 
 /// How long after a round the next one is, with the user here and away.
 const HERE: Duration = Duration::from_secs(1);
@@ -279,11 +285,13 @@ impl Checker {
     fn start(&mut self) -> Round {
         let told = self.told.as_mut().map(std::mem::take).filter(|told| !told.anything);
         // A name is in the folder it is in, and everything below it went where it did.
-        let is_wanted = |path: &Path, or_in_it: bool| {
-            told.as_ref().is_none_or(|told| path.ancestors().any(|above| told.names.contains(above)) || or_in_it && told.names.iter().any(|name| name.parent() == Some(path)))
+        let is_wanted = |path: &Path| {
+            told.as_ref().is_none_or(|told| path.ancestors().any(|above| told.names.contains(above)) || told.names.iter().any(|name| name.parent() == Some(path)))
         };
-        let files = self.files.keys().filter(|path| is_wanted(path, false)).cloned().map(Look::File);
-        Round::over(files.chain(self.folders.keys().filter(|path| is_wanted(path, true)).cloned().map(Look::Folder)).collect())
+        // Every open file: one made and renamed in a moment is told of under its
+        // last name only, wherever that is.
+        let files = self.files.keys().cloned().map(Look::File);
+        Round::over(files.chain(self.folders.keys().filter(|path| is_wanted(path)).cloned().map(Look::Folder)).collect())
     }
 
     fn every_folder(&self) -> impl Iterator<Item = Look> + '_ {

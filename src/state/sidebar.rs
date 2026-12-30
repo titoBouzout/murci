@@ -38,7 +38,7 @@ impl AppState {
                 // twice — and `remember` writes nothing then. Off the UI thread
                 // either way, because it reads and may write a file.
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
+                crate::workers::start("sidebar", move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
                     let told = crate::user::folders::remember(folder, |folders| {
                         let _ = tx.send(Action::FolderRemembered(folders));
                     });
@@ -50,7 +50,7 @@ impl AppState {
 
     pub(super) fn folder_moved(&mut self, from: &Path, to: &Path, w: &Workers) {
         let (from, to, tx) = (from.to_path_buf(), to.to_path_buf(), w.actions.clone());
-        std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
+        crate::workers::start("sidebar", move || { let mut task = crate::state::progress::Work::new("Remembering the folder").passing().start(&tx);
             let told = crate::user::folders::retarget(&from, &to, |folders| {
                 let _ = tx.send(Action::FolderRemembered(folders));
             });
@@ -99,7 +99,7 @@ impl AppState {
     /// once a thread that may ask the disk has its real name.
     fn find_tree_root(&mut self, path: PathBuf, reveal: Option<PathBuf>, w: &Workers) {
         let (tx, window) = (w.actions.clone(), Some(self.window));
-        std::thread::spawn(move || { let _task = crate::state::progress::Work::new(format!("Looking for {}", path.display())).passing().start(&tx);
+        crate::workers::start("sidebar", move || { let _task = crate::state::progress::Work::new(format!("Looking for {}", path.display())).passing().start(&tx);
             let reveal = reveal.map(|file| crate::disk::real(&file).unwrap_or(file));
             let folder = reveal.as_deref().and_then(Path::parent).map_or(path, Path::to_path_buf);
             let path = crate::disk::real(&folder).unwrap_or(folder);

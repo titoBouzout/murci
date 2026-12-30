@@ -123,7 +123,7 @@ fn ask_the_desktop(actions: &crossbeam_channel::Sender<Action>, dialog: impl FnO
         return;
     }
     let _actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("state", move || {
         #[cfg(target_os = "linux")]
         crate::workers::os::dialogs::show(&_actions, dialog);
         #[cfg(target_os = "macos")]
@@ -3055,7 +3055,7 @@ impl AppState {
             Action::RememberFolder(folder) => self.remember_folder(folder, w),
             Action::ClearMissingFolders => {
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let mut task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
+                crate::workers::start("state", move || { let mut task = crate::state::progress::Work::new("Looking for folders that are gone").passing().start(&tx);
                     let cleared = crate::user::folders::clear_missing(|folders| {
                         let _ = tx.send(Action::FoldersChanged(folders));
                     });
@@ -3070,7 +3070,7 @@ impl AppState {
             Action::OpenPalette(palette::Kind::ColorScheme) => {
                 self.list_asked = Some((palette::Kind::ColorScheme, self.window));
                 let tx = w.actions.clone();
-                std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Listing color schemes").passing().start(&tx);
+                crate::workers::start("state", move || { let _task = crate::state::progress::Work::new("Listing color schemes").passing().start(&tx);
                     let _ = tx.send(Action::SchemesListed(crate::user::color_scheme::list()));
                 });
             }

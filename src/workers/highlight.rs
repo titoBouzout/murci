@@ -300,10 +300,7 @@ impl Kept {
 
 pub fn spawn(actions: Sender<Action>) -> HighlightHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::Builder::new()
-        .name("highlight-worker".into())
-        .spawn(move || run(rx, actions))
-        .expect("spawn highlight worker");
+    crate::workers::start("highlight-worker", move || run(rx, actions));
     HighlightHandle { tx }
 }
 

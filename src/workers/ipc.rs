@@ -78,7 +78,7 @@ fn look(asked: PathBuf, patience: std::time::Duration, later: &Sender<Look>, act
     let (tx, rx) = crossbeam_channel::bounded(0);
     let later = later.clone();
     let task = crate::state::progress::Work::new(format!("Opening {}", asked.file_name().unwrap_or(asked.as_os_str()).to_string_lossy())).start(actions);
-    std::thread::spawn(move || {
+    crate::workers::start("ipc", move || {
         let _task = task;
         let real = crate::disk::real(&asked).unwrap_or_else(|_| asked.clone());
         let folder = real.is_dir();
@@ -136,7 +136,7 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
 
     // Apart from what is asked for, which ends when nobody is left to ask.
     let (later, looks) = unbounded();
-    std::thread::spawn(move || {
+    crate::workers::start("ipc", move || {
         // Without a socket of our own nobody could ever reach us, so claiming
         // a file would strand it.
         let meeting = dir.as_deref().zip(me.as_ref().map(|(_, socket)| socket.as_path()));
@@ -603,7 +603,7 @@ mod meeting {
     pub fn serve(socket: &Path, hear: impl Fn(UnixStream) + Send + 'static) -> Option<Heard> {
         let listener = UnixListener::bind(socket).ok()?;
         let (kept, let_go) = UnixStream::pair().ok()?;
-        std::thread::spawn(move || {
+        crate::workers::start("ipc", move || {
             loop {
                 let mut either = [PollFd::new(&let_go, PollFlags::IN), PollFd::new(&listener, PollFlags::IN)];
                 match poll(&mut either, None) {
@@ -673,7 +673,7 @@ mod port {
         crate::disk::write(file, format!("{}\n{password}\n", at.port()).as_bytes()).ok()?;
         let over = Arc::new(AtomicBool::new(false));
         let is_over = over.clone();
-        std::thread::spawn(move || {
+        crate::workers::start("ipc", move || {
             for mut stream in listener.incoming().flatten() {
                 if is_over.load(Ordering::Relaxed) {
                     return;

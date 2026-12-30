@@ -61,10 +61,7 @@ impl FindHandle {
 
 pub fn spawn(actions: Sender<Action>) -> FindHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::Builder::new()
-        .name("find-worker".into())
-        .spawn(move || run(rx, actions))
-        .expect("spawn find worker");
+    crate::workers::start("find-worker", move || run(rx, actions));
     FindHandle { tx }
 }
 

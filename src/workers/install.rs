@@ -31,9 +31,7 @@ use crate::workers::program;
 /// of it does so.
 pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<(Language, Root)>) {
     let (actions, fs, lsp) = (actions.clone(), fs.clone(), lsp.clone());
-    std::thread::Builder::new()
-        .name("install".into())
-        .spawn(move || {
+    crate::workers::start("install", move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let task = Work::new(format!("Installing {}", plan.command)).stopped_at(&cancel).start(&actions);
             let mut stopped = Vec::new();
@@ -52,8 +50,7 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: L
                 stopped: done.is_err() && cancel.load(Ordering::Relaxed),
                 detail: done.err().unwrap_or_default(),
             });
-        })
-        .expect("spawn install thread");
+        });
 }
 
 /// A plan stops at the first of its steps that fails.

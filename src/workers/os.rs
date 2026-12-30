@@ -80,7 +80,7 @@ fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
         Ok(mut child) => {
             // Reaped when it ends, or each one leaves an entry in the process
             // table for as long as the editor runs.
-            std::thread::spawn(move || child.wait());
+            crate::workers::start("os", move || _ = child.wait());
         }
         Err(err) => {
             task.fail(format!("{what}: {err}"));
@@ -94,7 +94,7 @@ fn spawn(task: &mut Reporter, mut command: Command, what: &str) {
 fn spawn_first(task: &mut Reporter, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
         if let Ok(mut child) = detached(&mut command).spawn() {
-            std::thread::spawn(move || child.wait());
+            crate::workers::start("os", move || _ = child.wait());
             return;
         }
     }
@@ -125,7 +125,7 @@ fn hand_over(task: &mut Reporter, target: impl AsRef<std::ffi::OsStr>, what: &st
 /// ends. One that fails says so; what it printed is its own.
 pub fn hand_to(actions: &Sender<Action>, program: String, url: String) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("os", move || {
         let error = match detached(Command::new(&program).arg(url)).spawn().and_then(|mut child| child.wait()) {
             Ok(status) if status.success() => return,
             Ok(status) => format!("{program}: {status}"),
@@ -141,7 +141,7 @@ pub fn run_tool(actions: &Sender<Action>, quiet: Quiet, tool: Tool, path: PathBu
     let cancel = Arc::new(AtomicBool::new(false));
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
     let mut task = Work::new(format!("{}: {name}", tool.name)).stopped_at(&cancel).start(actions);
-    std::thread::spawn(move || {
+    crate::workers::start("os", move || {
         let _quiet = quiet.wait();
         match use_tool(&tool, &path, &cancel) {
             Ok(()) => {}
@@ -186,7 +186,7 @@ fn use_tool(tool: &Tool, path: &Path, cancel: &AtomicBool) -> Result<(), String>
 /// well, it does — and where it can only select one, the first wins.
 pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let mut task = Work::new("Showing in the file manager").start(&actions);
+    crate::workers::start("os", move || { let mut task = Work::new("Showing in the file manager").start(&actions);
         let Some(path) = paths.first().cloned() else {
             return;
         };
@@ -261,7 +261,7 @@ fn container(path: &Path) -> PathBuf {
 /// terminal started there. One thread for the lot, since each is a spawn.
 pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let mut task = Work::new("Opening with the desktop").start(&actions);
+    crate::workers::start("os", move || { let mut task = Work::new("Opening with the desktop").start(&actions);
         for path in paths {
             if !path.is_dir() {
                 hand_over(&mut task, &path, "open");
@@ -420,7 +420,7 @@ fn real_name(program: &str) -> String {
 /// windows.
 pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("os", move || {
         for path in paths {
             if chooser(&path) {
                 continue;
@@ -550,7 +550,7 @@ fn chooser(path: &Path) -> bool {
 /// a URL exactly as they take a path.
 pub fn open_url(actions: &Sender<Action>, url: String) {
     let actions = actions.clone();
-    std::thread::spawn(move || { let mut task = Work::new("Opening a link").start(&actions);
+    crate::workers::start("os", move || { let mut task = Work::new("Opening a link").start(&actions);
         hand_over(&mut task, &url, "open link");
     });
 }
@@ -588,7 +588,7 @@ pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
         return;
     }
     let actions = actions.clone();
-    std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Files on the clipboard").start(&actions);
+    crate::workers::start("os", move || { let _task = crate::state::progress::Work::new("Files on the clipboard").start(&actions);
         let Some(first) = paths.first().cloned() else {
             return;
         };
@@ -620,7 +620,7 @@ pub fn paste_into(actions: &Sender<Action>, view: crate::state::tab::TabId) {
         return;
     }
     let actions = actions.clone();
-    std::thread::spawn(move || { let _task = crate::state::progress::Work::new("Reading the clipboard").start(&actions);
+    crate::workers::start("os", move || { let _task = crate::state::progress::Work::new("Reading the clipboard").start(&actions);
         let _ = actions.send(paste_into_action(view, read_clipboard()));
     });
 }
@@ -718,7 +718,7 @@ fn offer(cut: bool, gnome: &str, uri_list: &str, plain: &str) -> bool {
         source("text/plain", plain),
     ];
     let (tx, rx) = crossbeam_channel::bounded(1);
-    std::thread::spawn(move || {
+    crate::workers::start("os", move || {
         let mut options = Options::new();
         options
             .foreground(true)
@@ -1017,7 +1017,7 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
 /// A cut has been pasted, so it is spent, exactly as in a file manager — but
 /// only the one that was pasted: a newer cut taken meanwhile stays.
 pub fn spend_cut(pasted: Vec<PathBuf>) {
-    std::thread::spawn(move || {
+    crate::workers::start("os", move || {
         #[cfg(any(windows, target_os = "macos"))]
         native::spend(&pasted);
         #[cfg(not(any(windows, target_os = "macos")))]

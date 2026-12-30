@@ -42,7 +42,7 @@ impl Writer {
 /// block the supervisor. `before` runs first and holds the first word back.
 pub(super) fn spawn_writer(mut stdin: ChildStdin, before: impl FnOnce() + Send + 'static) -> Writer {
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
-    std::thread::spawn(move || {
+    crate::workers::start("transport", move || {
         before();
         while let Ok(body) = rx.recv() {
             if write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).is_err() {

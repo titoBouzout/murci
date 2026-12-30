@@ -52,7 +52,7 @@ pub struct Faces {
 /// Read what is wanted, answering with `Action::FontRead`.
 pub fn read(actions: &Sender<Action>, wanted: Wanted) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("fonts", move || {
         let mut task = Work::new("Reading the font").passing().start(&actions);
         let mut installed = None;
         let mut missing = Vec::new();
@@ -96,7 +96,7 @@ fn files(folder: &Path) -> Vec<String> {
 /// `Action::FontsListed`.
 pub fn list(actions: &Sender<Action>) {
     let actions = actions.clone();
-    std::thread::spawn(move || {
+    crate::workers::start("fonts", move || {
         let _task = Work::new("Listing fonts").passing().start(&actions);
         let mut families: Vec<String> = collection().family_names().map(str::to_string).collect();
         families.sort_by_cached_key(|name| name.to_lowercase());

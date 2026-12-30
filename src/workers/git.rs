@@ -52,9 +52,7 @@ const MAX_BYTES: usize = 1 << 20;
 /// `cancel` is the UI thread's one way in — set it, and this stops.
 pub fn run(actions: &Sender<Action>, quiet: Quiet, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git".into())
-        .spawn(move || {
+    crate::workers::start("git", move || {
             let _quiet = quiet.wait();
             let budget = Arc::new(AtomicUsize::new(MAX_BYTES));
             let mut outcome = Outcome::Done;
@@ -80,32 +78,26 @@ pub fn run(actions: &Sender<Action>, quiet: Quiet, req: u64, plan: Run, cancel: 
                 }
             }
             let _ = actions.send(Action::GitFinished { req, outcome });
-        })
-        .expect("spawn git thread");
+        });
 }
 
 /// What git has staged for `path` — the index, which is what `git diff`
 /// measures from — diffed against `ours`, a buffer of that file at `version`.
 pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, at: Option<(usize, usize)>, version: u64, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git-base".into())
-        .spawn(move || {
+    crate::workers::start("git-base", move || {
             let cancel = Arc::default();
             let _task = crate::state::progress::Work::new("Comparing with git").stopped_at(&cancel).start(&actions);
             let hunks = staged(&path, encoding, &cancel).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
             let _ = actions.send(Action::BaseHunks { view, at, version, hunks });
-        })
-        .expect("spawn git-base thread");
+        });
 }
 
 /// The lines of a buffer that are not as git has them staged, asking git for
 /// that only where it is not known. A file git has nothing of has none.
 pub fn compare(actions: &Sender<Action>, doc: DocId, version: u64, base: Base, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git-compare".into())
-        .spawn(move || {
+    crate::workers::start("git-compare", move || {
             let base = match base {
                 Base::Known(base) => Some(base),
                 Base::Ask => {
@@ -116,17 +108,14 @@ pub fn compare(actions: &Sender<Action>, doc: DocId, version: u64, base: Base, p
             };
             let changed = base.as_deref().map(|base| crate::state::diff::changed(base, &ours)).unwrap_or_default();
             let _ = actions.send(Action::GitCompared { doc, path, version, base, changed });
-        })
-        .expect("spawn git-compare thread");
+        });
 }
 
 /// Stage the changes of a buffer that touch any of `at` and no other, whether
 /// or not they are saved, and say how many they were.
 pub fn stage_hunks(actions: &Sender<Action>, quiet: Quiet, doc: DocId, at: Vec<(usize, usize)>, path: PathBuf, encoding: Option<Enc>, ours: ropey::Rope) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git-stage".into())
-        .spawn(move || {
+    crate::workers::start("git-stage", move || {
             let _quiet = quiet.wait();
             let cancel = Arc::default();
             let mut task = crate::state::progress::Work::new("Staging a change").stopped_at(&cancel).start(&actions);
@@ -137,8 +126,7 @@ pub fn stage_hunks(actions: &Sender<Action>, quiet: Quiet, doc: DocId, at: Vec<(
                 Ok(_) => {}
             }
             let _ = actions.send(Action::HunksStaged { doc, count: staged.unwrap_or(0) });
-        })
-        .expect("spawn git-stage thread");
+        });
 }
 
 /// One at a time: each reads what is staged and writes it whole.
@@ -227,9 +215,7 @@ fn staged(path: &std::path::Path, encoding: Option<Enc>, cancel: &AtomicBool) ->
 /// been decided on yet. Short enough that it is read whole and never streamed.
 pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git-branches".into())
-        .spawn(move || {
+    crate::workers::start("git-branches", move || {
             let mut argv = vec!["branch".to_string(), "--no-color".to_string()];
             if remotes {
                 argv.push("--all".into());
@@ -258,8 +244,7 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
                 ok,
                 detail: text.trim().to_string(),
             });
-        })
-        .expect("spawn git-branches thread");
+        });
 }
 
 /// How the files a menu was opened on stand, all of their repositories as one:
@@ -267,9 +252,7 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
 /// tell, or is stopped.
 pub fn standing(actions: &Sender<Action>, request: u64, repos: Vec<crate::git::Repo>, cancel: Arc<AtomicBool>) {
     let actions = actions.clone();
-    std::thread::Builder::new()
-        .name("git-standing".into())
-        .spawn(move || {
+    crate::workers::start("git-standing", move || {
             let _task = crate::state::progress::Work::new("Asking git for the menu").passing().stopped_at(&cancel).start(&actions);
             let each: Option<Vec<_>> = repos.iter().map(|repo| stands(repo, &cancel)).collect();
             let Some(each) = each else { return };
@@ -279,24 +262,16 @@ pub fn standing(actions: &Sender<Action>, request: u64, repos: Vec<crate::git::R
                 is_unborn: each.iter().all(|one| one.is_unborn),
             };
             let _ = actions.send(Action::MenuStanding { request, standing });
-        })
-        .expect("spawn git-standing thread");
+        });
 }
 
 /// All a short run of git says, and how it ended. `None` when it was stopped.
 fn output(git: &mut Command, cancel: &AtomicBool) -> std::io::Result<Option<std::process::Output>> {
     let mut child = program::Running::start(git.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
-    let pipes = [
-        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
-        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
-    ];
-    let readers = pipes.into_iter().flatten().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut said = Vec::new();
-            pipe.read_to_end(&mut said).map(|_| said)
-        })
-    });
-    let readers = readers.collect();
+    let readers = program::readers(&mut child, |mut pipe| {
+        let mut said = Vec::new();
+        pipe.read_to_end(&mut said).map(|_| said)
+    })?;
     let status = program::wait(&mut child, cancel)?;
     // Not waited for once stopped: something it started may hold the pipes.
     if cancel.load(Ordering::Relaxed) {
@@ -388,18 +363,14 @@ fn invoke(
 
     // One reader per pipe: whichever fills first, neither can block the child
     // into never exiting, and this thread stays free to watch for a cancel.
-    let readers: Vec<_> = [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|mut stream| {
-        let actions = actions.clone();
-        let budget = Arc::clone(budget);
-        std::thread::spawn(move || stream_out(&mut stream, &actions, req, &budget))
-    })
-    .collect();
+    let to = (actions.clone(), Arc::clone(budget));
+    let readers = match program::readers(&mut child, move |mut stream| stream_out(&mut stream, &to.0, req, &to.1)) {
+        Ok(readers) => readers,
+        Err(err) => {
+            say(actions, req, budget, &format!("git: {err}"));
+            return Outcome::Failed;
+        }
+    };
 
     let status = program::wait(&mut child, cancel);
     // Not waited for: something git started may still hold the pipes, and

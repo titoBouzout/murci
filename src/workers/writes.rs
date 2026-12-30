@@ -40,7 +40,7 @@ impl WritesHandle {
 pub fn spawn(actions: Sender<Action>) -> WritesHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
     let to = actions.clone();
-    std::thread::Builder::new().name("writes".into()).spawn(move || work(&rx, &to)).expect("spawn the writes thread");
+    crate::workers::start("writes", move || work(&rx, &to));
     WritesHandle { tx, actions }
 }
 
