@@ -5434,6 +5434,8 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
     #[ignore = "a measurement, not an assertion: make bench"]
     fn what_a_line_costs() {
         // What the editor pays before it can colour anything: one dump, read.
+        // The tests' own folder is made first, which sweeps the ones before it.
+        crate::testing::temp_root();
         let start = std::time::Instant::now();
         let syntaxes = crate::syntax::sublime::Syntaxes::load();
         let load = start.elapsed();

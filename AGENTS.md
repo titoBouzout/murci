@@ -25,6 +25,8 @@ cite them, so they stay, and nothing new gets one.
   Correctness first, then find a cheaper way to be correct.
 - **Never block the UI thread**: no filesystem, subprocess, lock or dialog. Hand
   it to a worker; take the reply as an `Action`.
+- **Every job starts with `workers::start`**, which holds one the system has no
+  thread for until it has: `std::thread::spawn` ends the editor there.
 - **Coalesce, don't queue**: one in-flight job per subject; work arriving
   mid-flight marks dirty and redispatches once.
 - **Invalidate narrowly**: the line, directory or document that changed.

@@ -3872,6 +3872,27 @@
         assert_eq!(typed("/p/one.json", &line, ", ", EditOp::Newline), line.replace(", ", ",\n "));
     }
 
+    /// What is read of a very long line is its start, and nothing is decided by
+    /// where that ends: neither what looks empty nor what looks not closed.
+    #[test]
+    fn return_in_a_very_long_line_goes_by_all_of_it() {
+        let blanks = " ".repeat(20_000);
+        let rules = crate::syntax::SyntaxRules {
+            comments: crate::syntax::Comments { line: vec!["// ".into()], block: Some(("/*".into(), "*/".into())), ..Default::default() },
+            ..Default::default()
+        };
+        for (line, rules, below) in [
+            (format!("- {blanks}pear"), None, "-"),
+            (format!("// {blanks}pear"), Some(rules.clone()), "//"),
+            (format!("/** {blanks}*/ pear"), Some(rules), ""),
+        ] {
+            let end = line.chars().count();
+            let (text, _) = at_carets_of(&line, &[(end, end)], EditOp::Newline, rules);
+            let made = text.strip_prefix(&line).and_then(|rest| rest.strip_prefix('\n'));
+            assert_eq!(made.map(str::trim), Some(below), "{:?}", &line[..4]);
+        }
+    }
+
     /// A rename made here is known before the disk is looked at, which says it
     /// again and must not say it of what has the old name by then.
     #[test]

@@ -10118,6 +10118,8 @@ fn build_edits(
             // if the `{` is above the caret and does not if it is below it.
             let before: String = text.slice(line_start..sel_start).chars().take(READ).collect();
             let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().take(READ).collect();
+            // What is empty or not closed is said of all of it.
+            let is_whole = sel_start - line_start <= READ;
             // Under a comment whose lines start with a star, level with its opener.
             let body = before.trim();
             if rules.is_some() && body.starts_with('*') && indent.ends_with(' ')
@@ -10183,7 +10185,7 @@ fn build_edits(
             // and the caret stays on the line it was already on. Only when
             // there is nothing after the caret either — a marker with text
             // below the caret is a line being split, not a list being finished.
-            if item.as_ref().is_some_and(|item| item.empty && trailing.is_empty()) {
+            if item.as_ref().is_some_and(|item| item.empty && is_whole && trailing.is_empty()) {
                 // `before` is the whole of the line up to the caret, and an
                 // empty item is nothing but its indent and its marker: taking
                 // it back to `line_start` takes exactly those.
@@ -10205,11 +10207,11 @@ fn build_edits(
             let line_comment = comments.as_deref().and_then(|comments| comment::line_marker(&before, comments));
             // One with nothing in it is the end of the comment, and its place
             // is where the code goes on.
-            if let Some(marker) = line_comment.as_ref().filter(|marker| marker.empty && trailing.is_empty()) {
+            if let Some(marker) = line_comment.as_ref().filter(|marker| marker.empty && is_whole && trailing.is_empty()) {
                 let start = line_start + marker.indent.chars().count();
                 return Some((vec![Edit { start, removed: marker.text.clone(), inserted: String::new() }], start));
             }
-            let star = comments.as_deref().and_then(|comments| comment::star(doc, line, &before, comments));
+            let star = comments.as_deref().filter(|_| is_whole).and_then(|comments| comment::star(doc, line, &before, comments));
             let goes_on = line_comment.map(|marker| marker.indent + &marker.next).or_else(|| star.clone());
             // The blanks the line was split at are the marker's to have.
             let sel_end = match goes_on.is_some() {

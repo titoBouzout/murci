@@ -89,6 +89,22 @@ fn nothing_committed_names_one_machine() {
     );
 }
 
+/// `std::thread::spawn` ends the program when the system has no thread to give.
+#[test]
+fn no_job_ends_the_editor_for_want_of_a_thread() {
+    let mut found = Vec::new();
+    for (file, text) in committed() {
+        let is_ours = file.starts_with("src/") && file.ends_with(".rs") && !file.ends_with("tests.rs");
+        // Where the one that keeps the refused jobs is started, before any other.
+        if !is_ours || file == "src/workers/start.rs" {
+            continue;
+        }
+        let program = text.split("\nmod tests {").next().unwrap_or_default();
+        found.extend(program.lines().filter(|line| line.contains(concat!("thread::", "spawn("))).map(|line| format!("{file}: {}", line.trim())));
+    }
+    assert!(found.is_empty(), "start it with `workers::start`:\n{}", found.join("\n"));
+}
+
 /// Every `make` target is on the list `make help` prints.
 ///
 /// That list is generated from the Makefile — a target is documented by the
