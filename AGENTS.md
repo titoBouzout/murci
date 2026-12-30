@@ -317,7 +317,8 @@ holder.
   MPL, SSPL, source-available, or unlicensed.
 - **GPL 3, forced**: Apache-2.0-only crates (including `vendor/winit`) rule out
   GPLv2.
-- **A new dependency is a row in `THIRD-PARTY.md`** (from `cargo metadata`);
+- **A new dependency is a row in `THIRD-PARTY.md`** (from `cargo metadata`), and
+  its text is gathered by `make licences`;
   the commit says what came in under what.
 - Contributions need the right to relicense.
 

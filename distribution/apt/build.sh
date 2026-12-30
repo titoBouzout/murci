@@ -13,7 +13,7 @@ from=$work/murci to=$work/package
 install -Dm755 "$from/murci" "$to/usr/bin/murci"
 install -Dm644 "$from/murci.desktop" "$to/usr/share/applications/murci.desktop"
 install -Dm644 "$from/murci.svg" "$to/usr/share/icons/hicolor/scalable/apps/murci.svg"
-install -Dm644 -t "$to/usr/share/doc/murci" "$from/README.md" "$from/LICENSE.md" "$from/THIRD-PARTY.md"
+install -Dm644 -t "$to/usr/share/doc/murci" "$from/README.md" "$from/COPYING" "$from/LICENSE.md" "$from/THIRD-PARTY.md"
 install -Dm644 "$from/LICENSE.md" "$to/usr/share/doc/murci/copyright"
 "$here/../fill.sh" "$1" "$(dirname "$2")" "$to/DEBIAN" "$here/control"
 echo "Installed-Size: $(du -sk --exclude=DEBIAN "$to" | cut -f1)" >> "$to/DEBIAN/control"

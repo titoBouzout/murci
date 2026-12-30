@@ -53,6 +53,8 @@ Ubuntu Light, Hack and egui's icons — are declared
 ## Crates
 
 455 crates, grouped by the SPDX expression each declares in its own manifest.
+The texts they came with are in [`assets/licences/crates.md`](assets/licences/crates.md),
+gathered by `make licences`, and in the program's acknowledgements.
 
 ### `MIT OR Apache-2.0` — 213
 

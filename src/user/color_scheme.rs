@@ -887,8 +887,8 @@ pub fn acknowledgements() -> String {
          project and fetched from the repositories it pins; these are the \n\
          licences that ask to travel with them.\n\n\
          Sublime's own definitions are fetched from `sublimehq/Packages` and \n\
-         its licence is the first section below. The parser is `syntect`, \n\
-         under its own licence.\n\n",
+         its licence is the first section below. Those of the crates this \n\
+         program is made of are the last.\n\n",
     );
     let mut text = String::new();
     if flate2::read::GzDecoder::new(LICENCES)
@@ -1397,6 +1397,7 @@ mod tests {
         assert!(text.contains("## Syntax definitions"));
         assert!(text.contains("## Colour schemes"));
         assert!(text.contains("sublimehq/Packages"));
+        assert!(text.contains("## Crates") && text.contains("syntect "));
         assert!(text.matches("```text").count() > 4, "{text}");
     }
 

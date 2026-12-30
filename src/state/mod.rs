@@ -10133,7 +10133,9 @@ fn build_edits(
             // whole line: pressing Return in the middle of `{ x }` opens a block
             // if the `{` is above the caret and does not if it is below it.
             let before: String = text.slice(line_start..sel_start).chars().take(READ).collect();
-            let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().take(READ).collect();
+            // Of a long one no more than how it starts is asked.
+            let most = if is_long((line_start, line_end)) { 256 } else { READ };
+            let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().take(most).collect();
             // What is empty or not closed is said of all of it.
             let is_whole = sel_start - line_start <= READ;
             // Under a comment whose lines start with a star, level with its opener.

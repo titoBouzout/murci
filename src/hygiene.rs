@@ -89,6 +89,19 @@ fn nothing_committed_names_one_machine() {
     );
 }
 
+/// The licences ask for their text to go with what is made of the crates.
+#[test]
+fn every_crate_comes_with_its_licence() {
+    let texts = std::fs::read_to_string(root().join("assets/licences/crates.md")).unwrap();
+    let of: std::collections::HashSet<&str> = texts.lines().filter_map(|line| line.strip_prefix("### ")).flat_map(|names| names.split(", ")).collect();
+    let lock = std::fs::read_to_string(root().join("Cargo.lock")).unwrap();
+    let said = |package: &str, key: &str| package.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"').map(str::to_string));
+    let crates = lock.split("[[package]]").skip(1).filter_map(|package| Some(format!("{} {}", said(package, "name")?, said(package, "version")?)));
+    let ours = format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    let without: Vec<String> = crates.filter(|name| *name != ours && !of.contains(name.as_str())).collect();
+    assert!(without.is_empty(), "run `make licences`: {without:?}");
+}
+
 /// `std::thread::spawn` ends the program when the system has no thread to give.
 #[test]
 fn no_job_ends_the_editor_for_want_of_a_thread() {

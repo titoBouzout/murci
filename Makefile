@@ -50,7 +50,7 @@ BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
 DESKTOP_BUDGET   ?= 1500
 
-.PHONY: help all build run check test desktop-windows desktop-linux x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-open bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop uninstall icons emoji syntaxes oracle release
+.PHONY: help all build run check test desktop-windows desktop-linux x11 administrator app mac downloads dialogs desktop-mac bench bench-frame bench-linked bench-edits bench-open bench-memory bench-search bench-check profile syntect-drift clipboard syntax-tests syntax-if-touched conformance corpus clean install install-bin install-desktop licences uninstall icons emoji syntaxes oracle release
 
 # The catalogue. Read out of this file, so a target that is not documented here
 # is a target that does not appear — which is the pressure that keeps it right.
@@ -398,6 +398,9 @@ clean: ## cargo clean
 ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Filled.ttf
 ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0
 ICON_CHARS = $$(grep -oiE '\\u\{[0-9a-f]+\}' src/ui/icon.rs | sort -u | sed 's/\\u{\(.*\)}/\\u\1/' | tr -d '\n')
+
+licences: ## gather the licence texts of the crates, after Cargo.lock changed
+	python3 tools/crate-licences.py assets/licences/crates.md
 
 icons: ## re-fetch the icon font from Google Fonts
 	@chars=$$(printf '%b' "$(ICON_CHARS)"); \

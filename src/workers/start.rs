@@ -140,6 +140,38 @@ mod tests {
         assert!(said.try_iter().any(|action| matches!(action, Action::Task { .. })), "and it is listed");
     }
 
+    /// The same with a system that really has none, in a process of its own: how
+    /// many there may be is said of all a user runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_system_out_of_threads_ends_nothing() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        const INSIDE: &str = "TEST_WITH_NO_THREADS";
+        if std::env::var_os(INSIDE).is_none() {
+            let name = std::thread::current().name().unwrap().to_string();
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            let out = again.args(["--exact", &name, "--nocapture"]).env(INSIDE, "1").output().unwrap();
+            return assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let (actions, _heard) = crossbeam_channel::unbounded();
+        prepare(&actions);
+        let was = getrlimit(Resource::Nproc);
+        setrlimit(Resource::Nproc, Rlimit { current: Some(1), ..was }).unwrap();
+        // Nobody limits an administrator.
+        let is_out = std::thread::Builder::new().spawn(|| ()).is_err();
+        assert!(is_out || rustix::process::getuid().is_root());
+        let (done, seen) = crossbeam_channel::unbounded();
+        for n in 0..3 {
+            let done = done.clone();
+            start("test", move || done.send(n).unwrap());
+        }
+        assert_eq!(at_once(&[1, 2, 3], |n| n * 2), [2, 4, 6], "by this thread alone");
+        assert_eq!(seen.recv_timeout(AGAIN * 3).is_err(), is_out);
+        setrlimit(Resource::Nproc, was).unwrap();
+        let late = (0..3).filter(|_| seen.recv_timeout(Duration::from_secs(20)).is_ok()).count();
+        assert_eq!(late, 2 + usize::from(is_out));
+    }
+
     #[test]
     fn what_is_done_at_once_is_answered_in_order() {
         assert_eq!(at_once(&[3, 1, 2], |n| { std::thread::sleep(Duration::from_millis(n * 5)); n * 2 }), [6, 2, 4]);

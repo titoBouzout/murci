@@ -80,6 +80,9 @@ const REF: &str = "https://api.github.com/repos/sublimehq/Packages/commits/maste
 /// are different.
 const EXTRA: &str = "https://github.com/sharkdp/bat";
 
+/// The licences of the crates, gathered by `make licences`.
+const CRATES: &str = "assets/licences/crates.md";
+
 /// What a cache of `bat`'s curation holds, beyond the commit it came from.
 /// Changed when this build starts keeping something it used to throw away, so
 /// that a cache filled by the build before it is refetched exactly once.
@@ -111,6 +114,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
     println!("cargo:rerun-if-changed=.syntaxes/extra-licences");
+    println!("cargo:rerun-if-changed={CRATES}");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-changed=src/syntax/harvest.rs");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
@@ -459,6 +463,8 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
         }
     }
     report.push(format!("licences: {count} compiled in"));
+    text.push_str("## Crates\n\n");
+    text.push_str(&std::fs::read_to_string(CRATES).expect("reading the licences of the crates"));
     for (what, here, noticed) in [("definitions", "extra", "syntaxes"), ("schemes", "extra-themes", "themes")] {
         let folders = std::fs::read_dir(cache.join(here)).into_iter().flatten().flatten();
         let mut without: Vec<String> = folders
@@ -876,6 +882,15 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     for (root, into) in [(&syntaxes_at, "syntaxes"), (&themes_at, "themes")] {
         let mut of = Vec::new();
         collect(root, &mut of, &is_licence);
+        // Some say it in what introduces them, and nowhere else.
+        for folder in std::fs::read_dir(root).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if folder.is_dir() && !of.iter().any(|licence| licence.starts_with(&folder)) {
+                let says_it = |path: &PathBuf| std::fs::read_to_string(path).is_ok_and(|text| text.to_lowercase().contains("license"));
+                let is_introduction = |path: &PathBuf| path.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("readme"));
+                let files = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path());
+                of.extend(files.filter(is_introduction).filter(says_it));
+            }
+        }
         kept = kept.and_then(|()| harvest(root, &licences.join(into), &of));
         notices.extend(of);
     }

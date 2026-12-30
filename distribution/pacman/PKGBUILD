@@ -26,5 +26,5 @@ package() {
   install -Dm644 murci.desktop "$pkgdir/usr/share/applications/murci.desktop"
   install -Dm644 murci.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/murci.svg"
   install -Dm644 README.md "$pkgdir/usr/share/doc/murci/README.md"
-  install -Dm644 -t "$pkgdir/usr/share/licenses/murci" LICENSE.md THIRD-PARTY.md
+  install -Dm644 -t "$pkgdir/usr/share/licenses/murci" COPYING LICENSE.md THIRD-PARTY.md
 }
