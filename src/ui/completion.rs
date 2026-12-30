@@ -72,7 +72,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
     // list of words does without it and starts the names at the edge.
     let icons = state.settings().completion_icons;
     let icon_w = match icons {
-        true => m.completion_icon_width + 4.0,
+        true => m.completion_icon_width + m.row_icon_gap,
         false => 0.0,
     };
     let gap = m.item_spacing * 2.0;

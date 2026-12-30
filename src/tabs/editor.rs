@@ -1097,7 +1097,7 @@ fn draw(
     // taking height from it: the content width is measured from the lines that
     // are on screen, so a bar that changed the layout would change what it was
     // measuring.
-    let hrail = HRail::layout(&m, gutter_w, text_right, scroll_x, view_cols, &layout)
+    let hrail = HRail::layout(&m, gutter_w, state.theme().metrics.scrollbar_width, text_right, scroll_x, view_cols, &layout)
         .filter(|_| !wraps);
     if let Some(hrail) = &hrail {
         draw_hscrollbar(&full_painter, g, hrail);
@@ -1550,7 +1550,7 @@ fn draw(
     // follow counts the rows that are clear — one fewer whenever the bar
     // reaches into the last one — or it parks the caret underneath it, which is
     // the caret being one row off screen as far as the eye is concerned.
-    let clear = rect.bottom() - top - hrail.as_ref().map_or(0.0, |_| HBAR_H);
+    let clear = rect.bottom() - top - hrail.as_ref().map_or(0.0, |rail| rail.rect.height());
     actions.extend(page.follow(clear, (at, rail_max), view_cols, (sticky.len(), sticky_most)));
 
     actions
@@ -6641,13 +6641,11 @@ struct HRail {
     max_scroll: f32,
 }
 
-/// Height of the horizontal bar, in points.
-const HBAR_H: f32 = 9.0;
-
 impl HRail {
     fn layout(
         m: &Metrics,
         gutter_w: f32,
+        height: f32,
         text_right: f32,
         scroll_x: f32,
         view_cols: f32,
@@ -6661,7 +6659,7 @@ impl HRail {
             return None;
         }
         let rect = Rect::from_min_max(
-            Pos2::new(m.rect.left() + gutter_w, m.rect.bottom() - HBAR_H),
+            Pos2::new(m.rect.left() + gutter_w, m.rect.bottom() - height),
             Pos2::new(text_right, m.rect.bottom()),
         );
         if rect.width() <= 0.0 {
@@ -6690,7 +6688,7 @@ fn draw_hscrollbar(painter: &egui::Painter, g: &crate::user::color_scheme::Globa
     painter.rect_filled(
         Rect::from_min_size(
             Pos2::new(rail.thumb.left(), rail.rect.top() + 2.0),
-            Vec2::new(rail.thumb.width(), 5.0),
+            Vec2::new(rail.thumb.width(), (rail.rect.height() - 4.0).max(1.0)),
         ),
         2.5,
         g.gutter_foreground.gamma_multiply(0.5),
@@ -8543,13 +8541,13 @@ cccc"),
         let view_cols = 80.0;
         for scroll in [0.0f32, 100.0, 520.0] {
             let rail =
-                HRail::layout(&m, 40.0, m.rect.right(), scroll, view_cols, &layout).unwrap();
+                HRail::layout(&m, 40.0, 9.0, m.rect.right(), scroll, view_cols, &layout).unwrap();
             let back = rail.scroll_at(rail.thumb.left());
             assert!((back - scroll).abs() <= 1.0, "scroll {scroll} -> {back}");
         }
         // Nothing wider than the window means no bar at all.
         let short = flat_layout(0, 3);
-        assert!(HRail::layout(&m, 40.0, m.rect.right(), 0.0, view_cols, &short).is_none());
+        assert!(HRail::layout(&m, 40.0, 9.0, m.rect.right(), 0.0, view_cols, &short).is_none());
     }
 
     /// The line laid out by grapheme: what a terminal would draw two columns

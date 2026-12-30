@@ -261,7 +261,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                                 metrics.icon_size,
                                 color,
                             );
-                            left.x += metrics.palette_icon_width + 4.0;
+                            left.x += metrics.palette_icon_width + metrics.row_icon_gap;
                         }
                         // The caption, in the editor's own text size — and
                         // whatever of it is a prefix in the dim, so three

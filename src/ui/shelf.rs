@@ -32,12 +32,9 @@ pub fn of_active(state: &AppState) -> Option<TabId> {
 fn row_height(state: &AppState, ctx: &egui::Context) -> f32 {
     let metrics = &state.theme().metrics;
     let font = egui::FontId::proportional(state.ui_font_size());
-    let text = ctx.fonts_mut(|fonts| fonts.row_height(&font)) + FIELD_MARGIN.sum().y;
+    let text = ctx.fonts_mut(|fonts| fonts.row_height(&font)) + metrics.shelf_field_padding.vertical();
     (metrics.shelf_height - metrics.shelf_padding.vertical()).max(text)
 }
-
-/// The air inside a field, around what is typed.
-const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(4, 2);
 
 /// How tall the band is. The air between two rows is the air above the first,
 /// so what is typed in is as far from everything around it.
@@ -298,7 +295,7 @@ fn field(
                 egui::TextEdit::singleline(&mut text)
                     .id(field_id(view, which))
                     .desired_width(width)
-                    .margin(FIELD_MARGIN)
+                    .margin(state.theme().metrics.shelf_field_padding.margin())
                     .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
                     .align(egui::Align2::LEFT_CENTER)
                     .font(egui::FontId::proportional(size))

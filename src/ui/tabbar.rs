@@ -8,24 +8,6 @@ use crate::user::menus::MenuId;
 
 /// Below this a tab has no room for a name, so it does not try to draw one.
 const NAMED: f32 = 44.0;
-/// The square you click to close a tab — and the square the dot showing it is
-/// unsaved is drawn in, since the two take turns in one place. The tab reserves
-/// exactly this much for it and no more, which is what stops a hole opening
-/// between the title and the cross.
-///
-/// The air on each side of that square is `tab_padding.right`, both sides the
-/// same: the mark is a thing inside the tab, and a thing inside a box sits at
-/// an equal distance from what is beside it and from the edge it is against.
-/// It used to be 3 points from the name and a padding from the edge, so the
-/// dot and the cross rode against the right-hand side of every tab.
-const CLOSE_BOX: f32 = 15.0;
-/// The close cross inside it.
-const CLOSE_SIZE: f32 = 11.0;
-/// The buttons at the right-hand end: the folder list and the window's own.
-/// The settings window's title bar counts its corner in the same squares, so
-/// the three buttons are in the same place in both — a window's corner is a
-/// window's corner whatever is under it.
-const BUTTON_W: f32 = 28.0;
 /// Points of wheel travel that count as one notch, for the devices that report
 /// their scrolling in points rather than in lines.
 const SCROLL_PER_NOTCH: f32 = 60.0;
@@ -132,7 +114,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // the folders button stays, because nothing else on the desktop draws that
     // one.
     let window_buttons = super::sidebar::window_buttons_shown(state);
-    let at = |back: f32| corner_button(full, back);
+    let at = |back: f32| corner_button(state, full, back);
     // The gear sits beside the folder list, one place further from the corner:
     // the two of them are what this bar carries about the *program* rather
     // than about the document, and the window's own three buttons stay in the
@@ -163,7 +145,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // spaced the same from the name as from the edge — and the border, so a
     // tab is the same width whether the air beside it is outside or inside it.
     let reserved =
-        metrics.tab_padding.horizontal() + CLOSE_BOX + metrics.tab_padding.right + border;
+        metrics.tab_padding.horizontal() + metrics.tab_close_button + metrics.tab_padding.right + border;
     let widths: Vec<f32> = state
         .win()
         .tabs
@@ -186,11 +168,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // When the strip will scroll, the arrows take their room out of its end.
     let arrows = (total > strip.width()).then(|| {
         let end = strip.right();
-        strip.max.x = (end - BUTTON_W * 2.0).max(strip.left());
+        strip.max.x = (end - metrics.tabbar_button_width * 2.0).max(strip.left());
         let arrow = |back: f32| {
             Rect::from_center_size(
-                Pos2::new(end - BUTTON_W * (back + 0.5), buttons_y),
-                Vec2::new(BUTTON_W, h),
+                Pos2::new(end - metrics.tabbar_button_width * (back + 0.5), buttons_y),
+                Vec2::new(metrics.tabbar_button_width, h),
             )
         };
         [arrow(1.0), arrow(0.0)]
@@ -710,16 +692,17 @@ const HOLD: f64 = 0.4;
 const CHOOSING: &str = "tabs_choosing";
 
 /// A button's place on a title bar, `back` places from the end of it.
-fn corner_button(bar: Rect, back: f32) -> Rect {
+fn corner_button(state: &AppState, bar: Rect, back: f32) -> Rect {
+    let width = state.theme().metrics.tabbar_button_width;
     Rect::from_center_size(
-        Pos2::new(bar.right() - BUTTON_W * (back + 0.5), bar.center().y),
-        Vec2::new(BUTTON_W, bar.height().max(1.0)),
+        Pos2::new(bar.right() - width * (back + 0.5), bar.center().y),
+        Vec2::new(width, bar.height().max(1.0)),
     )
 }
 
 /// Where the window's own buttons are on a title bar.
-pub fn window_buttons_rect(bar: Rect) -> Rect {
-    corner_button(bar, 2.0).union(corner_button(bar, 0.0))
+pub fn window_buttons_rect(state: &AppState, bar: Rect) -> Rect {
+    corner_button(state, bar, 2.0).union(corner_button(state, bar, 0.0))
 }
 
 /// Minimize, maximize and close, at the end of whichever strip is the title
@@ -741,7 +724,7 @@ pub fn window_buttons(state: &AppState, ui: &egui::Ui, bar: Rect) -> Vec<Action>
     ]
     .into_iter()
     .filter_map(|(back, id, icon, tip, action)| {
-        let rect = corner_button(bar, back);
+        let rect = corner_button(state, bar, back);
         super::button::icon_at(state, ui, rect, ui.scope_id().with(id), icon, tip).clicked().then_some(action)
     })
     .collect()
@@ -954,15 +937,15 @@ fn paint_tab(
         + metrics.tab_padding.top
         + (face.height() - metrics.tab_padding.vertical()) * 0.5;
     let close_center =
-        Pos2::new(face.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5, content_y);
+        Pos2::new(face.right() - metrics.tab_padding.right - metrics.tab_close_button * 0.5, content_y);
     // Two rects around the same centre: the one the affordance is *drawn* in,
     // which is what the name has to stop short of, and the slightly larger one
     // the pointer is tested against. The name used to stop short of the hit
     // box, which is 3 points wider than anything ever drawn in it — so every
     // tab lost 1.5 points of its title to a target nobody can see, and the
     // `reserved` width the strip is laid out with was quietly a lie.
-    let close_box = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX));
-    let close_hit = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX + 3.0));
+    let close_box = Rect::from_center_size(close_center, Vec2::splat(metrics.tab_close_button));
+    let close_hit = Rect::from_center_size(close_center, Vec2::splat(metrics.tab_close_button + 3.0));
     // And never while the tab is in the pointer's hand: a carried tab travels
     // *under* the pointer, so the cross would light up under it for the whole
     // drag and offer a click that the button being down makes impossible.
@@ -1012,7 +995,7 @@ fn paint_tab(
             metrics.rounding(metrics.row_rounding),
             theme.chrome_active,
         );
-        super::ink::mark(painter, close_center, mark, CLOSE_SIZE, theme.text);
+        super::ink::mark(painter, close_center, mark, metrics.tab_close_size, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
     } else if (tab.is_pinned || response.hovered()) && face.width() >= NAMED {
@@ -1029,7 +1012,7 @@ fn paint_tab(
             true => state.scheme().globals().gutter_foreground,
             false => theme.text_dim,
         };
-        super::ink::mark(painter, close_center, mark, CLOSE_SIZE, dim);
+        super::ink::mark(painter, close_center, mark, metrics.tab_close_size, dim);
     }
 
     if let Some(hover) = tab.content.tooltip(&cx) {

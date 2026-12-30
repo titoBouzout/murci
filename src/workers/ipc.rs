@@ -695,6 +695,11 @@ fn hear(mut stream: impl Read + Write + Send + 'static, desktops: &DesktopsHandl
     if BufReader::new((&mut stream).take(HEARD as u64 + 16)).read_line(&mut line).is_err() {
         return;
     }
+    // Before it is read: whoever sent it waits a moment, and starts an editor of
+    // its own with the same text if nothing is said by then.
+    if stream.write_all(b"ok\n").is_err() {
+        return;
+    }
     let line = line.trim_end_matches('\n');
     let launch = match line.split_once('\t') {
         Some(("launch", said)) => serde_json::from_str(said).ok(),
@@ -705,9 +710,6 @@ fn hear(mut stream: impl Read + Write + Send + 'static, desktops: &DesktopsHandl
         }),
         _ => None,
     };
-    if stream.write_all(b"ok\n").is_err() {
-        return;
-    }
     if let Some(launch) = launch {
         let held = launch.wait.then(|| Waiter { _stream: Box::new(stream) });
         // Which window it goes to depends on the desktop they are on.
@@ -839,6 +841,25 @@ mod tests {
         while say(&live, "ping\n") {
             std::thread::yield_now();
         }
+    }
+
+    /// A long text piped in is answered for once it is here, however long it
+    /// then takes to read: an answer too late is the text opened twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_is_answered_before_it_is_read() {
+        let dir = temp_dir("long");
+        let (tx, rx) = unbounded();
+        let live = dir.join("w-30.sock");
+        let _heard = listen(&live, crate::workers::desktops::spawn(tx)).unwrap();
+        let text = "\u{1}".repeat(8 << 20);
+        let message = format!("launch\t{}\n", serde_json::to_string(&Launch { text: Some(text.clone()), ..Default::default() }).unwrap());
+        let mut stream = meeting::connect(&live).unwrap();
+        assert!(told(&mut stream, &message));
+        let heard = std::time::Instant::now();
+        let Action::Launched { launch, .. } = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() else { panic!() };
+        assert!(launch.text.as_ref() == Some(&text));
+        assert!(heard.elapsed() > std::time::Duration::from_millis(20), "it was read before it was answered for");
     }
 
     /// A lookup nobody waited for is answered when it comes.

@@ -91,8 +91,9 @@ pub fn base_hunks(actions: &Sender<Action>, view: crate::state::tab::TabId, at: 
     std::thread::Builder::new()
         .name("git-base".into())
         .spawn(move || {
-            let _task = crate::state::progress::Work::new("Comparing with git").passing().start(&actions);
-            let hunks = staged(&path, encoding).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
+            let cancel = Arc::default();
+            let _task = crate::state::progress::Work::new("Comparing with git").stopped_at(&cancel).start(&actions);
+            let hunks = staged(&path, encoding, &cancel).map(|base| crate::state::diff::hunks(&base, &ours.to_string()));
             let _ = actions.send(Action::BaseHunks { view, at, version, hunks });
         })
         .expect("spawn git-base thread");
@@ -108,8 +109,9 @@ pub fn compare(actions: &Sender<Action>, doc: DocId, version: u64, base: Base, p
             let base = match base {
                 Base::Known(base) => Some(base),
                 Base::Ask => {
-                    let _task = crate::state::progress::Work::new("Comparing with git").passing().start(&actions);
-                    staged(&path, encoding).ok().map(Arc::from)
+                    let cancel = Arc::default();
+                    let _task = crate::state::progress::Work::new("Comparing with git").passing().stopped_at(&cancel).start(&actions);
+                    staged(&path, encoding, &cancel).ok().map(Arc::from)
                 }
             };
             let changed = base.as_deref().map(|base| crate::state::diff::changed(base, &ours)).unwrap_or_default();
@@ -126,10 +128,13 @@ pub fn stage_hunks(actions: &Sender<Action>, quiet: Quiet, doc: DocId, at: Vec<(
         .name("git-stage".into())
         .spawn(move || {
             let _quiet = quiet.wait();
-            let mut task = crate::state::progress::Work::new("Staging a change").start(&actions);
-            let staged = stage(&path, encoding, &ours.to_string(), &at);
-            if let Err(why) = &staged {
-                task.fail(format!("Not staged: {why}"));
+            let cancel = Arc::default();
+            let mut task = crate::state::progress::Work::new("Staging a change").stopped_at(&cancel).start(&actions);
+            let staged = stage(&path, encoding, &ours.to_string(), &at, &cancel);
+            match &staged {
+                Err(_) if cancel.load(Ordering::Relaxed) => task.finish(crate::state::progress::Ended::Stopped),
+                Err(why) => task.fail(format!("Not staged: {why}")),
+                Ok(_) => {}
             }
             let _ = actions.send(Action::HunksStaged { doc, count: staged.unwrap_or(0) });
         })
@@ -139,9 +144,9 @@ pub fn stage_hunks(actions: &Sender<Action>, quiet: Quiet, doc: DocId, at: Vec<(
 /// One at a time: each reads what is staged and writes it whole.
 static STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn stage(path: &std::path::Path, encoding: Option<Enc>, ours: &str, at: &[(usize, usize)]) -> Result<usize, String> {
+fn stage(path: &std::path::Path, encoding: Option<Enc>, ours: &str, at: &[(usize, usize)], cancel: &AtomicBool) -> Result<usize, String> {
     let _one = STAGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let base = staged(path, encoding)?;
+    let base = staged(path, encoding, cancel)?;
     let hunks = crate::state::diff::hunks(&base, ours);
     let is_kept = |hunk: &crate::state::diff::Hunk| at.iter().any(|&(from, to)| crate::state::diff::touching(std::slice::from_ref(hunk), from, to).next().is_some());
     let count = hunks.iter().filter(|hunk| is_kept(hunk)).count();
@@ -156,6 +161,10 @@ fn stage(path: &std::path::Path, encoding: Option<Enc>, ours: &str, at: &[(usize
     let (root, rel) = in_repository(path)?;
     let listed = answer(&root, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", &rel], None)?;
     let mode = listed.split(' ').next().filter(|mode| !mode.is_empty()).ok_or("git does not track it")?;
+    // The index is not touched until the last of these.
+    if cancel.load(Ordering::Relaxed) {
+        return Err("stopped".into());
+    }
     // Through the filters a `git add` of the file goes through.
     let blob = answer(&root, &["hash-object", "-w", "--stdin", "--path", &rel], Some(bytes))?;
     answer(&root, &["update-index", "--cacheinfo", &format!("{mode},{},{rel}", blob.trim())], None)?;
@@ -191,14 +200,17 @@ fn answer(root: &std::path::Path, argv: &[&str], input: Option<Vec<u8>>) -> Resu
 
 /// The index's copy of a file as a checkout would write it, line endings and
 /// all, or why there is none.
-fn staged(path: &std::path::Path, encoding: Option<Enc>) -> Result<String, String> {
+///
+/// Those filters are programs, and may fetch the file from somewhere.
+fn staged(path: &std::path::Path, encoding: Option<Enc>, cancel: &AtomicBool) -> Result<String, String> {
     let (root, rel) = in_repository(path)?;
     let out = command(&root)
-        .and_then(|mut git| git.args(["cat-file", "--filters", &format!(":{rel}")]).output())
+        .and_then(|mut git| output(git.args(["cat-file", "--filters", &format!(":{rel}")]), cancel))
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::NotFound => "git is not installed, or not on the PATH".to_string(),
             _ => format!("git: {err}"),
-        })?;
+        })?
+        .ok_or("stopped")?;
     match out.status.success() {
         true => Ok(match encoding {
             Some(encoding) => crate::state::encoding::decode(&out.stdout, encoding),
@@ -271,23 +283,42 @@ pub fn standing(actions: &Sender<Action>, request: u64, repos: Vec<crate::git::R
         .expect("spawn git-standing thread");
 }
 
+/// All a short run of git says, and how it ended. `None` when it was stopped.
+fn output(git: &mut Command, cancel: &AtomicBool) -> std::io::Result<Option<std::process::Output>> {
+    let mut child = program::Running::start(git.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let pipes = [
+        child.stdout.take().map(|out| Box::new(out) as Box<dyn Read + Send>),
+        child.stderr.take().map(|err| Box::new(err) as Box<dyn Read + Send>),
+    ];
+    let readers = pipes.into_iter().flatten().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            pipe.read_to_end(&mut said).map(|_| said)
+        })
+    });
+    let readers = readers.collect();
+    let status = program::wait(&mut child, cancel)?;
+    // Not waited for once stopped: something it started may hold the pipes.
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let Some(said) = program::read_out(readers, cancel) else {
+        return match cancel.load(Ordering::Relaxed) {
+            true => Ok(None),
+            false => Err(std::io::Error::other("something it left running holds its output")),
+        };
+    };
+    let mut said = said.into_iter();
+    let mut next = || said.next().unwrap_or_else(|| Ok(Vec::new()));
+    Ok(Some(std::process::Output { status, stdout: next()?, stderr: next()? }))
+}
+
 fn stands(repo: &crate::git::Repo, cancel: &AtomicBool) -> Option<crate::git::Standing> {
     let ask = |args: &[&str]| -> Option<String> {
         let mut git = command(&repo.root).ok()?;
-        git.env("GIT_LITERAL_PATHSPECS", "1").args(args).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = program::Running::start(&mut git).ok()?;
-        let mut out = child.stdout.take()?;
-        let reader = std::thread::spawn(move || {
-            let mut said = Vec::new();
-            out.read_to_end(&mut said).map(|_| said)
-        });
-        let ended = program::wait(&mut child, cancel).ok()?;
-        // Not waited for once stopped: something it started may hold the pipe.
-        if cancel.load(Ordering::Relaxed) || !ended.success() {
-            return None;
-        }
-        let said = program::read_out(vec![reader], cancel)?.pop()?.ok()?;
-        Some(String::from_utf8_lossy(&said).into_owned())
+        git.env("GIT_LITERAL_PATHSPECS", "1").args(args);
+        let out = output(&mut git, cancel).ok()?.filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let mut args = vec!["status", "--porcelain", "-z", "--branch", "--untracked-files=normal", "--"];
     args.extend(repo.rel.iter().map(String::as_str));
@@ -636,9 +667,33 @@ mod tests {
         std::fs::write(root.join("crlf.txt"), "one\r\ntwo\r\n").unwrap();
         std::fs::write(root.join("latin.txt"), b"caf\xe9\n").unwrap();
         git(&["add", "."]);
-        assert_eq!(staged(&root.join("crlf.txt"), None).unwrap(), "one\r\ntwo\r\n");
-        assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252.into())).unwrap(), "caf\u{e9}\n");
-        assert!(staged(&root.join("absent.txt"), None).is_err());
+        assert_eq!(staged(&root.join("crlf.txt"), None, &AtomicBool::new(false)).unwrap(), "one\r\ntwo\r\n");
+        assert_eq!(staged(&root.join("latin.txt"), Some(encoding_rs::WINDOWS_1252.into()), &AtomicBool::new(false)).unwrap(), "caf\u{e9}\n");
+        assert!(staged(&root.join("absent.txt"), None, &AtomicBool::new(false)).is_err());
+    }
+
+    /// A filter may fetch the file from somewhere that does not answer.
+    #[cfg(unix)]
+    #[test]
+    fn reading_the_staged_copy_can_be_stopped() {
+        let root = crate::testing::temp_path("murci-staged-slow");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| assert!(command(&root).unwrap().args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        git(&["config", "filter.slow.smudge", "sleep 30"]);
+        std::fs::write(root.join(".gitattributes"), "slow.txt filter=slow\n").unwrap();
+        std::fs::write(root.join("slow.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        let cancel = AtomicBool::new(false);
+        let begun = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| stage(&root.join("slow.txt"), None, "two\n", &[(0, 1)], &cancel));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!reading.is_finished());
+            cancel.store(true, Ordering::Relaxed);
+            assert_eq!(reading.join().unwrap(), Err("stopped".into()));
+        });
+        assert!(begun.elapsed() < std::time::Duration::from_secs(15));
     }
 
     /// Whatever it is called: a Mac's git writes accents another way than its disk.

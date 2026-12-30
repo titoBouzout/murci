@@ -50,6 +50,15 @@
   // Radius of a tab's top corners.
   "tab_rounding": 4.0,
 
+  // Size of a tab's close button.
+  "tab_close_button": 15.0,
+
+  // Size of the cross inside a tab's close button.
+  "tab_close_size": 11.0,
+
+  // Width of a button at the end of the tab bar.
+  "tabbar_button_width": 28.0,
+
   // Empty space kept at the end of the tab bar for dragging the window.
   "tabbar_grip": 30.0,
 
@@ -94,6 +103,9 @@
 
   // Width of the shelf's text field. It shrinks to fit beside the buttons.
   "shelf_field_width": 320.0,
+
+  // Space inside the shelf's text field, around what is typed.
+  "shelf_field_padding": [2.0,4.0,2.0,4.0],
 
   // Height of the status line.
   "statusbar_height": 22.0,
@@ -164,6 +176,9 @@
   // Space kept between a popup and the edge of the screen, in points.
   "popup_margin": 4.0,
 
+  // Space inside a popup's button, around its caption.
+  "popup_button_padding": [3.0,9.0,3.0,9.0],
+
   // Width of the command palette.
   "palette_width": 560.0,
 
@@ -220,6 +235,9 @@
 
   // Distance between a tooltip and what it describes.
   "tooltip_gap": 4.0,
+
+  // Largest width of a tooltip. Longer lines wrap.
+  "tooltip_max_width": 520.0,
 
   // Width of a dialog.
   "dialog_width": 420.0,

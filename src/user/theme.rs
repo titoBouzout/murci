@@ -190,6 +190,12 @@ pub struct Metrics {
     pub tab_min_width: f32,
     pub tab_max_width: f32,
     pub tab_rounding: f32,
+    /// The square clicked to close a tab, and the cross in it. The tab reserves
+    /// just the square, so no hole opens between the name and the cross.
+    pub tab_close_button: f32,
+    pub tab_close_size: f32,
+    /// Each of the buttons at the end of the bar, the window's own among them.
+    pub tabbar_button_width: f32,
     /// The blank kept at the end of the tab bar, before the corner controls.
     /// With no title bar it is the piece of the window you can always take hold
     /// of to move it, so it is reserved even when the tabs would otherwise fill
@@ -231,6 +237,7 @@ pub struct Metrics {
     /// what is left after the buttons, so a narrow window shrinks the field
     /// instead of pushing them off the end.
     pub shelf_field_width: f32,
+    pub shelf_field_padding: Edges,
 
     // ---- the status bar --------------------------------------------------
     pub statusbar_height: f32,
@@ -311,6 +318,7 @@ pub struct Metrics {
     pub popup_min_width: f32,
     /// Air between a popup and the edge of the screen it is nearest.
     pub popup_margin: f32,
+    pub popup_button_padding: Edges,
     pub palette_width: f32,
     pub palette_rows: usize,
     pub palette_row_height: f32,
@@ -350,6 +358,9 @@ pub struct Metrics {
     /// Between the box a tooltip belongs to and the tooltip itself. A tooltip
     /// is centred on that box, so this is the only distance it keeps from it.
     pub tooltip_gap: f32,
+    /// Wide enough for a sentence of a compiler's, narrow enough that the eye
+    /// finds the next line.
+    pub tooltip_max_width: f32,
     pub dialog_width: f32,
     pub dialog_padding: Edges,
     pub dialog_gap: f32,
@@ -430,6 +441,9 @@ impl Default for Metrics {
             // a nick of chrome between the two. Kept as a number rather than
             // deleted: a taste for round tabs is one line of theme.json away.
             tab_rounding: 4.0,
+            tab_close_button: 15.0,
+            tab_close_size: 11.0,
+            tabbar_button_width: 28.0,
             tabbar_grip: 30.0,
 
             icon_button: 24.0,
@@ -451,6 +465,7 @@ impl Default for Metrics {
             shelf_gap: 10.0,
             shelf_item_padding: 8.0,
             shelf_field_width: 320.0,
+            shelf_field_padding: Edges::symmetric(2.0, 4.0),
             statusbar_height: 22.0,
             statusbar_padding: Edges::symmetric(2.0, 4.0),
             statusbar_gap: 12.0,
@@ -479,6 +494,7 @@ impl Default for Metrics {
             popup_max_height: 300.0,
             popup_min_width: 80.0,
             popup_margin: 4.0,
+            popup_button_padding: Edges::symmetric(3.0, 9.0),
             palette_width: 560.0,
             palette_icon_width: 16.0,
             palette_rows: 12,
@@ -501,6 +517,7 @@ impl Default for Metrics {
             menu_max_height: 0.0,
             tooltip_padding: Edges::symmetric(4.0, 7.0),
             tooltip_gap: 4.0,
+            tooltip_max_width: 520.0,
             dialog_width: 420.0,
             dialog_padding: Edges::all(14.0),
             dialog_gap: 6.0,
@@ -616,6 +633,9 @@ impl Metrics {
         self.tab_min_width = self.tab_min_width.clamp(20.0, 400.0);
         self.tab_max_width = self.tab_max_width.max(self.tab_min_width).clamp(20.0, 900.0);
         self.tab_rounding = self.tab_rounding.clamp(0.0, 20.0);
+        self.tab_close_button = self.tab_close_button.clamp(6.0, 60.0);
+        self.tab_close_size = self.tab_close_size.clamp(4.0, 60.0);
+        self.tabbar_button_width = self.tabbar_button_width.clamp(12.0, 120.0);
         self.tabbar_grip = self.tabbar_grip.clamp(0.0, 400.0);
         // The shelf takes its height off the document, so it is bounded the
         // way the two bars around it are.
@@ -637,6 +657,9 @@ impl Metrics {
         self.popup_max_width = self.popup_max_width.clamp(self.popup_min_width, 4000.0);
         self.popup_max_height = self.popup_max_height.clamp(40.0, 4000.0);
         self.popup_margin = self.popup_margin.clamp(0.0, 200.0);
+        self.popup_button_padding = edges(self.popup_button_padding);
+        self.tooltip_max_width = self.tooltip_max_width.clamp(80.0, 2000.0);
+        self.shelf_field_padding = edges(self.shelf_field_padding);
         self.palette_icon_width = self.palette_icon_width.clamp(0.0, 120.0);
 
         self.icon_button = self.icon_button.clamp(10.0, 80.0);
@@ -746,6 +769,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tab_min_width", "Smallest width of a tab. Tabs never shrink below their name and close button; the bar scrolls when they do not fit."),
     ("tab_max_width", "Largest width of a tab. Longer names are cut short."),
     ("tab_rounding", "Radius of a tab's top corners."),
+    ("tab_close_button", "Size of a tab's close button."),
+    ("tab_close_size", "Size of the cross inside a tab's close button."),
+    ("tabbar_button_width", "Width of a button at the end of the tab bar."),
     ("tabbar_grip", "Empty space kept at the end of the tab bar for dragging the window."),
     ("icon_button", "Size of an icon button."),
     ("icon_size", "Size of the icon inside an icon button."),
@@ -761,6 +787,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("shelf_gap", "Space between two items on the shelf."),
     ("shelf_item_padding", "Space inside a shelf button, around its caption."),
     ("shelf_field_width", "Width of the shelf's text field. It shrinks to fit beside the buttons."),
+    ("shelf_field_padding", "Space inside the shelf's text field, around what is typed."),
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Space between the status line's edge and its items, which have `statusbar_item_padding` of their own."),
     ("statusbar_gap", "Space between two items in the status line."),
@@ -784,6 +811,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_max_height", "Largest height of a popup that has not been dragged, in points. Longer content scrolls."),
     ("popup_min_width", "Smallest width of a popup, in points."),
     ("popup_margin", "Space kept between a popup and the edge of the screen, in points."),
+    ("popup_button_padding", "Space inside a popup's button, around its caption."),
     ("palette_width", "Width of the command palette."),
     ("palette_rows", "How many rows the palette shows at once."),
     ("palette_row_height", "Height of a palette row."),
@@ -803,6 +831,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("menu_max_height", "Largest height of a context menu before it scrolls. 0 lets it use the whole window."),
     ("tooltip_padding", "Space inside a tooltip, around its text."),
     ("tooltip_gap", "Distance between a tooltip and what it describes."),
+    ("tooltip_max_width", "Largest width of a tooltip. Longer lines wrap."),
     ("dialog_width", "Width of a dialog."),
     ("dialog_padding", "Space inside a dialog's frame."),
     ("dialog_gap", "Space between a dialog's title, message and buttons."),

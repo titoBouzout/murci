@@ -749,7 +749,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // What it is, and blank bar out to the buttons to drag it by —
                 // the same gesture the tab bar's blank is, because it is the
                 // same thing: a window with nowhere to grab cannot be moved.
-                let blank = egui::Rect::from_min_max(full.left_top(), egui::Pos2::new(if has_buttons { super::tabbar::window_buttons_rect(bar).left() } else { full.right() }, full.bottom()));
+                let blank = egui::Rect::from_min_max(full.left_top(), egui::Pos2::new(if has_buttons { super::tabbar::window_buttons_rect(state, bar).left() } else { full.right() }, full.bottom()));
                 let response =
                     ui.interact(blank, ui.scope_id().with("settings_drag"), egui::Sense::click_and_drag());
                 if response.drag_started_by(egui::PointerButton::Primary) {

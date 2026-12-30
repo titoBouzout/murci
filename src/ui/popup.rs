@@ -19,14 +19,6 @@ use crate::ui::Ctx;
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
-/// Air inside one of the buttons a hover offers to ask next, around its word.
-/// Not in `theme.json` for the reason a button's own padding never is: it is
-/// the shape of the button, not a gap in the window.
-///
-/// The air *between* them, and between the row and the three edges of the box
-/// it sits in, is the popup's own padding — one number for every gap in the
-/// strip, and the same one the text beside it keeps from the border.
-const ASK_PADDING: Vec2 = Vec2::new(9.0, 3.0);
 
 /// How tall a row is and how wide a character, as the editor inside draws them.
 pub(super) fn cell(state: &AppState, ui: &egui::Ui) -> (f32, f32) {
@@ -117,7 +109,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let asks = asks_for(state, popup);
     // A button is its word plus its own padding; the strip is that plus the
     // popup's, top and bottom, so the row sits in the same air the text does.
-    let ask_button_h = state.ui_font_size() + 4.0 + ASK_PADDING.y * 2.0;
+    let ask_button_h = state.ui_font_size() + 4.0 + state.theme().metrics.popup_button_padding.vertical();
     // The arrows to the other overloads are at the right of that row, which is
     // there for them alone where nothing can be asked.
     let chrome_h = match asks.is_empty() && popup.overloads.is_none() {
@@ -155,9 +147,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // narrower than the words on it, or the last button would be cut off by the
     // border. So the row is measured, once, and the box is at least that wide.
     let ask_w = {
-        let size = state.ui_font_size();
         let turn = popup.overloads.as_ref().map(|others| turn_width(ui, state, &others.label()));
-        let widths = asks.iter().map(|(label, _)| ask_width(ui, size, label)).chain(turn);
+        let widths = asks.iter().map(|(label, _)| ask_width(ui, state, label)).chain(turn);
         // A gap before each of them and one after the last: the row is the
         // same number repeated, and this is what that number comes to.
         widths.map(|w| pad.left + w).sum::<f32>() + pad.right
@@ -308,7 +299,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
 
 /// How wide the arrows and the words between them are.
 fn turn_width(ui: &egui::Ui, state: &AppState, label: &str) -> f32 {
-    state.metrics().icon_button * 2.0 + ask_width(ui, state.ui_font_size(), label)
+    state.metrics().icon_button * 2.0 + ask_width(ui, state, label)
 }
 
 /// The arrows to the other overloads, with which this is between them, against
@@ -322,9 +313,9 @@ fn turn_arrows(state: &AppState, ui: &egui::Ui, popup: &Popup, row: Rect) -> Vec
     let label = ui.painter().layout_no_wrap(others.label(), font, theme.text_dim);
     let arrow = Vec2::new(theme.metrics.icon_button, row.height());
     let left = Rect::from_min_size(Pos2::new(start, row.top()), arrow);
-    let words = Rect::from_min_size(left.right_top(), Vec2::new(label.size().x + ASK_PADDING.x * 2.0, row.height()));
+    let words = Rect::from_min_size(left.right_top(), Vec2::new(label.size().x + theme.metrics.popup_button_padding.horizontal(), row.height()));
     let right = Rect::from_min_size(words.right_top(), arrow);
-    let at = Pos2::new(words.left() + ASK_PADDING.x, words.center().y - label.size().y / 2.0);
+    let at = Pos2::new(words.left() + theme.metrics.popup_button_padding.left, words.center().y - label.size().y / 2.0);
     ui.painter().galley(at, label, theme.text_dim);
     for (rect, glyph, tip, back) in [
         (left, crate::ui::icon::CHEVRON_LEFT, "Previous overload", true),
@@ -369,13 +360,13 @@ fn asks_for(state: &AppState, popup: &Popup) -> Vec<(&'static str, Ask)> {
 /// How wide the button for one of them is: its word, plus its own padding.
 /// Asked twice — once to say how narrow the box may be, once to lay the row
 /// out — so it is one answer rather than two that have to agree.
-fn ask_width(ui: &egui::Ui, size: f32, label: &str) -> f32 {
-    let font = egui::FontId::proportional(size);
+fn ask_width(ui: &egui::Ui, state: &AppState, label: &str) -> f32 {
+    let font = egui::FontId::proportional(state.ui_font_size());
     ui.ctx().fonts_mut(|f| {
         f.layout_no_wrap(label.to_string(), font, egui::Color32::WHITE)
             .size()
             .x
-    }) + ASK_PADDING.x * 2.0
+    }) + state.theme().metrics.popup_button_padding.horizontal()
 }
 
 /// The row of them along the bottom of a hover, and the overloads' arrows.
@@ -464,7 +455,7 @@ fn ask_bar(
         actions.extend(turn_arrows(state, ui, popup, row));
         let mut x = rect.left() + pad.left;
         for (label, ask) in asks {
-            let w = ask_width(ui, size, label);
+            let w = ask_width(ui, state, label);
             let at = Rect::from_min_size(
                 Pos2::new(x, rect.top() + pad.top),
                 Vec2::new(w, button_h),

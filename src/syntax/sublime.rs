@@ -1057,6 +1057,20 @@ pub fn prose_skip_term(scopes: &[String]) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// Definitions kept somewhere else and linked here are the user's too.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_of_definitions_is_looked_in() {
+        let (kept, user) = (crate::testing::temp_path("kept-syntaxes"), crate::testing::temp_path("user-syntaxes"));
+        for dir in [&kept, &user] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&kept, user.join("mine")).unwrap();
+        assert!(!has_definitions(&user));
+        std::fs::write(kept.join("mine.sublime-syntax"), "").unwrap();
+        assert!(has_definitions(&user));
+    }
+
     /// A comma or a pipe inside parentheses divides the group, not the list.
     #[test]
     fn a_group_in_a_list_of_selectors_is_one_term() {

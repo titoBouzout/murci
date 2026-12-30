@@ -30,10 +30,6 @@
 
 use crate::state::AppState;
 
-/// How wide a tooltip may get before it wraps. Wide enough for a sentence of a
-/// compiler's prose, narrow enough that the eye finds the next line.
-pub const MAX_WIDTH: f32 = 520.0;
-
 /// Attach a tooltip to something that was allocated: hovering the response
 /// shows it, centred under it.
 pub fn on(state: &AppState, response: &egui::Response, text: impl AsRef<str>) {
@@ -84,12 +80,12 @@ fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, side: egui::RectAlign, te
         .frame(frame);
     let color = theme.text;
     let size = state.ui_font_size();
-    tip.show(|ui| body(ui, color, size, &text));
+    tip.show(|ui| body(ui, metrics.tooltip_max_width, color, size, &text));
 }
 
 /// What is inside one.
-fn body(ui: &mut egui::Ui, color: egui::Color32, size: f32, text: &str) {
-    ui.set_max_width(MAX_WIDTH);
+fn body(ui: &mut egui::Ui, max_width: f32, color: egui::Color32, size: f32, text: &str) {
+    ui.set_max_width(max_width);
     // Its words sense the pointer, which is what makes egui keep the box up
     // long enough for it to arrive.
     super::words::label(ui, egui::RichText::new(text).size(size).color(color));

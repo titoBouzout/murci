@@ -300,15 +300,14 @@ impl App {
         let roots: Vec<std::path::PathBuf> = match named.is_empty() {
             true => crate::launch::folder()
                 .filter(|dir| crate::state::worth_showing(dir) && !is_where_programs_are(dir))
-                .map(std::path::Path::to_path_buf)
+                .map(|dir| crate::disk::real(dir).unwrap_or_else(|_| dir.to_path_buf()))
                 .into_iter()
                 .collect(),
             false => named,
         };
         // Backwards, because a root is added at the *top*: put the last one up
         // first and the sidebar reads in the order they were typed.
-        for root in roots.into_iter().rev() {
-            let path = crate::disk::real(&root).unwrap_or(root);
+        for path in roots.into_iter().rev() {
             app.state.apply(Action::ShowTreeRoot { path, window: None, reveal: None }, &app.workers);
         }
 

@@ -1220,11 +1220,13 @@ fn run_checked(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, tur
 
 /// Look at one more of the things wanted, and say what a round over them came
 /// to. `row` is there for as long as the round is.
-fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, actions: &Sender<Action>, turn: &Turn) {
+fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, looks: &Sender<Receiver<()>>, actions: &Sender<Action>, turn: &Turn) {
     let row_now = row.get_or_insert_with(|| Work::new("Looking for changes on disk").passing().once_slow(actions));
     row_now.advance(1, String::new);
     let changes = {
         let _turn = take(turn);
+        let (_until_done, is_done) = crossbeam_channel::bounded(0);
+        let _ = looks.send(is_done);
         checker.step()
     };
     if !checker.is_going()
@@ -1244,12 +1246,24 @@ fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, a
     }
 }
 
+/// Lists each look that a disk keeps waiting. The thread that looks cannot say
+/// so: it is the one that waits.
+fn list_waits(looks: Receiver<Receiver<()>>, actions: &Sender<Action>) {
+    for is_done in looks {
+        if is_done.recv_timeout(crate::state::progress::DELAY) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
+            let _row = Work::new("Waiting for a disk to answer").passing().start(actions);
+            let _ = is_done.recv();
+        }
+    }
+}
+
 /// With a `checker` that is not told where, nothing is watched: it looks, between
 /// one request and the next. So it is on Windows, on a disk other machines write
 /// on, which no system tells of, and where there are no watches left to take. On this thread, so that a folder has been looked at by the time the
 /// listing asked for after it is read.
 fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Turn) {
     let mut row: Option<Reporter> = None;
+    let mut looks: Option<Sender<Receiver<()>>> = None;
     let interest: Arc<Mutex<Interest>> = Default::default();
     // Made for the first folder watched, and held for the life of the thread.
     let mut debouncer: Option<FsDebouncer> = None;
@@ -1273,7 +1287,13 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             recv(due) -> _ => {
                 if let Some(checker) = &mut checker {
                     let wanted = interest.lock().unwrap_or_else(|e| e.into_inner());
-                    check(checker, &wanted, &mut row, &actions, &turn);
+                    let looks = looks.get_or_insert_with(|| {
+                        let (looks, begun) = crossbeam_channel::unbounded();
+                        let actions = actions.clone();
+                        std::thread::spawn(move || list_waits(begun, &actions));
+                        looks
+                    });
+                    check(checker, &wanted, &mut row, looks, &actions, &turn);
                 }
                 continue;
             }
@@ -3867,6 +3887,27 @@ mod tests {
     #[cfg(unix)]
     fn saved(action: &Action, wanted: u64) -> bool {
         matches!(action, Action::FileSaved { save, .. } if *save == wanted)
+    }
+
+    /// A disk that does not answer holds the thread that looks at it, and is
+    /// listed for as long as it does; one that answers is not.
+    #[test]
+    fn a_look_that_waits_for_its_disk_is_listed() {
+        use crate::state::progress::DELAY;
+        let (actions, listed) = crossbeam_channel::unbounded();
+        let (looks, begun) = crossbeam_channel::unbounded();
+        let lister = std::thread::spawn(move || list_waits(begun, &actions));
+        let (answered, is_done) = crossbeam_channel::bounded(0);
+        looks.send(is_done).unwrap();
+        drop(answered);
+        assert!(listed.recv_timeout(DELAY * 2).is_err());
+
+        let (answered, is_done) = crossbeam_channel::bounded(0);
+        looks.send(is_done).unwrap();
+        assert!(matches!(listed.recv_timeout(DELAY * 20), Ok(Action::Task { .. })));
+        drop((answered, looks));
+        lister.join().unwrap();
+        assert!(matches!(listed.try_iter().last(), Some(Action::Task { .. })), "and it is over");
     }
 
     /// What a save made by mistake goes, and nothing anybody has touched.
