@@ -84,6 +84,7 @@ fn footprint(pid: libc::pid_t) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::PATIENCE;
     use crate::workers::program::Running;
     use std::process::{Command, Stdio};
     use std::time::Instant;
@@ -93,22 +94,28 @@ mod tests {
     fn what_uses_too_much_is_ended_and_what_does_not_is_let_be() {
         const MB: u64 = 1024 * 1024;
         let started = |most: u64| {
-            let script = r#"perl -e '$x = "a" x 300e6; sleep 60' & wait"#;
+            let script = r#"perl -e '$x = "a" x 300e6; sleep 600' & wait"#;
             let running = Running::start_owned(Command::new("sh").args(["-c", script]).stdin(Stdio::null())).unwrap();
             let said = watch(running.id(), most).unwrap();
             (running, said)
         };
         let (mut little, was_little) = started(u64::from(u32::MAX));
         let (mut much, was_much) = started(100 * MB);
-        let until = Instant::now() + Duration::from_secs(40);
+        let used = |running: &Running| members(rustix::process::Pid::from_raw(running.id() as i32).unwrap()).into_iter().map(footprint).sum::<u64>();
+        let until = Instant::now() + PATIENCE;
         while much.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < until, "still there, with {:?}", members(rustix::process::Pid::from_raw(much.id() as i32).unwrap()).into_iter().map(footprint).collect::<Vec<_>>());
+            assert!(Instant::now() < until, "still there, with {}", used(&much));
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(was_much());
+        // It takes its memory when it gets to run, which may be after the other has ended.
+        while used(&little) < 200 * MB {
+            assert!(Instant::now() < until, "what it started is not counted, with {}", used(&little));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Looked at once more with all of it.
+        std::thread::sleep(LOOK + LOOK / 2);
         assert!(little.try_wait().unwrap().is_none(), "ended though it may use this much");
-        let group = rustix::process::Pid::from_raw(little.id() as i32).unwrap();
-        assert!(members(group).into_iter().map(footprint).sum::<u64>() > 200 * MB, "what it started is counted");
         assert!(!was_little());
         little.kill_all();
         little.wait().unwrap();

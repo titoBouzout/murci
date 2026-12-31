@@ -128,6 +128,7 @@ fn run(rx: Receiver<Request>, actions: Sender<Action>) {
 mod tests {
     use super::*;
     use crate::state::needle::{Matching, Query};
+    use crate::testing::{said, PATIENCE};
 
     /// The list stops at `MAX`, and says so.
     ///
@@ -171,8 +172,7 @@ mod tests {
         }
         drop(ask);
         run(asked, tx);
-        let answered: Vec<u64> = rx
-            .try_iter()
+        let answered: Vec<u64> = std::iter::from_fn(|| said(&rx, PATIENCE))
             .map(|action| match action {
                 Action::Matched { version, .. } => version,
                 _ => panic!("not an answer about a search"),
@@ -208,7 +208,7 @@ mod tests {
             (query("(", true, false, true), vec![]),
         ] {
             handle.matches(request(1, 1, "fo, fooo\n", asked));
-            let Action::Matched { matches, .. } = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply")
+            let Action::Matched { matches, .. } = said(&rx, PATIENCE).expect("no reply")
             else {
                 panic!("not an answer about a search");
             };
@@ -227,7 +227,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn(tx);
         handle.matches(request(1, 42, "needle needle\n", query("needle", false, false, false)));
-        let action = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("no reply");
+        let action = said(&rx, PATIENCE).expect("no reply");
         let Action::Matched { version, matches, .. } = action else {
             panic!("not an answer about a search");
         };
@@ -247,10 +247,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn(tx);
         let ask = |case, whole_word| request(1, 1, "Foo food foo\n", query("foo", case, whole_word, false));
-        let answer = |rx: &Receiver<Action>| match rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("no reply")
-        {
+        let answer = |rx: &Receiver<Action>| match said(rx, PATIENCE).expect("no reply") {
             Action::Matched { matches, .. } => matches.at.into_iter().map(|(start, _)| start).collect::<Vec<_>>(),
             _ => panic!("not an answer about a search"),
         };

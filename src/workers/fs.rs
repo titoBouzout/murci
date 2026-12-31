@@ -3923,13 +3923,13 @@ mod tests {
         let (looks, begun) = crossbeam_channel::unbounded();
         let lister = std::thread::spawn(move || list_waits(begun, &actions));
         let (answered, is_done) = crossbeam_channel::bounded(0);
-        looks.send(is_done).unwrap();
         drop(answered);
+        looks.send(is_done).unwrap();
         assert!(listed.recv_timeout(DELAY * 2).is_err());
 
         let (answered, is_done) = crossbeam_channel::bounded(0);
         looks.send(is_done).unwrap();
-        assert!(matches!(listed.recv_timeout(DELAY * 20), Ok(Action::Task { .. })));
+        assert!(matches!(listed.recv_timeout(PATIENCE), Ok(Action::Task { .. })));
         drop((answered, looks));
         lister.join().unwrap();
         assert!(matches!(listed.try_iter().last(), Some(Action::Task { .. })), "and it is over");
@@ -5432,18 +5432,7 @@ mod tests {
         (search, resume_tx, asked)
     }
 
-    /// For a machine busy with every other test too: only what hangs takes this long.
-    const PATIENCE: Duration = Duration::from_secs(60);
-
-    /// The next thing said other than how far along it is.
-    fn said(rx: &Receiver<Action>, patience: Duration) -> Option<Action> {
-        loop {
-            match rx.recv_timeout(patience).ok()? {
-                Action::Task { .. } => {}
-                action => return Some(action),
-            }
-        }
-    }
+    use crate::testing::{said, PATIENCE};
 
     fn answers(rx: &Receiver<Action>) -> Vec<FileHits> {
         let mut files = Vec::new();

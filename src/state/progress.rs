@@ -459,6 +459,8 @@ mod tests {
     fn a_dropped_reporter_finishes_its_task() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut quick = Work::new("Finding").once_slow(&tx);
+        // Quick however slow the machine is.
+        quick.since = Instant::now() + Duration::from_secs(3600);
         quick.advance(1, String::new);
         drop(quick);
         assert!(rx.try_recv().is_err(), "nothing was said about it");

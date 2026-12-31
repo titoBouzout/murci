@@ -30,6 +30,7 @@
 //! minute budget), so an hour cannot be a run still going, and the worst case
 //! is one root left behind until somebody next runs the tests.
 
+use crate::state::action::Action;
 use std::path::{Path, PathBuf};
 
 /// Numbers below what is asked for, the same ones every run for one seed, so
@@ -126,6 +127,20 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             done => return done,
+        }
+    }
+}
+
+/// For a machine busy with every other test too: only what hangs takes this long.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The next thing a worker says other than how far along it is, which it says
+/// or not by how fast the machine is.
+pub fn said(rx: &crossbeam_channel::Receiver<Action>, patience: std::time::Duration) -> Option<Action> {
+    loop {
+        match rx.recv_timeout(patience).ok()? {
+            Action::Task { .. } => {}
+            action => return Some(action),
         }
     }
 }
