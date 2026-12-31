@@ -36,7 +36,7 @@ impl egui::Plugin for InOrder {
         let Waiting { mut events, mut places } = self.waiting.remove(&input.viewport_id).unwrap_or_default();
         events.append(&mut input.events);
         places.append(&mut keymap::Struck::places(ctx, input.viewport_id));
-        let (count, struck) = together(&events, &places, ctx.dragged_id().is_some());
+        let (count, struck) = together(&events, &places, Hand::of(ctx));
         struck.leave(ctx, input.viewport_id);
         let rest = events.split_off(count);
         if !rest.is_empty() {
@@ -62,29 +62,49 @@ enum Struck {
     Chord(egui::Modifiers, egui::Key),
 }
 
+/// What the pointer was doing before the frame.
+struct Hand {
+    is_dragging: bool,
+    pressed_at: Option<egui::Pos2>,
+    /// How far a click may go, as egui has it.
+    reach: f32,
+}
+
+impl Hand {
+    fn of(ctx: &egui::Context) -> Hand {
+        Hand {
+            is_dragging: ctx.dragged_id().is_some(),
+            pressed_at: ctx.input(|input| input.pointer.press_origin()),
+            reach: ctx.options(|options| options.input_options.max_click_dist),
+        }
+    }
+}
+
 /// How many of `events` one frame may have, and where its keys were struck.
-/// `is_dragging` when something is already in the pointer's hand.
-fn together(events: &[Event], places: &[Place], is_dragging: bool) -> (usize, keymap::Struck) {
+fn together(events: &[Event], places: &[Place], hand: Hand) -> (usize, keymap::Struck) {
     let mut before = None;
     let mut struck = keymap::Struck::default();
     let mut places = places.iter().copied();
     // A click is read under the keys held at the end of its frame.
-    let mut clicked = false;
-    let mut moved = false;
+    let mut clicked = None;
+    let mut pressed_at = hand.pressed_at;
+    let mut is_away = false;
     for (at, event) in events.iter().enumerate() {
-        if clicked && matches!(event, Event::ModifiersChanged(_)) {
+        if clicked.is_some() && matches!(event, Event::ModifiersChanged(_)) {
             return (at, struck);
         }
-        // egui asks once a frame what is under the pointer, and where it is last.
-        if clicked && matches!(event, Event::PointerMoved(_)) {
-            return (at, struck);
+        match event {
+            // egui asks once a frame what is under the pointer, and where it is last.
+            Event::PointerMoved(to) if clicked.is_some_and(|at| at != *to) => return (at, struck),
+            Event::PointerMoved(to) => is_away |= pressed_at.is_some_and(|from| from.distance(*to) > hand.reach),
+            // And what is let go of in the frame it is taken away was never taken.
+            Event::PointerButton { pressed: false, .. } if is_away && !hand.is_dragging => return (at, struck),
+            Event::PointerButton { pos, pressed, .. } => {
+                clicked = Some(*pos);
+                pressed_at = pressed.then_some(*pos);
+            }
+            _ => {}
         }
-        // And what is let go of in the frame it moves was never taken.
-        if moved && !is_dragging && matches!(event, Event::PointerButton { pressed: false, .. }) {
-            return (at, struck);
-        }
-        moved |= matches!(event, Event::PointerMoved(_));
-        clicked |= matches!(event, Event::PointerButton { .. });
         let now = match event {
             Event::Key { pressed: true, key, modifiers, .. } => match events.get(at + 1) {
                 Some(Event::Text(_)) => Some(Struck::Text),
@@ -218,6 +238,33 @@ mod tests {
             });
         }
         happened
+    }
+
+    /// Where the pointer is said to be again, or shook a little, is no way gone: each
+    /// frame more would count towards the time a click may take.
+    #[test]
+    fn a_click_is_in_no_more_frames_than_it_was() {
+        let at = egui::pos2(50.0, 50.0);
+        let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let frames = |events: Vec<Event>| {
+            let ctx = egui::Context::default();
+            ctx.add_plugin(super::InOrder::default());
+            let mut struck = Some(events);
+            let mut count = 1;
+            loop {
+                let mut is_behind = false;
+                let raw = egui::RawInput { events: struck.take().unwrap_or_default(), ..Default::default() };
+                let _ = crate::testing::frame(&ctx, raw, |ui| is_behind = super::is_behind(ui.ctx()));
+                if !is_behind {
+                    return count;
+                }
+                count += 1;
+            }
+        };
+        let to = |x| Event::PointerMoved(at + egui::vec2(x, 0.0));
+        assert_eq!(frames(vec![to(0.0), button(true), to(0.0), button(false)]), 1);
+        assert_eq!(frames(vec![to(0.0), button(true), to(2.0), button(false)]), 2);
+        assert_eq!(frames(vec![to(0.0), button(true), to(200.0), button(false)]), 3);
     }
 
     /// A slow frame has all of a gesture, and it is of what it began on.

@@ -184,11 +184,21 @@ def apps():
     return [int(pid) for pid in found.split()]
 
 
+def in_front():
+    return script('tell application "System Events" to get unix id of first process whose frontmost is true')
+
+
 def to_front():
-    until(lambda: script(f'tell application "System Events" to set frontmost of (first process whose unix id is {murci.pid}) to true') == "", "Murci to come forward")
-    until(lambda: script(f'tell application "System Events" to get frontmost of (first process whose unix id is {murci.pid})') == "true", "Murci to be in front")
-    # Its window has the keyboard a moment after, and a click before that only brings it forward.
-    time.sleep(1.2)
+    process = f"(first process whose unix id is {murci.pid})"
+
+    def stays():
+        script(f'tell application "System Events" to set frontmost of {process} to true')
+        # Its window has the keyboard a moment after, and a click before that only brings it
+        # forward. And Finder may come before it on its own, with a disk that is new to it.
+        time.sleep(1.2)
+        return in_front() == str(murci.pid)
+
+    until(stays, "Murci to be in front, and stay there", 20)
 
 
 def stop():
@@ -559,9 +569,6 @@ def waited():
     said = " ".join(f"{name}={shlex.quote(value)}" for name, value in ours().items())
     write(go, f"#!/bin/sh\nuntil [ -e {ready} ]; do sleep 0.1; done\n{said} {shlex.quote(MURCI)} --wait {shlex.quote(str(PROJECT / 'two.txt'))}\necho over > {over}\nread rest\n")
     go.chmod(0o755)
-
-    def in_front():
-        return script('tell application "System Events" to get unix id of first process whose frontmost is true')
 
     def shell():
         return subprocess.run(["pgrep", "-x", "Terminal"], capture_output=True, text=True).stdout.split()
@@ -1678,7 +1685,7 @@ def disk_out():
         time.sleep(3)
         to_front()
         press("cmd+s")
-        until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}", 20)
+        until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}, with {in_front()} in front of {murci.pid}", 20)
         press("text:z")
         # The system may be busy with it, and may have taken its folder all the same.
         until(lambda: detach("-force").returncode == 0 or not at.exists(), "it to be torn out", 30)
