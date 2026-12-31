@@ -497,8 +497,8 @@ mod tests {
         assert!(asked.len() <= 6, "asked in turns: {}", asked.len());
     }
 
-    /// Half a window is narrower than a row of a search likes to be: the field
-    /// gives way, and what is beside it is all there, and is pressed.
+    /// Half a window is narrower than a row of a search likes to be: what is not
+    /// beside the field is under it, all of it there, and is pressed.
     #[test]
     fn a_search_fits_in_half_a_window() {
         use crate::keymap::Command;
@@ -512,7 +512,8 @@ mod tests {
         let close = texts.iter().filter(|(text, at)| text == crate::ui::icon::CLOSE && page.contains(*at)).map(|(_, at)| *at).next().expect("its button");
         for caption in ["Aa", "Word", "Regexp"] {
             let (_, at) = texts.iter().find(|(text, at)| text == caption && page.contains(*at)).expect(caption);
-            assert!(at.x > field.right() && at.x < close.x - 20.0, "{caption} at {at:?}, the button at {close:?}");
+            let is_beside = at.x > field.right() && at.x < close.x - 20.0;
+            assert!(is_beside || at.y > field.bottom(), "{caption} at {at:?}, the field at {field:?} and the button at {close:?}");
         }
         // Worked in or not, it is that row it is about.
         let next = Command::FocusSplit(1).to_action(&shown.state).unwrap();

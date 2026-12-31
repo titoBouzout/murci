@@ -158,6 +158,7 @@ pub struct Task {
     pub detail: String,
     done: u64,
     since: Instant,
+    ended_at: Option<Instant>,
     /// Whether it has been asked to stop.
     pub stopping: bool,
     /// `None` while it is running.
@@ -172,6 +173,11 @@ impl Task {
             0 => None,
             total => Some((self.done as f32 / total as f32).clamp(0.0, 1.0)),
         }
+    }
+
+    /// How long it took, or has been taking.
+    pub fn taken(&self, now: Instant) -> Duration {
+        self.ended_at.unwrap_or(now).saturating_duration_since(self.since)
     }
 
     /// Whether it is somebody's doing, or the editor's own and those are wanted.
@@ -233,7 +239,7 @@ impl Tasks {
     /// one to remember.
     pub fn apply(&mut self, id: u64, step: Step, background: Background) -> Option<&Task> {
         if let Step::Started { work, since } = step {
-            self.running.push(Task { id, work, detail: String::new(), done: 0, since, stopping: false, ended: None });
+            self.running.push(Task { id, work, detail: String::new(), done: 0, since, ended_at: None, stopping: false, ended: None });
             return None;
         }
         let at = self.running.iter().position(|task| task.id == id)?;
@@ -256,6 +262,7 @@ impl Tasks {
                     return None;
                 }
                 task.ended = Some(ended);
+                task.ended_at = Some(Instant::now());
                 task.detail = String::new();
                 self.finished.retain(|before| before.work.what != task.work.what);
                 self.finished.push_front(task);

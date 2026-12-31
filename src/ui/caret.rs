@@ -194,6 +194,10 @@ pub fn text_edit(state: &AppState, ui: &mut egui::Ui, edit: egui::TextEdit<'_>) 
     // it off the left of its own rect (`TextEdit::show`).
     let offset = out.galley_pos.to_vec2() - Vec2::new(galley.rect.left(), 0.0);
     let row = galley.pos_from_cursor(cursor).translate(offset);
+    // In a field that scrolls it is gone along to, whoever moved it.
+    if elapsed == 0.0 {
+        ui.scroll_to_rect(row, None);
+    }
     let placed = galley.rows.get(galley.layout_from_cursor(cursor).row);
     let glyph = placed
         .and_then(|placed| placed.row.glyphs.get(galley.layout_from_cursor(cursor).column.0));
@@ -396,6 +400,9 @@ mod tests {
         use crate::state::action::Action;
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
+        // Still, or it is not there in the frame that is looked at.
+        let group = crate::state::settings_page::Group::Settings;
+        state.apply(Action::SetSetting { group, name: "caret_blink_ms".into(), value: 0.into() }, &w);
         state.apply(Action::NewFile, &w);
         let view = state.active_tab_id().unwrap();
         state.apply(Action::FindInFile { view, pick: false }, &w);
@@ -425,6 +432,8 @@ mod tests {
                 let mut field = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
                 field.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
                 field.store(&ctx, id);
+                // The field goes along to it, and asks for the frame that shows it there.
+                frame(&state);
                 let field = ctx.read_response(id).unwrap().rect;
                 let colour = state.scheme().globals().foreground;
                 let mut seen = Vec::new();

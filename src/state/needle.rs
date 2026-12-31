@@ -662,7 +662,8 @@ impl Pattern {
     /// `Err` says why a pattern will not compile, for the status line.
     pub fn new(query: &str, how: Matching, separators: &str) -> Result<Pattern, String> {
         let Matching { case, whole_word, regex, lines, any_accent } = how;
-        if !regex && !any_accent {
+        // A break in a text is found however the file writes it, which only a pattern does.
+        if !regex && !any_accent && !query.contains('\n') {
             return Ok(Pattern::Plain(Needle::new(query, case, whole_word, separators)));
         }
         let query = Haystack::new(query.into(), any_accent).text;
@@ -1797,6 +1798,16 @@ mod tests {
     fn all(search: &Search, text: &str) -> Vec<String> {
         let rope = Rope::from_str(text);
         search.every(&rope, usize::MAX, &go).into_iter().map(|(start, end)| rope.slice(start..end).to_string()).collect()
+    }
+
+    /// Text of several lines is found however the file ends them, as it is typed.
+    #[test]
+    fn a_text_of_several_lines_is_found() {
+        let plain = Pattern::new("a.\nB", Matching::default(), " \n").unwrap();
+        assert!(plain.crosses_lines() && plain.is_in("x\r\nA.\r\nb") && plain.is_in("a.\nb"));
+        assert!(!plain.is_in("ax\nb"));
+        assert_eq!(replaced("a.\r\nb c", &plain, &plain.replacement("$0\ny", false)), "$0\ny c");
+        assert!(!Pattern::new("a.\nB", Matching { case: true, ..Default::default() }, " \n").unwrap().is_in("a.\nb"));
     }
 
     /// `\n` finds a break however the file writes it, and what is found is the

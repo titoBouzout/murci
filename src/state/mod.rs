@@ -906,6 +906,8 @@ pub struct AppState {
     pub search_reach: shelf::Reach,
     /// Whether it shows the lines around a match.
     pub search_context: bool,
+    /// The shelf whose field with the keyboard is to begin a line, in the next frame.
+    pub breaks_line: Option<TabId>,
     /// And the same for the search that is about *one file*, and whether a
     /// replacement wears the capitals of what it lands on. Kept for
     /// as long as the editor is open, like the ones above and for the same
@@ -1426,6 +1428,7 @@ impl Default for AppState {
             search_without: false,
             search_reach: shelf::Reach::default(),
             search_context: true,
+            breaks_line: None,
             buffer_how: needle::Matching::default(),
             preserve_case: false,
             searches: Vec::new(),
@@ -3721,6 +3724,8 @@ impl AppState {
             }
             Action::ToggleInSelection { view } => self.toggle_in_selection(view),
             Action::ShelfHistory { view, older } => self.shelf_history(view, older),
+            Action::BreakShelfLine { view } => self.breaks_line = Some(view),
+            Action::ShelfLineBroken => self.breaks_line = None,
             Action::FindMatches { view } => self.request_matches(view, w),
             Action::Matched { view, version, matches } => self.matched(view, version, matches, w),
             Action::Sought { view, version, query, from, hit } => self.sought(view, version, query, from, hit),
@@ -8493,10 +8498,14 @@ fn short_root(root: &Path, roots: &[PathBuf]) -> String {
 /// What a find-files tab is called: the question, so a strip with two of them
 /// in it says which is which. There is nothing else about one to tell them
 /// apart — the answer is the same shape whatever was asked.
+fn in_one_line(query: &str) -> String {
+    query.replace('\n', " ")
+}
+
 fn files_title(query: &str) -> String {
     match query.is_empty() {
         true => "Named:".to_string(),
-        false => format!("Named: {query}"),
+        false => format!("Named: {}", in_one_line(query)),
     }
 }
 
@@ -8509,7 +8518,7 @@ const KEPT_ON_RESET: &[&str] = &["zoom", "font_size"];
 fn find_title(query: &str) -> String {
     match query.is_empty() {
         true => "Find:".to_string(),
-        false => format!("Find: {query}"),
+        false => format!("Find: {}", in_one_line(query)),
     }
 }
 

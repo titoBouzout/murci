@@ -1047,6 +1047,10 @@ pub enum Action {
     /// towards what was being typed. `older` is Up, which is the one that
     /// starts the walk.
     ShelfHistory { view: TabId, older: bool },
+    /// Begin a line in the field of this shelf that has the keyboard, and that it
+    /// has been: where in the text it goes, only the widget knows.
+    BreakShelfLine { view: TabId },
+    ShelfLineBroken,
     /// Find every match in this document, on the find worker — what the bands,
     /// the minimap marks and the count are drawn from. Asked by the view that
     /// wants it, which is the one place that knows the answer on hand is no

@@ -417,7 +417,7 @@ fn page(state: &AppState, ui: &mut egui::Ui, group: crate::state::groups::GroupI
             shelf::let_go(ui.ctx(), tab.id);
         }
         egui::Panel::top(egui::Id::unique(("shelf", state.win().id.0, group)))
-            .exact_size(shelf::height(state, ui.ctx(), tab.id))
+            .exact_size(shelf::height(state, ui, tab.id, ui.available_width() - theme.metrics.shelf_padding.horizontal()))
             // No hairline. The band is its own colour against the page, which
             // is what says where the text stops; egui's separator is drawn
             // with the *parent's* painter, past the panel's edge, so it lands

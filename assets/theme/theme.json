@@ -101,8 +101,11 @@
   // Space inside a shelf button, around its caption.
   "shelf_item_padding": 8.0,
 
-  // Width of the shelf's text field. It shrinks to fit beside the buttons.
+  // Width of the shelf's text fields. What does not fit beside one goes on the next line.
   "shelf_field_width": 320.0,
+
+  // Lines the text fields of Find and Replace grow to as lines are added. With more, they scroll.
+  "shelf_field_lines": 8.0,
 
   // Space inside the shelf's text field, around what is typed.
   "shelf_field_padding": [2.0,4.0,2.0,4.0],

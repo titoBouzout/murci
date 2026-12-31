@@ -1268,6 +1268,28 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// A number reads back from a file as what was written, to its last bit.
+    #[test]
+    fn a_number_with_many_digits_is_written() {
+        #[derive(serde::Serialize)]
+        struct Answers {
+            zoom: f32,
+            long: f64,
+        }
+        let docs = [("zoom", "Scale."), ("long", "Any other.")];
+        let held = Answers { zoom: 1.5, long: 0.5 };
+        let refused: Vec<f32> = (0..20_000u32)
+            .map(|n| f32::from_bits(1.7f32.to_bits() - 10_000 + n))
+            // The other is of any size, with all the digits there are.
+            .filter(|&zoom| {
+                let long = f64::from_bits(u64::from(zoom.to_bits()).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                let long = if long.is_finite() { long } else { 0.25 };
+                changed_answers("{\n  \"zoom\": 1.5,\n  \"long\": 0.5\n}\n", &Answers { zoom, long }, &held, None, &docs).is_err()
+            })
+            .collect();
+        assert!(refused.is_empty(), "{} are refused, {:?} the first", refused.len(), refused.first());
+    }
+
     #[test]
     fn an_application_of_a_mac_is_installed_where_it_is_dropped() {
         let installed = |exe: &str| install_folder(Path::new(exe));

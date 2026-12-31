@@ -237,6 +237,7 @@ pub struct Metrics {
     /// what is left after the buttons, so a narrow window shrinks the field
     /// instead of pushing them off the end.
     pub shelf_field_width: f32,
+    pub shelf_field_lines: f32,
     pub shelf_field_padding: Edges,
 
     // ---- the status bar --------------------------------------------------
@@ -465,6 +466,7 @@ impl Default for Metrics {
             shelf_gap: 10.0,
             shelf_item_padding: 8.0,
             shelf_field_width: 320.0,
+            shelf_field_lines: 8.0,
             shelf_field_padding: Edges::symmetric(2.0, 4.0),
             statusbar_height: 22.0,
             statusbar_padding: Edges::symmetric(2.0, 4.0),
@@ -644,6 +646,7 @@ impl Metrics {
         self.shelf_gap = self.shelf_gap.clamp(0.0, 40.0);
         self.shelf_item_padding = self.shelf_item_padding.clamp(0.0, 40.0);
         self.shelf_field_width = self.shelf_field_width.clamp(60.0, 900.0);
+        self.shelf_field_lines = self.shelf_field_lines.clamp(1.0, 40.0);
         // A grip nobody can hit is an edge nobody can drag, and one the width
         // of the sidebar is an edge you cannot click past.
         self.grip = self.grip.clamp(1.0, 40.0);
@@ -786,7 +789,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("shelf_padding", "Space between the shelf's edge and its contents. The top one is also the space between two rows."),
     ("shelf_gap", "Space between two items on the shelf."),
     ("shelf_item_padding", "Space inside a shelf button, around its caption."),
-    ("shelf_field_width", "Width of the shelf's text field. It shrinks to fit beside the buttons."),
+    ("shelf_field_width", "Width of the shelf's text fields. What does not fit beside one goes on the next line."),
+    ("shelf_field_lines", "Lines the text fields of Find and Replace grow to as lines are added. With more, they scroll."),
     ("shelf_field_padding", "Space inside the shelf's text field, around what is typed."),
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Space between the status line's edge and its items, which have `statusbar_item_padding` of their own."),

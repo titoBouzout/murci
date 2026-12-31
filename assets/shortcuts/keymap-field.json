@@ -3,10 +3,14 @@
 //
 // Up and Down walk the searches already made, and only in the field the
 // question is typed in: in the replacement box beside it they resolve to
-// nothing and stay with the box.
+// nothing and stay with the box. In a question of several lines they go from
+// one line to the next. Enter searches, so a line is begun with it and a modifier.
 [
   { "keys": "up", "command": "shelf_history_older" },
   { "keys": "down", "command": "shelf_history_newer" },
   { "keys": "enter", "command": "run_shelf" },
+  { "keys": "primary+enter", "command": "shelf_line_break" },
+  { "keys": "shift+enter", "command": "shelf_line_break" },
+  { "keys": "primary+shift+enter", "command": "shelf_line_break" },
   { "keys": "escape", "command": "dismiss_shelf" }
 ]

@@ -390,6 +390,8 @@ pub enum Command {
     /// again. About the row on screen, like everything else aimed at it.
     ShelfHistoryOlder,
     ShelfHistoryNewer,
+    /// Begin a line in the field of a find row being typed in: Enter is the search.
+    ShelfLineBreak,
     /// Open the tab that answers "what is in these files", scoped to the
     /// target folder. A tab and not a panel, for the reason find-files is one:
     /// the answer is a document, one hit a line, and the question is the row
@@ -1806,6 +1808,7 @@ impl Command {
             "shelf_in_selection" | "find_in_selection" => Command::ShelfInSelection,
             "shelf_preserve_case" | "preserve_case" => Command::ShelfPreserveCase,
             "shelf_history_older" | "shelf_history_previous" => Command::ShelfHistoryOlder,
+            "shelf_line_break" => Command::ShelfLineBreak,
             "shelf_history_newer" | "shelf_history_next" => Command::ShelfHistoryNewer,
             "find_in_files" | "search_in_files" => Command::Find,
             "find_files_named" | "find_files" => Command::FindFilesNamed,
@@ -2712,13 +2715,10 @@ impl Command {
             Command::ShelfPreserveCase => {
                 Action::TogglePreserveCase { view: replacing_shelf(state, tab)? }
             }
-            Command::ShelfHistoryOlder => Action::ShelfHistory {
-                view: query_shelf(state, tab).filter(|_| !matches!(target, Target::Beside))?,
-                older: true,
-            },
-            Command::ShelfHistoryNewer => Action::ShelfHistory {
-                view: query_shelf(state, tab).filter(|_| !matches!(target, Target::Beside))?,
-                older: false,
+            Command::ShelfHistoryOlder => Action::ShelfHistory { view: walked_shelf(state, tab, target)?, older: true },
+            Command::ShelfHistoryNewer => Action::ShelfHistory { view: walked_shelf(state, tab, target)?, older: false },
+            Command::ShelfLineBreak => Action::BreakShelfLine {
+                view: replacing_shelf(state, tab).filter(|_| matches!(target, Target::Question | Target::Beside))?,
             },
             // The row on screen, and only when it is one that searches files:
             // Replace All is about the query in that field and the text in the
@@ -3471,6 +3471,14 @@ fn buffer_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
 /// means one of them means it about whichever row is up.
 fn query_shelf(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
     files_shelf(state, tab).or_else(|| find_shelf(state, tab)).or_else(|| buffer_shelf(state, tab))
+}
+
+/// The one whose history Up and Down walk. Typed in several lines they go from
+/// one to the next, unless the history is what brought those.
+fn walked_shelf(state: &AppState, tab: Option<TabId>, target: &Target) -> Option<TabId> {
+    query_shelf(state, tab)
+        .filter(|_| !matches!(target, Target::Beside))
+        .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.history.is_some() || !shelf.query().contains('\n')))
 }
 
 /// The two that have a replacement box: what Replace All and the capitals box

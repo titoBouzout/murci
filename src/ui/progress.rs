@@ -89,7 +89,7 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             super::menu::scrolled_to_end(state, ui, |ui| {
                 // The newest last, next to what was clicked to see it.
                 for task in tasks.finished(background).rev() {
-                    actions.extend(row(state, ui, task));
+                    actions.extend(row(state, ui, task, now));
                 }
                 if tasks.finished(background).next().is_some() {
                     ui.separator();
@@ -98,7 +98,7 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     super::menu::note(ui, "Nothing is running");
                 }
                 for task in tasks.running(now, background) {
-                    let asked = row(state, ui, task);
+                    let asked = row(state, ui, task, now);
                     if matches!(asked, Some(Action::ShowTaskLog(_))) {
                         ui.close();
                     }
@@ -115,9 +115,9 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
-/// One job, on one row of the list: what it is, then how far along or what came
-/// of it, then what can be done about it.
-fn row(state: &AppState, ui: &mut egui::Ui, task: &Task) -> Option<Action> {
+/// One job, on one row of the list: what it is, how long it has taken, then how
+/// far along or what came of it, then what can be done about it.
+fn row(state: &AppState, ui: &mut egui::Ui, task: &Task, now: Instant) -> Option<Action> {
     let theme = state.theme();
     let size = state.ui_font_size();
     let mut action = None;
@@ -145,6 +145,7 @@ fn row(state: &AppState, ui: &mut egui::Ui, task: &Task) -> Option<Action> {
             ui.allocate_ui_with_layout(egui::vec2((across.x / 2.0).min(ui.available_width()), across.y), from_the_right, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(note).size(size).color(color)).truncate());
             });
+            ui.label(egui::RichText::new(time(task.taken(now))).size(size).color(theme.text_dim));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&task.work.what).size(size).color(theme.text)).truncate());
             });
@@ -161,6 +162,17 @@ fn going(task: &Task) -> String {
         Some(fraction) => format!("{} · {detail}", percent(fraction)),
         None if detail.is_empty() => "running".into(),
         None => detail,
+    }
+}
+
+/// How long, as a person reads it: finer the shorter it is.
+fn time(taken: std::time::Duration) -> String {
+    let seconds = taken.as_secs();
+    match seconds {
+        0..10 => format!("{}.{} s", seconds, taken.subsec_millis() / 100),
+        10..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds / 60 % 60),
     }
 }
 
@@ -321,6 +333,33 @@ mod tests {
             last = name.bottom();
         }
         assert!(find("50%").right() <= find("Cancel").left());
+    }
+
+    /// What runs goes on counting, and what is over keeps what it took.
+    #[test]
+    fn a_row_says_how_long_it_has_taken() {
+        use std::time::Duration;
+        for (millis, said) in [(0, "0.0 s"), (1_250, "1.2 s"), (9_999, "9.9 s"), (59_999, "59 s"), (125_000, "2 min 5 s"), (3_780_000, "1 h 3 min")] {
+            assert_eq!(time(Duration::from_millis(millis)), said);
+        }
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let begun = |ago| Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+        state.apply(Action::Task { id: 1, step: Step::Started { work: Work::new("Copying"), since: begun(125) } }, &w);
+        state.apply(Action::Task { id: 2, step: Step::Started { work: Work::new("Pull"), since: begun(30) } }, &w);
+        state.apply(Action::Task { id: 2, step: Step::Finished(None) }, &w);
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!([1, 2].map(|id| state.tasks().get(id).unwrap().taken(later).as_secs()), [185, 30]);
+        words(&state, &ctx, Vec::new());
+        click(&state, &ctx, PROGRESS);
+        (0..3).for_each(|_| drop(words(&state, &ctx, Vec::new())));
+        let (drawn, _) = words(&state, &ctx, Vec::new());
+        let find = |word: &str| drawn.iter().find(|(text, _)| text.starts_with(word)).unwrap_or_else(|| panic!("no {word:?} in {drawn:?}")).1;
+        for (name, took, note) in [("Copying", "2 min ", "running"), ("Pull", "30 s", "done")] {
+            assert!(find(name).right() <= find(took).left() && find(took).right() <= find(note).left(), "{name}: {drawn:?}");
+        }
     }
 
     /// Between what the language server says and how the file is indented, and
