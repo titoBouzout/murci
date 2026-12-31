@@ -152,7 +152,7 @@ film: ## the film and the pictures of the website — needs ffmpeg, rust-analyze
 dialogs: ## on a Mac, the message there is when no window can open — opens one, and answers it
 	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 what_kept_a_window
 
-desktop-mac: ## Murci on a Mac's desktop, only on GitHub's — ONLY=drag narrows it; after `make install app`
+desktop-mac: ## Murci on a Mac's desktop, only on GitHub's — ONLY=drag narrows it, or ONLY="drag|drop"; after `make install app`
 	@$(BUDGET) $(DESKTOP_BUDGET) "desktop-mac" tools/desktop-mac/run.sh "$(INSTALL_DIR)/$(BIN)" "$(CURDIR)/$(APP)" "$(ONLY)"
 
 # Disks of other kinds are made and mounted out of sight, and what is deleted is

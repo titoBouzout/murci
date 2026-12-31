@@ -194,6 +194,11 @@ def who_is_in_front():
     return f"{pid} ({subprocess.run(['ps', '-o', 'comm=', '-p', pid], capture_output=True, text=True).stdout.strip()})"
 
 
+def in_order():
+    """Whose windows are on the screen, the frontmost first."""
+    return [f"{one['owner']}: {one['name']}" for one in hand("windows") if one["layer"] == 0 and one["shown"]]
+
+
 def to_front():
     process = f"(first process whose unix id is {murci.pid})"
 
@@ -590,9 +595,10 @@ def waited():
         until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {who_is_in_front()} is")
         time.sleep(1)
         same(over.exists(), False, "whether the wait is over")
+        behind = in_order()
         press("cmd+w")
         until(over.exists, "the wait to be over")
-        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is")
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is; the windows were {behind} and are {in_order()}")
     finally:
         subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
 
@@ -1753,7 +1759,8 @@ def main():
     run = failed = 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     for name, does in CHECKS.items():
-        if ONLY.lower() not in name.lower():
+        # One may fail for what the one before it left: `ONLY='this|that'` runs both.
+        if not any(part in name.lower() for part in ONLY.lower().split("|")):
             continue
         run += 1
         begun = time.monotonic()
