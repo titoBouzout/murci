@@ -298,6 +298,24 @@ subprocess, a language server, a walk, a disk that does not answer.
 - **Waiting for a person is not work**: a dialog, or a program handed to them.
 - **No other spinner, turning icon, "…ing" label or cancel button on the status line.**
 
+## The CI rule: a test that failed there is reviewed, not run again
+
+Every test that fails on CI is read carefully, to see whether it can be written
+in a more predictable and consistent way. That it passes the next time answers
+nothing.
+
+- **Find out why it failed first**: its log, and the picture and the sample a
+  desktop check leaves. It may be the editor that is wrong, and then that is
+  what is fixed, with a test of its own.
+- **Wait for what is meant to happen, never for a time**: a slow machine takes
+  longer than any pause. Where only a pause will do, a comment says why.
+- **Nothing depends on how fast the machine is**, on what another test left, or
+  on the order they run in.
+- **Look for the same weakness in the tests beside it**, and put it right there too.
+- **Never made to pass** by trying again, a longer wait, a looser assertion or
+  leaving it out. If the cause is not found, say so.
+- **Run it several times where it failed** before calling it consistent.
+
 ## Out of scope: a debugger
 
 Murci is an editor and will not have a debugger, nor anything that only means
