@@ -1,0 +1,87 @@
+name: again
+
+# One test or desktop check many times over, where it failed: started by hand,
+#   gh workflow run again.yml -f desktop='a terminal that waits' -f times=30
+on:
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: Part of the name of a check of the Mac's desktop
+      windows:
+        description: Part of the name of a test, on Windows
+      mac:
+        description: Part of the name of a test, on a Mac
+      times:
+        default: '30'
+
+permissions:
+  contents: read
+
+env:
+  TIMES: ${{ inputs.times }}
+
+jobs:
+  desktop:
+    if: inputs.desktop != ''
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      ONLY: ${{ inputs.desktop }}
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: mac-desktop-again
+      - run: ./install.sh INSTALL_DIR="$RUNNER_TEMP/murci"
+      - run: make app
+      # Every round whatever the one before it said: how often it fails is the answer.
+      - run: |
+          mkdir -p target/rounds
+          failed=0
+          for round in $(seq "$TIMES"); do
+            make desktop-mac INSTALL_DIR="$RUNNER_TEMP/murci" ONLY="$ONLY" || failed=$((failed + 1))
+            [ ! -d target/desktop-mac ] || mv target/desktop-mac "target/rounds/$round"
+          done
+          echo "$failed of $TIMES rounds failed."
+          [ "$failed" = 0 ]
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rounds
+          path: target/rounds
+          if-no-files-found: ignore
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, only: '${{ inputs.windows }}' }
+          - { os: macos-latest, only: '${{ inputs.mac }}' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      ONLY: ${{ matrix.only }}
+    steps:
+      - if: matrix.only != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.only != ''
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - if: matrix.only != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: again
+      - if: matrix.only != ''
+        run: cargo test --no-run
+      - if: matrix.only != ''
+        run: |
+          failed=0
+          for round in $(seq "$TIMES"); do cargo test -- "$ONLY" || failed=$((failed + 1)); done
+          echo "$failed of $TIMES rounds failed."
+          [ "$failed" = 0 ]

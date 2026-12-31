@@ -188,6 +188,12 @@ def in_front():
     return script('tell application "System Events" to get unix id of first process whose frontmost is true')
 
 
+def who_is_in_front():
+    """For a check that failed: its name too, for a number says nothing once the machine is gone."""
+    pid = in_front()
+    return f"{pid} ({subprocess.run(['ps', '-o', 'comm=', '-p', pid], capture_output=True, text=True).stdout.strip()})"
+
+
 def to_front():
     process = f"(first process whose unix id is {murci.pid})"
 
@@ -576,17 +582,17 @@ def waited():
     try:
         subprocess.run(["open", "-a", "Terminal", str(go)], check=True, timeout=60)
         # Whoever types that has it in front, and the system goes back to who was.
-        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {in_front()} is", 40)
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is", 40)
         time.sleep(1)
         ready.touch()
         one = until(lambda: next((one for one in hand("windows") if one["name"].startswith("two.txt ") and one["owner"] != "Terminal"), None), "a window of the file", 60)
         murci = Murci(one["pid"])
-        until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {in_front()} is")
+        until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {who_is_in_front()} is")
         time.sleep(1)
         same(over.exists(), False, "whether the wait is over")
         press("cmd+w")
         until(over.exists, "the wait to be over")
-        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {in_front()} is")
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is")
     finally:
         subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
 
@@ -1685,7 +1691,7 @@ def disk_out():
         time.sleep(3)
         to_front()
         press("cmd+s")
-        until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}, with {in_front()} in front of {murci.pid}", 20)
+        until(lambda: saved_there.read_text() == "xythere\n", lambda: f"what was typed, and there is {saved_there.read_text()!r}, and Murci says {murci.words()}, with {who_is_in_front()} in front of {murci.pid}", 20)
         press("text:z")
         # The system may be busy with it, and may have taken its folder all the same.
         until(lambda: detach("-force").returncode == 0 or not at.exists(), "it to be torn out", 30)
