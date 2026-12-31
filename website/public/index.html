@@ -46,6 +46,10 @@
 <span class="name">windows</span></code></pre>
   </section>
 
+  <section class="film wide" aria-label="Murci in a minute">
+    <video src="/murci.mp4" poster="/images/film.webp" width="2560" height="1440" controls muted playsinline preload="none" aria-label="Murci in a minute, without sound: several carets, splits, one buffer for a file, search results, popups, folders, grammar, color schemes and starting again"></video>
+  </section>
+
   <div id="features">
   <section class="story wide">
     <div>
@@ -63,11 +67,9 @@
       <h2>Split it by dragging</h2>
       <p>Drag a tab to a side of the page, and the page splits there with a tab bar of its own. Drag one to a side of the new part, and only that part splits, as many times as you want.</p>
     </div>
-    <div class="sketch splits" role="img" aria-label="A window with one page along the top, and the bottom split in two columns, each with its own tabs">
-      <pre><b>main.rs</b>  tides.rs</pre>
-      <pre><b>harbor.rs</b></pre>
-      <pre><b>notes.md</b>  todo.md</pre>
-    </div>
+    <figure class="shot">
+      <a href="/images/splits.webp" target="_blank" rel="noopener"><img src="/images/splits.webp" srcset="/images/splits-small.webp 1040w, /images/splits.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Murci with main.rs on the left, and the right side split again: forecast.rs above harbor.rs, each with a tab bar of its own" loading="lazy"></a>
+    </figure>
   </section>
 
   <section class="story wide">
@@ -86,12 +88,9 @@
       <p>Point at a word and its language server answers in a popup. Point at a word in the answer and that one is asked about as well, as deep as you want to go.</p>
       <p>It works because a popup is the same editor as a tab: you can select in it and copy from it.</p>
     </div>
-    <div class="sketch chain" role="img" aria-label="A line of code with a popup about one of its words, a second popup about a word in the first, and a third about a word in the second">
-      <pre>let next = harbor.<mark>next_window</mark>(now);</pre>
-      <pre>fn next_window(&amp;self, after: Time) -&gt; Option&lt;<mark>Window</mark>&gt;</pre>
-      <pre>struct Window { opens: <mark>Time</mark>, closes: Time }</pre>
-      <pre>struct Time { minutes: u32 }</pre>
-    </div>
+    <figure class="shot">
+      <a href="/images/popups.webp" target="_blank" rel="noopener"><img src="/images/popups.webp" srcset="/images/popups-small.webp 1040w, /images/popups.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A popup about a function in main.rs, a second popup about a type named in the first, and a third about a type named in the second" loading="lazy"></a>
+    </figure>
   </section>
 
   <section class="story wide">
@@ -100,15 +99,9 @@
       <p>The sidebar takes several folders, and lists each one only when you open it. It never goes through what is inside, so your whole home folder opens as fast as a small project.</p>
       <p>A folder can hold many projects. Language servers are started for the project a file is in, not for the folder you added.</p>
     </div>
-    <div class="sketch" role="img" aria-label="A sidebar with two folders in it. One is open, and the folders inside it that are closed have not been read">
-      <pre>▾ harbor
-    ▸ node_modules   <i>not read</i>
-    ▾ src
-        main.rs
-        tides.rs
-    ▸ target         <i>not read</i>
-▸ everything-else    <i>not read</i></pre>
-    </div>
+    <figure class="shot">
+      <a href="/images/folders.webp" target="_blank" rel="noopener"><img src="/images/folders.webp" srcset="/images/folders-small.webp 1040w, /images/folders.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="The sidebar with two folders in it, everything and tides. node_modules and src are open, and the other folders are closed" loading="lazy"></a>
+    </figure>
   </section>
 
   <section class="story wide">
@@ -117,11 +110,9 @@
       <p>One command installs <a href="https://languagetool.org">LanguageTool</a>, a grammar checker, which finds the wrong word that is spelled right. It reads text, Markdown and the comments of the languages you choose.</p>
       <p>It runs on your own computer, so what you write is not sent anywhere.</p>
     </div>
-    <div class="sketch" role="img" aria-label="A comment in a program, with the words that are wrong in it underlined">
-      <pre><i>// <u>Their</u> is only one tide table, and each
-// harbor read it <u>form</u> here.</i>
-let table = Table::load(path)?;</pre>
-    </div>
+    <figure class="shot">
+      <a href="/images/grammar.webp" target="_blank" rel="noopener"><img src="/images/grammar.webp" srcset="/images/grammar-small.webp 1040w, /images/grammar.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A Markdown file with “Their is” and “better then” underlined, and a popup that suggests “There” for the first" loading="lazy"></a>
+    </figure>
   </section>
 
   </div>

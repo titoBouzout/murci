@@ -142,6 +142,13 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 	sed "s|@VERSION@|$$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)|" assets/desktop/Info.plist > $(APP)/Contents/Info.plist
 	@if [ "$$(uname -s)" = "Darwin" ]; then codesign --force --sign - $(APP); fi
 
+# Drawn by the tests, into memory: no window, no screen, nobody's mouse. Two
+# servers are asked for real, LanguageTool being the one Murci installed. The
+# rest are told to be none, so that the status line offers nothing.
+film: ## the film and the pictures of the website — needs ffmpeg, rust-analyzer and LanguageTool; ONLY=grammar narrows it
+	MURCI_SERVERS_DIR="$(INSTALL_DIR)/servers" MURCI_LSP_RUST=rust-analyzer MURCI_LSP_TYPESCRIPT= MURCI_LSP_MARKDOWN= \
+	  $(BUDGET) $(BENCH_BUDGET) "film" $(CARGO) test -- --ignored --nocapture film_the
+
 dialogs: ## on a Mac, the message there is when no window can open — opens one, and answers it
 	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 what_kept_a_window
 
@@ -302,7 +309,7 @@ syntect-drift: ## what code differs between vendor/syntect and the upstream clon
 syntax-tests: ## the tests that load the compiled syntax set
 	$(BUDGET) $(SYNTAX_BUDGET) "syntax-tests" $(CARGO) test -- --ignored \
 	  --skip upstreams_own_tests --skip the_parser_agrees \
-	  --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
+	  --skip what_a_line_costs --skip state::costs:: --skip state::film:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does \
 	  --skip through_the_real_clipboard --skip desktops::x11 --skip a_real_administrator --skip what_kept_a_window --skip on_a_mac $(addprefix --skip ,$(DOWNLOADS)) $(SYNTAX_ALSO_SKIP)
 
 # Whatever the syntax tests are about. A change under any of these is a change

@@ -369,7 +369,7 @@ holder.
 ```
 README.md, COPYING, LICENSE.md, THIRD-PARTY.md   what it is, the MURCI_* table, licences
 Makefile        every command; `make help` reads it
-tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), desktop-linux/ (`make desktop-linux`: the windows, on a hidden screen), release-notes.sh, sublime-oracle/, syntect-drift.sh
+tools/          budget.sh (timeouts for long targets), desktop-windows/ (`make desktop-windows`: a real Windows desktop, over SSH), desktop-mac/ (`make desktop-mac`: the same on a Mac, only on GitHub's), desktop-linux/ (`make desktop-linux`: the windows, on a hidden screen), film/ (the project seen in what `make film` draws for the website), release-notes.sh, sublime-oracle/, syntect-drift.sh
 build.rs        compiles Sublime's syntaxes in from .syntaxes/, rewrites patterns a backtracking engine
                 cannot answer in time (src/syntax/untangle.rs, shared via #[path]),
                 compiles the set in
@@ -400,7 +400,7 @@ assets/         templates, laid out exactly like the user folder
 distribution/   a folder for each way of publishing (`pacman/`, `rpm/`, `apt/`, `homebrew/`, `winget/`, `chocolatey/`, `npm/`, `store/`), the key and the script that sign them, and README.md, which says how each is done
 .syntaxes/      the build's input, committed so a clone builds offline; `make
                 syntaxes` refreshes it and the result is a diff to read
-website/        https://murci.quack.uy: `public/` is the whole site, and `npm run deploy` there publishes it with wrangler
+website/        https://murci.quack.uy: `public/` is the whole site but for the Worker that serves its film in parts, and `npm run deploy` there publishes it with wrangler
 vendor/         egui-winit, ferroni, winit, syntect (see workflow 4); PATCH.md
 ```
 

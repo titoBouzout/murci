@@ -11013,6 +11013,9 @@ fn prose_pieces(
 mod costs;
 
 #[cfg(test)]
+mod film;
+
+#[cfg(test)]
 mod safety;
 
 #[cfg(test)]
