@@ -39,6 +39,15 @@ const REST: u32 = 20;
 /// ours that nothing is looked at for goes on.
 const LONGEST: Duration = Duration::from_secs(30);
 
+/// Whether `to` is what Windows calls the file at `path` for the instant it is
+/// being replaced: `ReplaceFileW`, which many programs save with, ourselves too.
+fn is_put_aside(path: &Path, to: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
+    let (Some(old), Some(new)) = (name(path), name(to)) else { return false };
+    let number = new.strip_prefix(&old).and_then(|rest| rest.strip_prefix("~RF")?.strip_suffix(".TMP"));
+    path.parent() == to.parent() && number.is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// What a round came to.
 #[derive(Default, Debug, PartialEq)]
 pub struct Changes {
@@ -346,7 +355,7 @@ impl Checker {
             // Another file under its name is a save that put the old text aside.
             // The same one is a name that differs in its capitals.
             let is_free = || answered(disk::stamp(path)).is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));
-            match found.filter(|to| to != path && is_free()) {
+            match found.filter(|to| to != path && !is_put_aside(path, to) && is_free()) {
                 Some(to) => {
                     round.changes.touched.entry(to.clone()).or_insert(Touch::Created);
                     if was.is_dir {

@@ -211,6 +211,33 @@ fn a_save_through_another_file_moves_nothing_away() {
     on.assert_touched(&changes, &[("p/aside", Touch::Changed), ("p/aside~", Touch::Created), ("p/over", Touch::Changed)]);
 }
 
+/// Windows replaces a file by putting it aside for an instant, and a look in
+/// that instant takes nothing for moved.
+#[test]
+fn a_file_being_replaced_has_not_moved() {
+    let mut on = On::new("check-replaced", &[], &["p/open", "p/shown", "q/open"]);
+    on.want(&["p"], &["p/open", "q/open"]);
+    let files = ["p/open", "p/shown", "q/open"];
+    for file in files {
+        on.mv(file, &format!("{file}~RF7a074.TMP"));
+    }
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    for file in files {
+        write(on.at(file), "new text").unwrap();
+        delete::file(&on.at(&format!("{file}~RF7a074.TMP"))).unwrap();
+    }
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    for file in files {
+        assert_eq!(changes.touched.get(&on.at(file)), Some(&Touch::Created), "{file}");
+    }
+    // Somebody's own file of nearly that name is one.
+    on.mv("p/open", "p/open~RFC 822.TMP");
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/open", "p/open~RFC 822.TMP")]);
+}
+
 /// Another name for the same file was there all along: nothing moved to it.
 #[test]
 fn a_deleted_name_of_a_file_with_two_is_deleted() {
