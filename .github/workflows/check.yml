@@ -72,7 +72,7 @@ jobs:
       - run: >-
           cargo test -- --ignored
           --skip upstreams_own_tests --skip the_parser_agrees
-          --skip what_a_line_costs --skip state::costs:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does
+          --skip what_a_line_costs --skip state::costs:: --skip state::film:: --skip what_a_search_costs --skip what_a_check_costs --skip how_long_does
           --skip through_the_real_clipboard --skip what_is_installed_answers --skip languagetool_for_real --skip a_real_update
       # Printed for whoever sets how often the disk is looked at: no other
       # machine of ours says what that costs there.

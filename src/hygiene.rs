@@ -365,6 +365,23 @@ fn the_help_list_prints_every_make_target() {
     }
 }
 
+/// Windows has no `make` in CI, so what `syntax-tests` leaves out is said there
+/// again.
+#[test]
+fn what_make_skips_is_skipped_on_windows() {
+    let read = |name: &str| std::fs::read_to_string(root().join(name)).unwrap();
+    let (makefile, workflow) = (read("Makefile"), read(".github/workflows/check.yml"));
+    let skipped = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split("--skip ").skip(1).filter_map(|rest| rest.split_whitespace().next()).filter(|name| !name.contains('$')).map(str::to_owned).collect()
+    };
+    let make = makefile.split("\nsyntax-tests:").nth(1).and_then(|rest| rest.split("\n\n").next()).expect("the target");
+    // Of other systems, or ending by themselves on Windows.
+    let elsewhere = ["desktops::x11", "a_real_administrator", "what_kept_a_window", "on_a_mac"];
+    let there = skipped(&workflow);
+    let forgotten: Vec<String> = skipped(make).into_iter().filter(|name| !there.contains(name) && !elsewhere.contains(&name.as_str())).collect();
+    assert!(forgotten.is_empty(), "check.yml runs these on Windows: {forgotten:?}");
+}
+
 /// An install in a folder with a space in its name is started by the desktop.
 #[cfg(target_os = "linux")]
 #[test]
