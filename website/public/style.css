@@ -46,9 +46,6 @@ code, pre, kbd { font-family: var(--mono); font-size: .9em; }
 .bar a:hover { color: var(--accent); }
 .bar .home { display: flex; align-items: center; gap: .6rem; margin-right: auto; font-weight: 700; font-size: 1.15rem; }
 
-.hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 3.5rem; align-items: center; padding-block: 5rem 4rem; }
-.hero h1 { font-size: clamp(2.5rem, 5.4vw, 4.25rem); font-weight: 750; }
-.hero p { font-size: 1.2rem; color: var(--quiet); max-width: 34rem; }
 .buttons { display: flex; flex-wrap: wrap; gap: .8rem; margin-top: 2rem; }
 .button { display: inline-block; padding: .7rem 1.25rem; border-radius: 8px; border: 1px solid var(--line); color: var(--text); font-weight: 600; text-decoration: none; }
 .button:hover { border-color: var(--accent); }
@@ -64,6 +61,7 @@ code, pre, kbd { font-family: var(--mono); font-size: .9em; }
 @keyframes blink { 50% { border-color: transparent; } }
 
 .film { padding-top: 2.5rem; }
+.film .buttons { justify-content: center; }
 .film video { display: block; width: 75%; height: auto; margin-inline: auto; border-radius: 10px; border: 1px solid #363b43; }
 .shot { margin: 0; }
 .shot img { width: 100%; border-radius: 10px; border: 1px solid #363b43; }
@@ -71,7 +69,7 @@ code, pre, kbd { font-family: var(--mono); font-size: .9em; }
 
 .shot.alone { width: 75%; margin-inline: auto; }
 .story { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; align-items: center; padding-block: 4rem; }
-.story h2, .part h2 { font-size: clamp(1.75rem, 3vw, 2.5rem); }
+.story h1, .story h2, .part h2 { font-size: clamp(1.75rem, 3vw, 2.5rem); }
 .story p { color: var(--quiet); }
 .part { padding-block: 4.5rem; }
 .part > p { max-width: 42rem; color: var(--quiet); }
@@ -102,12 +100,11 @@ footer { border-top: 1px solid var(--line); padding-block: 2.5rem; color: var(--
 footer nav { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 
 @media (min-width: 56.01rem) {
-  .story:nth-of-type(even) .shot { order: -1; }
+  .story:nth-of-type(even) > :last-child { order: -1; }
 }
 @media (max-width: 56rem) {
   .film video, .shot.alone { width: 100%; }
-  .hero, .story { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
-  .hero { padding-block: 3rem; }
+  .story { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .story { padding-block: 2.5rem; }
   .docs { grid-template-columns: minmax(0, 1fr); gap: 2rem; }
   .docs aside ul { position: static; columns: 2; }
