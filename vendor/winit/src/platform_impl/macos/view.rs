@@ -425,11 +425,20 @@ declare_class!(
             self.ivars().inserted.borrow_mut().push_str(&string);
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
-            // Commit only if we have marked text.
-            if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
+            // Commit only if we have marked text, or had it before this same key.
+            let is_composed = unsafe { self.hasMarkedText() }
+                || self.ivars().ime_state.get() == ImeState::Committed;
+            if is_composed && self.is_ime_enabled() && !is_control {
+                // MURCI PATCH: it takes the place of what was marked. Left there, the next key
+                // would find it and write it again.
+                *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
-                self.ivars().ime_state.set(ImeState::Committed);
+                // MURCI PATCH: between two keys there is none that this has answered.
+                self.ivars().ime_state.set(match self.ivars().is_reading_key.get() {
+                    true => ImeState::Committed,
+                    false => ImeState::Ground,
+                });
             } else if !self.ivars().is_reading_key.get() && self.ivars().ime_allowed.get() && !is_control {
                 // MURCI PATCH: there is no key to come that would write it.
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));

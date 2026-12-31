@@ -884,6 +884,7 @@ mod tests {
             "vendor/winit ends the program from a Mac's menu without a question"
         );
         let typing = include_str!("../../vendor/winit/src/platform_impl/macos/view.rs");
+        assert!(typing.contains("false => ImeState::Ground,"), "vendor/winit writes again, at the next key, what an input method wrote between two — see vendor/PATCH.md");
         assert!(typing.contains("mouse_buttons_down == 0 && !is_dragged"), "a tab let go of outside a busy Mac's window opens where it was last seen inside — see vendor/PATCH.md");
         assert!(
             typing.matches("self.settle_marked_text();").count() == 2 && typing.contains("is_korean_letter(&")

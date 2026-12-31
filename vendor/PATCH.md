@@ -248,6 +248,8 @@ In `platform_impl/macos/view.rs`, all of it marked:
 - Composing that is called off is called off for the input method too.
 - An input method left in the middle may still hand over, late, what became text
   that way: `is_said_again` keeps it from being written twice.
+- What an input method writes between two keys takes the place of what was marked at
+  once, or the next key would find it marked still and write it again.
 
 - What is inserted with no key being read, from the list of emoji, dictation or a
   pen, is handed over (`is_reading_key`). Upstream writes only what a key does.

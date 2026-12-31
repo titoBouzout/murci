@@ -274,6 +274,15 @@ def saved(meant, name="two.txt"):
     until(lambda: file.read_text(encoding="utf8") == meant, lambda: f"{meant!r} in {name}, which has {file.read_text(encoding='utf8')[:300]!r}")
 
 
+def struck(mark, where=None):
+    """The line of two.txt a click at one place lands on, by what is typed there."""
+    file = PROJECT / "two.txt"
+    click(where or text())
+    press("home", f"text:{mark}", "cmd+s")
+    until(lambda: mark in file.read_text(encoding="utf8"), f"{mark} to be saved")
+    return next(n for n, line in enumerate(file.read_text(encoding="utf8").splitlines()) if mark in line)
+
+
 # ---- Finder
 
 
@@ -320,6 +329,49 @@ def finder_item(name):
 # ---- the checks
 
 
+# A language server that does nothing but write down what it is asked.
+SERVER = """
+import json, sys
+while line := sys.stdin.buffer.readline():
+    if not line.lower().startswith(b"content-length:"):
+        continue
+    long = int(line.split(b":")[1])
+    while sys.stdin.buffer.readline().strip():
+        pass
+    asked = json.loads(sys.stdin.buffer.read(long))
+    if "method" in asked:
+        only = asked.get("params", {}).get("context", {}).get("only", []) if isinstance(asked.get("params"), dict) else []
+        with open(sys.argv[1], "a") as heard:
+            print(asked["method"], *only, file=heard)
+        if "id" in asked:
+            can = {"capabilities": {"textDocumentSync": 1, "completionProvider": {}, "codeActionProvider": {"codeActionKinds": ["source.organizeImports"]}}}
+            said = json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": can if asked["method"] == "initialize" else None}).encode()
+            sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(said) + said)
+            sys.stdout.buffer.flush()
+"""
+
+
+# Before any check that takes another layout: the system has several from then on,
+# and Ctrl+Space goes from one to the next.
+@check("the chords that ask a language server do")
+def chords_of_servers():
+    server, heard = PLACE / "server.py", PLACE / "heard.txt"
+    write(server, SERVER)
+    write(heard, "")
+    write(PROJECT / "one.py", "import os\n")
+    start(tabs=("one.py",), env={"MURCI_LSP_PYTHON": shlex.join([sys.executable, str(server), str(heard)])})
+
+    def is_asked(what):
+        until(lambda: what in heard.read_text().splitlines(), lambda: f"the server to be asked {what}, which heard {heard.read_text().splitlines()}", 30)
+
+    is_asked("textDocument/didOpen")
+    click(text())
+    for chord, what in [("ctrl+space", "textDocument/completion"), ("ctrl+alt+o", "textDocument/codeAction source.organizeImports")]:
+        same(what in heard.read_text().splitlines(), False, f"whether {what} was asked before {chord}")
+        press(chord)
+        is_asked(what)
+
+
 @check("text is typed and saved, and a key held down repeats")
 def typed():
     # As on a new Mac, where holding a key offers accents unless a program says no.
@@ -338,27 +390,56 @@ def typed():
     saved("of another\n")
 
 
+CLOSED = {"[": "]", "{": "}"}
+
+
 @check("Option writes what each layout has there")
 def layouts():
     before = hand("layout")
+    file = PROJECT / "two.txt"
     click(text())
-    written = ""
+    left = right = ""
+
+    def after(*keys):
+        """What is in the file once that was pressed, which changes it."""
+        was = file.read_text(encoding="utf8")
+        press(*keys, "cmd+s")
+        until(lambda: file.read_text(encoding="utf8") != was, f"{keys} to change {was!r}")
+        return file.read_text(encoding="utf8")
+
+    def accent(key):
+        """A key that waits for a letter, and the accent of it on the window."""
+        was = set(murci.words())
+        press(key)
+        until(lambda: any(len(word) <= 2 for word in set(murci.words()) - was), f"the accent of {key}")
+
     try:
-        for layout, keys, says in [
-            ("US", ["alt+2", "alt+e", "e", "alt+n", "n"], "™éñ"),
-            ("Spanish-ISO", ["alt+2", "alt+3"], "@#"),
-            ("German", ["alt+l", "alt+5", "alt+8"], "@[{"),
-            ("French", ["q", "[", "e", "alt+5"], "aê{"),
+        # The first key of each writes something else in the layout before it.
+        for layout, first, mark, keys, says in [
+            ("Spanish-ISO", "alt+2", "@", ["alt+3"], "#"),
+            ("US", "alt+2", "™", [("alt+e", "e"), ("alt+n", "n")], "éñ"),
+            ("German", "alt+l", "@", ["alt+5", "alt+8"], "[{"),
+            ("French", "q", "a", [("[", "e"), "alt+5"], "ê{"),
         ]:
             hand("layout", f"com.apple.keylayout.{layout}")
-            time.sleep(0.8)
-            press("wait:100", *keys)
-            written += says
+            # The system has it at once, and Murci when it is told.
+            for _ in range(20):
+                if after(first) == f"{left}{mark}{right}\n":
+                    break
+                after("backspace")
+                time.sleep(0.3)
+            else:
+                raise AssertionError(f"Murci never wrote with {layout}")
+            for key in keys:
+                if isinstance(key, tuple):
+                    accent(key[0])
+                press(key[-1] if isinstance(key, tuple) else key)
+            left += mark + says
+            # A bracket is closed as it is typed.
+            right = "".join(CLOSED.get(one, "") for one in reversed(says)) + right
+            saved(f"{left}{right}\n")
     finally:
         hand("layout", before)
-    time.sleep(0.5)
-    # A bracket is closed as it is typed.
-    saved(written + "}}]\n")
 
 
 @check("Korean and Japanese are composed, and none of it is lost on the way")
@@ -608,29 +689,36 @@ def dropped_on_the_dock():
 
 @check("a tab or a row taken out with Option is a file for Finder, and stays")
 def handed_over():
-    wrong = []
-    for name, where in [("three.txt", tab(1)), (ODD, row(ODD))]:
+    let_go = PLACE / "let-go"
+    # The only tab there is: one of several is chosen, and not dragged, when the hand is held up.
+    for name, tabs, where in [("three.txt", ["three.txt"], lambda: tab(0)), (ODD, ["two.txt"], lambda: row(ODD))]:
         for old in DROP.iterdir():
             old.unlink()
-        start()
+        let_go.unlink(missing_ok=True)
+        start(tabs=tabs)
         write(PROJECT / name, name)
         finder(DROP)
         to_front()
-        # Held still for longer, a tab is chosen with others and not dragged.
-        out = [f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", "wait:300", f"to:{WIDTH + 160},{TOP + 350}", "wait:2500"]
-        moving = subprocess.Popen([HAND, "mouse", where, "down", "hold:alt", *out, "up", "wait:300", "free:alt"])
-        time.sleep(2.2)
-        # The system's drag has these, and one of ours has a window of its own.
-        carried = {"dragged": hand("dragged"), "windows": [one["box"] for one in hand("windows") if one["pid"] == murci.pid and one["shown"]]}
-        same(moving.wait(20), 0, "what the hand ended with")
+        # A press on a window that has no keyboard yet would only give it that.
+        click(text())
+        dragged = hand("dragged")["count"]
+
+        def is_carried():
+            now = hand("dragged")
+            return now["count"] != dragged and "public.file-url" in now["types"]
+
+        over = f"to:{WIDTH + 160},{TOP + 350}"
+        moving = subprocess.Popen([HAND, "mouse", where(), "down", "hold:alt", f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", f"until:{let_go}", over, "wait:1500", "up", "wait:300", "free:alt"])
         try:
-            until((DROP / name).exists, lambda: f"{name} in {DROP}, which has {os.listdir(DROP)}")
-            same((DROP / name).read_text(encoding="utf8"), name, "what Finder has")
-            holds(PROJECT, ROWS[1:])
-            same(len(murci.windows()), 1, "how many windows there are")
-        except AssertionError as why:
-            wrong.append(f"{why}; while it was carried: {carried}")
-    assert not wrong, "\n      ".join(wrong)
+            until(is_carried, lambda: f"{name} to be carried by the system, and the windows are {[one['box'] for one in murci.windows()]}")
+        finally:
+            let_go.touch()
+            moving.wait(40)
+        same(moving.returncode, 0, "what the hand ended with")
+        there = DROP / name
+        until(lambda: there.exists() and there.read_text(encoding="utf8") == name, lambda: f"{name} in {DROP}, which has {os.listdir(DROP)}")
+        holds(PROJECT, ROWS[1:])
+        same(len(murci.windows()), 1, "how many windows there are")
 
 
 @check("text dragged from another program lands where it is let go of")
@@ -920,19 +1008,24 @@ def shows(where, name):
         raise AssertionError(f"a click at {where}: {why}") from why
 
 
+def buttons_in_place(zoom=1.0, tabs=BUTTONS):
+    """The system's three are in the bar, and the tabs begin this far along it."""
+    three = until(lambda: len(system_buttons()) == 3 and system_buttons(), lambda: f"three buttons, and there are {system_buttons()}")
+    left, top, *_ = murci.windows()[0]["box"]
+    print("     ", zoom, "buttons", three, "window", [left, top])
+    for x, y, wide, high in three:
+        assert top <= y and y + high <= top + 32 * zoom + 1, f"at {zoom} the button at {[x, y, wide, high]} is out of the bar, which begins at {top}"
+        assert left <= x and x + wide <= left + BUTTONS, f"at {zoom} the button at {[x, y, wide, high]} is over a tab"
+    # Each tab from its first points on: they begin right after what is before them.
+    shows((tabs + 120 * zoom + 8, 15 * zoom), "three.txt")
+    shows((tabs + 8, 15 * zoom), "two.txt")
+
+
 @check("the system's buttons are in the bar and clear of the tabs, at every zoom")
 def buttons():
     for zoom in (1.0, 1.5, 0.8):
         start(settings={"zoom": zoom})
-        three = until(lambda: len(system_buttons()) == 3 and system_buttons(), lambda: f"three buttons, and there are {system_buttons()}")
-        left, top, *_ = murci.windows()[0]["box"]
-        print("     ", zoom, "buttons", three, "window", [left, top])
-        for x, y, wide, high in three:
-            assert top <= y and y + high <= top + 32 * zoom + 1, f"at {zoom} the button at {[x, y, wide, high]} is out of the bar, which begins at {top}"
-            assert left <= x and x + wide <= left + BUTTONS, f"at {zoom} the button at {[x, y, wide, high]} is over a tab"
-        # Each tab from its first points on: they begin right after the buttons.
-        shows((BUTTONS + 120 * zoom + 8, 15 * zoom), "three.txt")
-        shows((BUTTONS + 8, 15 * zoom), "two.txt")
+        buttons_in_place(zoom)
     start()
     press("ctrl+cmd+f")
     screen = hand("screen")[0]
@@ -972,18 +1065,23 @@ def buttons():
     ended()
 
 
+@check("the system's buttons are over the sidebar when it is on the left, and clear of its rows")
+def buttons_on_the_left():
+    wide = 260
+    for zoom in (1.0, 0.8):
+        start(settings={"zoom": zoom, "sidebar_side": "left"})
+        buttons_in_place(zoom, wide * zoom)
+        # The rows begin under the bar, as they do on the other side.
+        for name in ("three.txt", "two.txt"):
+            click(spot(160 * zoom, (49 + 33 * ROWS.index(name)) * zoom))
+            press("enter")
+            murci.titled(name)
+
+
 @check("Cmd with the wheel scrolls and does not zoom, and a pinch zooms")
 def wheel():
     write(PROJECT / "two.txt", "\n".join(f"line {n:03}" for n in range(300)) + "\n")
     start()
-    file = PROJECT / "two.txt"
-
-    def struck(mark):
-        click(text())
-        press("home", f"text:{mark}", "cmd+s")
-        until(lambda: mark in file.read_text(), f"{mark} to be saved")
-        return next(n for n, line in enumerate(file.read_text().splitlines()) if mark in line)
-
     first = struck("A")
     # The second tab, for as long as the zoom is what it was.
     second = (BUTTONS + 128, 15)
@@ -1037,6 +1135,8 @@ def emoji():
 
 
 T = "one two\nthree four\n"
+# Longer than what going back takes for one place.
+LONG = "one\n" + "\n" * 40 + "two\n"
 # From the start of a text, what is pressed, and the text once a | is typed.
 CHORDS = [
     (T, ["cmd+right"], "one two|\nthree four\n"),
@@ -1076,6 +1176,9 @@ CHORDS = [
     ("a b\na c\n", ["ctrl+cmd+g"], "| b\n| c\n"),
     ("a\nb\n", ["ctrl+shift+down", "ctrl+alt+n"], "1|a\n2|b\n"),
     ("one\n", ["ctrl+shift+w", "cmd+down"], "<p>one</p>\n|\n"),
+    ("<p>one\n", ["cmd+right", "cmd+alt+."], "<p>one</p>|\n"),
+    (LONG, ["cmd+down", "ctrl+-"], f"|{LONG}"),
+    (LONG, ["cmd+down", "ctrl+-", "ctrl+shift+-"], f"{LONG}|\n"),
     (T, ["cmd+f", "ctrl+alt+r", "text:t.o", "enter", "escape"], "one |\nthree four\n"),
     # None of these is a chord: they are how the letters are written.
     ("\n", ["alt+o", "alt+shift+o", "alt+d", "alt+.", "alt+t", "alt+shift+t", "alt+shift+w", "alt+c", "alt+l", "alt+r", "alt+shift+c", "alt+b", "alt+w"], "øØ∂≥†ˇ„ç¬®Ç∫∑|\n"),
@@ -1126,6 +1229,73 @@ def chords_of_files():
             raise AssertionError(f"after {chord}, {why}") from why
 
 
+@check("the chords of the find row do what they are there for")
+def chords_of_find():
+    file = PROJECT / "two.txt"
+    # The count is of the whole query alone: a part of it has more.
+    for given, steps, more, meant in [
+        ("o on one two\n", ["cmd+f", "text:one"], ["enter", "cmd+alt+e", "escape"], "o on  two\n"),
+        ("ONe one ONE one\n", ["cmd+f", "ctrl+alt+c", "text:ONE"], ["enter", "escape", "text:|"], "ONe one | one\n"),
+        ("a two\nb t tw two\n", ["cmd+up", "down", "cmd+shift+right", "cmd+f", "ctrl+alt+l", "cmd+a", "text:two"], ["enter", "escape", "text:|"], "a two\nb t tw |\n"),
+    ]:
+        write(file, given)
+        start()
+        click(text())
+        press(*steps)
+        murci.said("1 of 1")
+        press(*more)
+        saved(meant)
+
+
+@check("the chord for what is around each match shows it and hides it")
+def chord_of_context():
+    write(PROJECT / "three.txt", "above\nneedle\nbelow\n")
+    start()
+
+    def found():
+        clear_clipboard()
+        click(text())
+        press("cmd+a", "cmd+c")
+        return clipboard()
+
+    press("cmd+shift+f", "text:needle", "enter")
+    until(lambda: "needle" in found(), "what was found")
+    shown = "above" in found()
+    for now in (not shown, shown):
+        press("ctrl+alt+shift+c")
+        until(lambda: "needle" in (text := found()) and ("above" in text) == now, f"what is around it to be {'shown' if now else 'hidden'}")
+
+
+@check("the chords for the view and the sidebar do what they are there for")
+def chords_of_view():
+    write(PROJECT / "two.txt", "word " * 200 + "\n" + "".join(f"line {n:02}\n" for n in range(80)))
+    start()
+    first = struck("A")
+    press(*["ctrl+alt+down"] * 3)
+    same(struck("B"), first + 3, "the line under the hand, three down")
+    press(*["ctrl+alt+up"] * 3)
+    same(struck("C"), first, "the line under the hand, back up")
+    press("ctrl+alt+w")
+    wrapped = struck("D")
+    assert wrapped < first, f"with the first line wrapped, line {wrapped} is where line {first} was"
+    press("ctrl+alt+w")
+    same(struck("E"), first, "the line under the hand, not wrapped")
+
+    def on_the_map(mark):
+        """Whether a click there leaves the caret where it was, on the first line."""
+        press("cmd+up")
+        return struck(mark, spot(410, 300)) == 0
+
+    same(on_the_map("F"), True, "whether the minimap is there")
+    press("ctrl+cmd+m")
+    same(on_the_map("G"), False, "whether it is there once it is hidden")
+    press("ctrl+cmd+m")
+    same(on_the_map("H"), True, "whether it is there once it is shown again")
+    # With the text's keyboard this would be typed.
+    press("ctrl+alt+b", "text:three", "enter")
+    murci.titled("three.txt")
+
+
 @check("the pointer is the one of text over the text, and does not flicker")
 def pointer():
     start(geometry={"x": LEFT + 100, "y": TOP, "w": WIDTH, "h": HEIGHT, "maximized": False})
@@ -1145,15 +1315,6 @@ def second_screen():
     write(PROJECT / "two.txt", "\n".join(lines) + "\n")
     start()
 
-    def struck(mark):
-        """The line a click at one place lands on, by what is typed there."""
-        click(text())
-        press("home", f"text:{mark}")
-        press("cmd+s")
-        file = PROJECT / "two.txt"
-        until(lambda: mark in file.read_text(), f"{mark} to be saved")
-        return next(n for n, line in enumerate(file.read_text().splitlines()) if mark in line)
-
     def move(x, y):
         script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set position of window 1 to {{{int(x)}, {int(y)}}}')
 
@@ -1170,6 +1331,7 @@ def second_screen():
             until(lambda: murci.windows()[0]["box"] == [x + 60, y + 60, wide, high], lambda: f"it on {made}, and it is {murci.windows()[0]['box']}")
             time.sleep(0.5)
             same(struck(f"B{dense}"), first, "the line under the hand on the second screen")
+            buttons_in_place()
             screen.stdin.close()
             screen.wait(10)
         until(lambda: murci.windows()[0]["box"][0] < hand("screen")[0][2], lambda: f"it to come back, and it is {murci.windows()[0]['box']}")

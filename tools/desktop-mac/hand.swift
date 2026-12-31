@@ -171,7 +171,7 @@ func pinch(_ by: Double) {
     }
 }
 
-/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `wheel:-3`, `pinch:0.5`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`.
+/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `wheel:-3`, `pinch:0.5`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`, `until:/a/file` that is there.
 func mouse(_ step: String) {
     if let place = step.dropping("to:") {
         let parts = place.split(separator: ",").map { CGFloat(Double(String($0)) ?? 0) }
@@ -209,6 +209,10 @@ func mouse(_ step: String) {
 }
 
 func waited(_ step: String) -> Bool {
+    if let file = step.dropping("until:") {
+        for _ in 0..<600 where !FileManager.default.fileExists(atPath: file) { usleep(50_000) }
+        return true
+    }
     guard let time = step.dropping("wait:").flatMap({ UInt32($0) }) else { return false }
     usleep(time * 1000)
     return true
@@ -234,12 +238,15 @@ func take(_ name: String) {
     guard let one = sources(kTISPropertyInputSourceID, name).first else { fail("no layout is called \(name)") }
     let whole = sources(kTISPropertyBundleID, about(one, kTISPropertyBundleID))
     let methods = whole.filter { about($0, kTISPropertyInputSourceType) == kTISTypeKeyboardInputMethodModeEnabled as String }
+    // Every program is told of each time one is taken, and ends what it composes.
+    if layout() == name { return }
     var done = (methods + [one]).map { TISEnableInputSource($0) }.last ?? noErr
-    for _ in 0..<20 where TISSelectInputSource(one) != noErr || layout() != name {
-        usleep(250_000)
+    for _ in 0..<20 {
+        done = TISSelectInputSource(one)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        if done == noErr && layout() == name { break }
+        usleep(250_000)
     }
-    done = TISSelectInputSource(one)
     if done != noErr || layout() != name {
         fail("\(name) cannot be taken: \(done), it is \(layout()), of \(whole.map { about($0, kTISPropertyInputSourceID) + " " + about($0, kTISPropertyInputSourceType) })")
     }
@@ -318,7 +325,10 @@ case "stroll":
     _ = NSApplication.shared
     say(stroll(CGPoint(x: Double(asked[1])!, y: Double(asked[2])!), Int(asked[3])!))
 case "quit": quit(pid_t(asked[1])!, because: asked[2])
-case "dragged": say((NSPasteboard(name: .drag).types ?? []).map(\.rawValue))
+// What was dragged last stays there, and the count says whether it is another.
+case "dragged":
+    let last = NSPasteboard(name: .drag)
+    say(["count": last.changeCount, "types": (last.types ?? []).map(\.rawValue)])
 case "screen": say(NSScreen.screens.map { box($0.frame) })
 default: fail("asked for nothing known")
 }
