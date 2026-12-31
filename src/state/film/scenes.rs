@@ -56,6 +56,10 @@ impl Film {
         self.click();
     }
 
+    fn everywhere(&self) -> Rect {
+        Rect::from_min_size(Pos2::ZERO, self.stage.size)
+    }
+
     fn tab_of(&self, name: &str) -> Pos2 {
         let bar = Rect::from_min_size(Pos2::ZERO, vec2(self.page().right(), self.stage.state.metrics().tabbar_height));
         self.stage.find(name, bar, 0).center()
@@ -268,20 +272,45 @@ impl Film {
         self.wait(1.2);
     }
 
-    fn schemes(&mut self, root: &Path) {
+    fn palette(&mut self, root: &Path) {
         self.open(root, &["web/chart.ts", "src/forecast.rs"]);
         self.stage.is_pointer_shown = false;
+        self.wait(0.6);
+        self.stage.command("command_palette");
+        self.wait(0.9);
+        self.write("color sch");
+        self.wait(0.7);
+        self.stage.apply(Action::AcceptPalette(None));
+        self.stage.until("the schemes", |stage| stage.state.win().palette.as_ref().is_some_and(|palette| palette.kind == palette::Kind::ColorScheme && palette.rows().len() > 1));
+        self.stage.caption = "Dozens of color schemes, each on your code as you go by".into();
         self.wait(0.8);
-        for scheme in ["Dracula", "gruvbox-dark", "Nord"] {
-            self.stage.apply(Action::SetColorScheme(scheme.into()));
-            let was = self.stage.state.style_key();
-            self.stage.until(scheme, |stage| stage.state.style_key() != was);
-            self.wait(0.9);
+        for _ in 0..9 {
+            self.stage.apply(Action::MovePaletteSelection { by: 1 });
+            self.wait(0.5);
         }
-        self.stage.apply(Action::SetAppearance(crate::user::settings::Appearance::Light));
-        let was = self.stage.state.style_key();
-        self.stage.until("the light look", |stage| stage.state.style_key() != was);
-        self.wait(1.6);
+        self.stage.apply(Action::AcceptPalette(None));
+        self.wait(1.3);
+    }
+
+    fn settings(&mut self, root: &Path) {
+        self.open(root, &["web/chart.ts", "src/forecast.rs"]);
+        self.wait(0.7);
+        let bar = Rect::from_min_size(Pos2::ZERO, vec2(self.stage.size.x, self.stage.state.metrics().tabbar_height));
+        self.go(self.stage.button("\u{e8b8}", bar).center(), 0.8);
+        self.click();
+        self.wait(1.4);
+        self.write("appearance");
+        self.wait(0.8);
+        let choice = self.stage.button("Follow the System", self.everywhere());
+        self.go(choice.center(), 0.8);
+        self.click();
+        self.wait(0.7);
+        self.go(self.stage.button("Light", self.everywhere()).center(), 0.5);
+        self.click();
+        self.wait(1.2);
+        self.go(self.stage.button("Save", self.everywhere()).center(), 0.8);
+        self.click();
+        self.wait(1.5);
     }
 
     /// Closed with work that is not saved, and started again.
@@ -331,7 +360,7 @@ fn film_the_pictures() {
 #[test]
 #[ignore = "draws the film of the website: make film"]
 fn film_the_film() {
-    let scenes: [(&str, Scene); 10] = [
+    let scenes: [(&str, Scene); 11] = [
         ("Murci, a native code editor", Film::carets),
         ("Drag a tab to a side, and the page splits there", Film::splits),
         ("Hold a tab and go over others, and they move together", Film::several),
@@ -343,7 +372,8 @@ fn film_the_film() {
             film.grammar(root);
             film.corrected();
         }),
-        ("Dozens of color schemes, dark and light", Film::schemes),
+        ("Every command is in the palette", Film::palette),
+        ("Every setting has a row, and changes as you watch", Film::settings),
         ("Close it, and all of it is there next time", |film, root| {
             film.restart(root);
             film.stage.caption = "Free, for Linux, macOS and Windows: murci.quack.uy".into();

@@ -28,13 +28,16 @@
   </nav>
 </header>
 <main>
+  <section class="film wide" aria-label="A tour of Murci">
+    <video src="/murci.mp4" poster="/images/film.webp" width="1920" height="1080" controls muted playsinline preload="none" aria-label="A tour of Murci, without sound: several carets, splits, several tabs moved together, one buffer for a file, search results, popups, folders, grammar, the command palette, color schemes, settings and starting again"></video>
+  </section>
+
   <section class="hero wide">
     <div>
       <h1>Type once. Change it everywhere.</h1>
       <p>Murci is a native code editor for Linux, macOS and Windows. A file is one buffer, in every tab, window and search result that shows it, so no copy of it can overwrite your work.</p>
       <div class="buttons">
         <a class="button main" href="#download">Download Murci</a>
-        <a class="button" href="#features">See how it works</a>
       </div>
     </div>
     <pre class="typing" aria-label="A name being typed at three carets at once"><code><span class="key">let mut</span> <span class="name">windows</span> = <span class="type">Vec</span>::<span class="call">new</span>();
@@ -46,10 +49,6 @@
 <span class="name">windows</span></code></pre>
   </section>
 
-  <section class="film wide" aria-label="Murci in a minute">
-    <video src="/murci.mp4" poster="/images/film.webp" width="2560" height="1440" controls muted playsinline preload="none" aria-label="Murci in a minute, without sound: several carets, splits, several tabs moved together, one buffer for a file, search results, popups, folders, grammar, color schemes and starting again"></video>
-  </section>
-
   <div id="features">
   <section class="story wide">
     <div>
@@ -58,7 +57,7 @@
       <p>No tab holds an older version that a save could put on top of your work. Starting Murci a second time does not make one either: the files go to the Murci that is running.</p>
     </div>
     <figure class="shot">
-      <a href="/images/two-windows.webp" target="_blank" rel="noopener"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" fetchpriority="high"></a>
+      <a href="/images/two-windows.webp" target="_blank" rel="noopener"><img src="/images/two-windows.webp" srcset="/images/two-windows-small.webp 1040w, /images/two-windows.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="Two Murci windows side by side, showing different parts of the same file" fetchpriority="high"></a>
     </figure>
   </section>
 
@@ -68,7 +67,7 @@
       <p>Drag a tab to a side of the page, and the page splits there with a tab bar of its own. Drag one to a side of the new part, and only that part splits, as many times as you want.</p>
     </div>
     <figure class="shot">
-      <a href="/images/splits.webp" target="_blank" rel="noopener"><img src="/images/splits.webp" srcset="/images/splits-small.webp 1040w, /images/splits.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Murci with main.rs on the left, and the right side split again: forecast.rs above harbor.rs, each with a tab bar of its own" loading="lazy"></a>
+      <a href="/images/splits.webp" target="_blank" rel="noopener"><img src="/images/splits.webp" srcset="/images/splits-small.webp 1040w, /images/splits.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="Murci with main.rs on the left, and the right side split again: forecast.rs above harbor.rs, each with a tab bar of its own" loading="lazy"></a>
     </figure>
   </section>
 
@@ -78,7 +77,7 @@
       <p>Find in files opens its results in a tab, and the lines there are the lines of your files, not a list of them. Edit them in place, and every tab that shows the file has the change.</p>
     </div>
     <figure class="shot">
-      <a href="/images/find-in-files.webp" target="_blank" rel="noopener"><img src="/images/find-in-files.webp" srcset="/images/find-in-files-small.webp 1040w, /images/find-in-files.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="Find in files showing 44 matches in 8 files, as text that can be edited" loading="lazy"></a>
+      <a href="/images/find-in-files.webp" target="_blank" rel="noopener"><img src="/images/find-in-files.webp" srcset="/images/find-in-files-small.webp 1040w, /images/find-in-files.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="Find in files showing 44 matches in 8 files, as text that can be edited" loading="lazy"></a>
     </figure>
   </section>
 
@@ -89,7 +88,7 @@
       <p>It works because a popup is the same editor as a tab: you can select in it and copy from it.</p>
     </div>
     <figure class="shot">
-      <a href="/images/popups.webp" target="_blank" rel="noopener"><img src="/images/popups.webp" srcset="/images/popups-small.webp 1040w, /images/popups.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A popup about a function in main.rs, a second popup about a type named in the first, and a third about a type named in the second" loading="lazy"></a>
+      <a href="/images/popups.webp" target="_blank" rel="noopener"><img src="/images/popups.webp" srcset="/images/popups-small.webp 1040w, /images/popups.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="A popup about a function in main.rs, a second popup about a type named in the first, and a third about a type named in the second" loading="lazy"></a>
     </figure>
   </section>
 
@@ -100,7 +99,7 @@
       <p>A folder can hold many projects. Language servers are started for the project a file is in, not for the folder you added.</p>
     </div>
     <figure class="shot">
-      <a href="/images/folders.webp" target="_blank" rel="noopener"><img src="/images/folders.webp" srcset="/images/folders-small.webp 1040w, /images/folders.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="The sidebar with two folders in it, everything and tides. node_modules and src are open, and the other folders are closed" loading="lazy"></a>
+      <a href="/images/folders.webp" target="_blank" rel="noopener"><img src="/images/folders.webp" srcset="/images/folders-small.webp 1040w, /images/folders.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="The sidebar with two folders in it, everything and tides. node_modules and src are open, and the other folders are closed" loading="lazy"></a>
     </figure>
   </section>
 
@@ -111,7 +110,7 @@
       <p>It runs on your own computer, so what you write is not sent anywhere.</p>
     </div>
     <figure class="shot">
-      <a href="/images/grammar.webp" target="_blank" rel="noopener"><img src="/images/grammar.webp" srcset="/images/grammar-small.webp 1040w, /images/grammar.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A Markdown file with “Their is” and “better then” underlined, and a popup that suggests “There” for the first" loading="lazy"></a>
+      <a href="/images/grammar.webp" target="_blank" rel="noopener"><img src="/images/grammar.webp" srcset="/images/grammar-small.webp 1040w, /images/grammar.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="A Markdown file with “Their is” and “better then” underlined, and a popup that suggests “There” for the first" loading="lazy"></a>
     </figure>
   </section>
 
@@ -133,8 +132,8 @@
   </div>
 
   <div class="part wide">
-    <figure class="shot">
-      <a href="/images/several-carets.webp" target="_blank" rel="noopener"><img src="/images/several-carets.webp" srcset="/images/several-carets-small.webp 1280w, /images/several-carets.webp 2560w" sizes="(max-width: 76rem) 100vw, 76rem" width="2560" height="1560" alt="Murci with a Rust file open and the same word selected in four places, each with its own caret" loading="lazy"></a>
+    <figure class="shot alone">
+      <a href="/images/several-carets.webp" target="_blank" rel="noopener"><img src="/images/several-carets.webp" srcset="/images/several-carets-small.webp 1280w, /images/several-carets.webp 2560w" sizes="(max-width: 56rem) 100vw, 57rem" width="2560" height="1560" alt="Murci with a Rust file open and the same word selected in four places, each with its own caret" loading="lazy"></a>
       <figcaption>There is no main caret. Editing commands work at every one of them, not only typing.</figcaption>
     </figure>
   </div>
@@ -145,7 +144,7 @@
       <p>See status, differences and history in tabs, and run everyday Git from a menu. It uses the Git you already have.</p>
     </div>
     <figure class="shot">
-      <a href="/images/git-diff.webp" target="_blank" rel="noopener"><img src="/images/git-diff.webp" srcset="/images/git-diff-small.webp 1040w, /images/git-diff.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A git diff in a Murci tab, with added lines in green and a removed one in red" loading="lazy"></a>
+      <a href="/images/git-diff.webp" target="_blank" rel="noopener"><img src="/images/git-diff.webp" srcset="/images/git-diff-small.webp 1040w, /images/git-diff.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="A git diff in a Murci tab, with added lines in green and a removed one in red" loading="lazy"></a>
     </figure>
   </section>
 
@@ -155,7 +154,7 @@
       <p>Dozens of color schemes come with it, dark and light. Add your own <code>.tmTheme</code>, <code>.sublime-color-scheme</code> or <code>.sublime-syntax</code>: drop the file in a folder and it is there.</p>
     </div>
     <figure class="shot">
-      <a href="/images/light-theme.webp" target="_blank" rel="noopener"><img src="/images/light-theme.webp" srcset="/images/light-theme-small.webp 1040w, /images/light-theme.webp 2080w" sizes="(max-width: 56rem) 100vw, 50rem" width="2080" height="1280" alt="A Rust file in Murci’s light theme" loading="lazy"></a>
+      <a href="/images/light-theme.webp" target="_blank" rel="noopener"><img src="/images/light-theme.webp" srcset="/images/light-theme-small.webp 1040w, /images/light-theme.webp 2080w" sizes="(max-width: 56rem) 100vw, 37rem" width="2080" height="1280" alt="A Rust file in Murci’s light theme" loading="lazy"></a>
     </figure>
   </section>
 

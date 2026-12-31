@@ -114,6 +114,9 @@ impl Stage {
             self.state.theme().apply(&self.ctx, false);
             // A tab's says where this run keeps its files, which is of no interest.
             self.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = f32::INFINITY);
+            // What egui marks for its own makers.
+            #[cfg(debug_assertions)]
+            self.ctx.all_styles_mut(|style| style.debug.show_unaligned = false);
         }
         self.time += seconds;
         let raw = egui::RawInput {
@@ -331,7 +334,7 @@ impl Film {
         let joined = ffmpeg()
             .args(["-f", "concat", "-safe", "0", "-i"])
             .arg(list)
-            .args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
+            .args(["-vf", "scale=1920:-2:flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
             .args(["-c:v", "libx264", "-preset", "slow", "-tune", "animation", "-crf", "20", "-movflags", "+faststart"])
             .arg(film)
             .status()
