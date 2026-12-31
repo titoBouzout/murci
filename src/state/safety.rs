@@ -1517,6 +1517,29 @@ fn a_file_saved_as_twice_at_once_is_there_twice() {
     }
 }
 
+/// A file renamed by another program at the very moment it was replaced is gone
+/// under its new name on Windows, and what was saved has the old one.
+#[test]
+fn a_rename_in_the_middle_of_a_save_loses_no_file() {
+    let (mut state, w, rx, paths) = opened(&[("overtaken.txt", b"was here\n")]);
+    let (from, to) = (paths[0].clone(), temp_path("overtaken-moved.txt"));
+    let tab = view_of(&state, &from);
+    type_in(&mut state, &w, tab, "typed ");
+    state.apply(Action::SaveTab { index: state.win().active_tab.unwrap(), format: false }, &w);
+    let saved = loop {
+        match rx.recv_timeout(Duration::from_secs(20)).expect("the save") {
+            saved @ Action::FileSaved { .. } => break saved,
+            other => state.apply(other, &w),
+        }
+    };
+    state.apply(Action::PathMoved { from: from.clone(), to: to.clone() }, &w);
+    state.apply(saved, &w);
+    until(&mut state, &w, &rx, "the save under its new name", |state| state.saving.is_empty());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "typed was here\n");
+    assert!(until_gone(&from), "the old name is left behind");
+    assert!(!state.docs[state.views[&tab].doc].is_dirty());
+}
+
 /// The file worker takes a file away on its own time.
 fn until_gone(path: &Path) -> bool {
     let end = std::time::Instant::now() + Duration::from_secs(10);

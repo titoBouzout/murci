@@ -222,6 +222,7 @@ impl App {
         });
 
         if let Some(why) = session_lost {
+            eprintln!("session: {why}");
             crate::state::progress::Work::new("Reading the session").start(&app.workers.actions).fail(why);
         }
 

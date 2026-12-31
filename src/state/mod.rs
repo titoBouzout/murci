@@ -7042,7 +7042,7 @@ fn repo_moved(root: &Path, rel: &[String], moved: &impl Fn(&Path) -> Option<Path
         .iter()
         .map(|rel| {
             let now = moved(&root.join(rel));
-            now.as_deref().and_then(|now| now.strip_prefix(&new).ok()).map_or_else(|| rel.clone(), |now| now.to_string_lossy().into_owned())
+            now.as_deref().and_then(|now| now.strip_prefix(&new).ok()).map_or_else(|| rel.clone(), |now| paths::slashed(now).into_owned())
         })
         .collect();
     (new, rel)

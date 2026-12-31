@@ -1935,11 +1935,12 @@ impl AppState {
     pub(super) fn file_saved(&mut self, save: u64, path: PathBuf, disk: Option<u64>, made: Option<Vec<PathBuf>>, w: &Workers) {
                 let mut saved = self.saving.remove(&save);
                 // Another program renamed it as it was being written: what was
-                // made is a file of the old name, and its own has the old text.
-                if let Some(mut folders) = made
-                    && let Some(saved) = saved.take_if(|saved| saved.path != path && self.doc_by_path(&saved.path).is_some())
+                // made is a file of the old name, and its own has the old text, or
+                // on Windows is gone: `ReplaceFileW` takes it wherever it went.
+                if let Some(saved) = saved.take_if(|saved| saved.path != path && (made.is_some() || !saved.is_left) && self.doc_by_path(&saved.path).is_some())
                     && let Some(doc) = self.doc_by_path(&saved.path)
                 {
+                    let mut folders = made.unwrap_or_default();
                     // Made for another file of theirs that is as much a stray:
                     // whichever goes last leaves them empty.
                     for folder in self.saving.values().flat_map(|saving| &saving.strays).flat_map(|stray| &stray.folders) {
