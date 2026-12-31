@@ -1,7 +1,7 @@
 [package]
 name = "murci"
 # A release has its own: `release.yml` puts it in the commit it tags.
-version = "0.0.0"
+version = "1.0.2"
 authors = ["Tito Bouzout <tito.bouzout@gmail.com>"]
 homepage = "https://murci.quack.uy"
 repository = "https://github.com/titoBouzout/murci"
