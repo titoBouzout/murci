@@ -109,6 +109,37 @@ impl Film {
         self.wait(1.3);
     }
 
+    /// Several tabs chosen at once, and carried to the other column.
+    fn several(&mut self, root: &Path) {
+        self.plain();
+        self.open(root, &["src/main.rs", "src/harbor.rs", "web/chart.ts", "web/types.ts", "src/forecast.rs"]);
+        let win = self.stage.state.win();
+        let (tabs, beside) = (vec![win.tabs[4].id], win.group());
+        self.stage.apply(Action::SplitTabs { tabs, beside, edge: groups::Edge::Right });
+        self.stage.coloured();
+        self.wait(0.9);
+        self.go(self.tab_of("harbor.rs"), 0.7);
+        self.press(true);
+        self.wait(0.8);
+        self.go(self.tab_of("types.ts"), 0.9);
+        self.wait(0.3);
+        self.press(false);
+        self.wait(1.2);
+        assert!(self.stage.state.menu.is_some(), "the menu of them all");
+        let chosen = self.stage.state.win().chosen.len();
+        assert_eq!(chosen, 3, "harbor.rs, chart.ts and types.ts");
+        // What is asked of them all is not asked this time.
+        self.frame(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.wait(0.5);
+        assert_eq!(self.stage.state.win().chosen.len(), chosen, "they stay chosen without their menu");
+        let (_, right) = self.page().split_left_right_at_fraction(0.5);
+        self.drag(self.tab_of("chart.ts"), right.center(), 1.2);
+        self.stage.coloured();
+        let there = self.stage.state.win().group();
+        assert_eq!(self.stage.state.win().tabs_in(there).len(), chosen + 1, "all of them went");
+        self.wait(1.5);
+    }
+
     /// Typed in one view, it is in the other, and so is taking it back.
     fn one_buffer(&mut self, root: &Path) {
         self.plain();
@@ -278,7 +309,7 @@ impl Film {
 }
 
 fn only(name: &str) -> bool {
-    std::env::var("ONLY").map_or(true, |only| only.contains(name))
+    std::env::var("ONLY").map_or(true, |only| name.contains(&only))
 }
 
 #[test]
@@ -300,9 +331,10 @@ fn film_the_pictures() {
 #[test]
 #[ignore = "draws the film of the website: make film"]
 fn film_the_film() {
-    let scenes: [(&str, Scene); 9] = [
+    let scenes: [(&str, Scene); 10] = [
         ("Murci, a native code editor", Film::carets),
         ("Drag a tab to a side, and the page splits there", Film::splits),
+        ("Hold a tab and go over others, and they move together", Film::several),
         ("One file is one buffer, wherever it is open", Film::one_buffer),
         ("Search results are the files themselves", Film::results),
         ("Popups are editors: point at a word in one, and on it goes", Film::popups),

@@ -83,6 +83,7 @@ impl Stage {
         };
         // As in every other text: a caret that is there whichever frame is looked at.
         stage.state.settings_mut().caret_blink_ms = 0;
+        stage.state.menus = crate::user::menus::Menus::load(&Default::default());
         // Its first frame is not at its scale yet.
         stage.annotate();
         stage
@@ -111,6 +112,8 @@ impl Stage {
         if self.dressed != self.state.style_key() {
             self.dressed = self.state.style_key();
             self.state.theme().apply(&self.ctx, false);
+            // A tab's says where this run keeps its files, which is of no interest.
+            self.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = f32::INFINITY);
         }
         self.time += seconds;
         let raw = egui::RawInput {
@@ -240,7 +243,7 @@ impl Film {
         let Reel::Film { encoder, frames } = &mut self.reel else { return };
         // The colours of what is on it are a frame away in life, and none here.
         let end = Instant::now() + Duration::from_millis(400);
-        while self.stage.state.docs.values().any(|doc| doc.highlights.inflight) && Instant::now() < end {
+        while self.stage.state.win().fronts().filter_map(|tab| self.stage.state.doc_of(tab)).any(|doc| doc.highlights.inflight) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
             self.stage.draw(0.0, Vec::new());
         }
