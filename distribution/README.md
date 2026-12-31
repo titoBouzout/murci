@@ -102,7 +102,8 @@ gh workflow run check.yml --repo titoBouzout/homebrew-murci -f commit=SHA
 ### `winget/`: Windows
 
 `submit.sh` asks for each version with a pull request to `microsoft/winget-pkgs`,
-from a fork it makes, and people there let it in. Then it is
+from a fork it makes, and people there let it in. One still waiting is brought up to
+the new version. Then it is
 `winget install TitoBouzout.Murci`.
 
 ### `chocolatey/`: Windows
