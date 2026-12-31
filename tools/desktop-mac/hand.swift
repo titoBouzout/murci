@@ -134,12 +134,12 @@ var at = CGEvent(source: nil)?.location ?? .zero
 var button: CGMouseButton?
 var clicks: Int64 = 1
 
-func point(_ kind: CGEventType, _ which: CGMouseButton = .left) {
+func point(_ kind: CGEventType, _ which: CGMouseButton = .left, then pause: UInt32 = 12_000) {
     guard let event = CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: at, mouseButton: which) else { fail("no mouse event") }
     event.flags = held
     if kind != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event.post(tap: .cghidEventTap)
-    usleep(12_000)
+    usleep(pause)
 }
 
 /// Turn the wheel this many lines, up being more than none.
@@ -171,7 +171,7 @@ func pinch(_ by: Double) {
     }
 }
 
-/// `to:x,y`, `down`, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `wheel:-3`, `pinch:0.5`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`, `until:/a/file` that is there.
+/// `to:x,y`, `down`, `drag` for a press that is on its way at once, `held` for a button an earlier hand has down, `up`, `click`, `right`, `twice`, `wheel:-3`, `pinch:0.5`, `hold:ctrl`, `free:ctrl`, `key:escape`, `wait:300`, `until:/a/file` that is there.
 func mouse(_ step: String) {
     if let place = step.dropping("to:") {
         let parts = place.split(separator: ",").map { CGFloat(Double(String($0)) ?? 0) }
@@ -197,6 +197,12 @@ func mouse(_ step: String) {
     } else if !waited(step) {
         switch step {
         case "down": button = .left; point(.leftMouseDown); usleep(80_000)
+        // Nothing comes between the two, or a slow machine makes it a press that is held still.
+        case "drag":
+            button = .left
+            point(.leftMouseDown, then: 0)
+            at.x += 10
+            point(.leftMouseDragged)
         case "held": button = .left
         case "up": button = nil; point(.leftMouseUp)
         case "click": mouse("down"); mouse("up")

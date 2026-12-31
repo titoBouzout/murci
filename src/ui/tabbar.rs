@@ -321,7 +321,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
         // the same part of it however far it travels.
         let grab_id = ui.scope_id().with(("tab_grab", tab.id));
         if response.drag_started()
-            && let Some(pos) = response.interact_pointer_pos() {
+            // Where it was pressed: in a late frame the pointer is well past there.
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
                 ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
             }
         let mut is_new = false;
@@ -1278,6 +1279,16 @@ mod tests {
         }
         frame(&mut state, vec![button(d, false)]);
         assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[3], ids[0]], "dragged");
+        assert!(state.win().chosen.is_empty());
+
+        // And when a late frame has the press and the first of the way together.
+        clock.set(clock.get() + 5.0);
+        (0..5).for_each(|_| drop(frame(&mut state, vec![])));
+        frame(&mut state, vec![Event::PointerMoved(a), button(a, true), Event::PointerMoved(a + vec2(10.0, 0.0))]);
+        clock.set(clock.get() + 1.0);
+        (0..3).for_each(|_| drop(frame(&mut state, vec![Event::PointerMoved(d + vec2(40.0, 0.0))])));
+        frame(&mut state, vec![button(d, false)]);
+        assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[0], ids[3]], "dragged back");
         assert!(state.win().chosen.is_empty());
     }
 

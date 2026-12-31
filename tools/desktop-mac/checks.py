@@ -690,7 +690,6 @@ def dropped_on_the_dock():
 @check("a tab or a row taken out with Option is a file for Finder, and stays")
 def handed_over():
     let_go = PLACE / "let-go"
-    # The only tab there is: one of several is chosen, and not dragged, when the hand is held up.
     for name, tabs, where in [("three.txt", ["three.txt"], lambda: tab(0)), (ODD, ["two.txt"], lambda: row(ODD))]:
         for old in DROP.iterdir():
             old.unlink()
@@ -708,7 +707,7 @@ def handed_over():
             return now["count"] != dragged and "public.file-url" in now["types"]
 
         over = f"to:{WIDTH + 160},{TOP + 350}"
-        moving = subprocess.Popen([HAND, "mouse", where(), "down", "hold:alt", f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", f"until:{let_go}", over, "wait:1500", "up", "wait:300", "free:alt"])
+        moving = subprocess.Popen([HAND, "mouse", where(), "drag", "hold:alt", f"to:{WIDTH - 40},{TOP + 300}", f"to:{WIDTH + 60},{TOP + 330}", f"until:{let_go}", over, "wait:1500", "up", "wait:300", "free:alt"])
         try:
             until(is_carried, lambda: f"{name} to be carried by the system, and the windows are {[one['box'] for one in murci.windows()]}")
         finally:
@@ -765,7 +764,7 @@ def first_click():
 
 @check("a tab dragged out is a window of its own, and closing it leaves the first")
 def torn():
-    hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
+    hand("mouse", tab(1), "drag", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
     until(lambda: len(murci.windows()) == 2, "a second window")
     until(lambda: {one["name"].split(" ")[0] for one in murci.windows()} == {"two.txt", "three.txt"}, "a file in each")
     until(lambda: murci.windows()[0]["name"].startswith("three.txt"), "the new one in front")
@@ -1042,8 +1041,7 @@ def buttons():
     shows((BUTTONS + 8, 15), "two.txt")
     # A tab goes where it is dragged, and the window stays.
     was = murci.windows()[0]["box"]
-    # Held still for longer, it is chosen with others and not dragged.
-    hand("mouse", tab(0), "down", tab(1), "wait:200", spot(BUTTONS + 200, 15), "wait:200", "up")
+    hand("mouse", tab(0), "drag", tab(1), "wait:500", spot(BUTTONS + 200, 15), "wait:500", "up")
     time.sleep(0.5)
     same(murci.windows()[0]["box"], was, "where the window is")
     shows((BUTTONS + 8, 15), "three.txt")
@@ -1366,7 +1364,7 @@ def away():
 
 @check("with one window minimized the other goes on, and the first comes back where it was")
 def one_away():
-    hand("mouse", tab(1), "down", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
+    hand("mouse", tab(1), "drag", spot(760, 300), "wait:200", spot(780, 380), "wait:200", "up")
     until(lambda: len(murci.windows()) == 2, "a second window")
 
     def first():
