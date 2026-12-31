@@ -36,7 +36,7 @@ impl egui::Plugin for InOrder {
         let Waiting { mut events, mut places } = self.waiting.remove(&input.viewport_id).unwrap_or_default();
         events.append(&mut input.events);
         places.append(&mut keymap::Struck::places(ctx, input.viewport_id));
-        let (count, struck) = together(&events, &places);
+        let (count, struck) = together(&events, &places, ctx.dragged_id().is_some());
         struck.leave(ctx, input.viewport_id);
         let rest = events.split_off(count);
         if !rest.is_empty() {
@@ -63,16 +63,27 @@ enum Struck {
 }
 
 /// How many of `events` one frame may have, and where its keys were struck.
-fn together(events: &[Event], places: &[Place]) -> (usize, keymap::Struck) {
+/// `is_dragging` when something is already in the pointer's hand.
+fn together(events: &[Event], places: &[Place], is_dragging: bool) -> (usize, keymap::Struck) {
     let mut before = None;
     let mut struck = keymap::Struck::default();
     let mut places = places.iter().copied();
     // A click is read under the keys held at the end of its frame.
     let mut clicked = false;
+    let mut moved = false;
     for (at, event) in events.iter().enumerate() {
         if clicked && matches!(event, Event::ModifiersChanged(_)) {
             return (at, struck);
         }
+        // egui asks once a frame what is under the pointer, and where it is last.
+        if clicked && matches!(event, Event::PointerMoved(_)) {
+            return (at, struck);
+        }
+        // And what is let go of in the frame it moves was never taken.
+        if moved && !is_dragging && matches!(event, Event::PointerButton { pressed: false, .. }) {
+            return (at, struck);
+        }
+        moved |= matches!(event, Event::PointerMoved(_));
         clicked |= matches!(event, Event::PointerButton { .. });
         let now = match event {
             Event::Key { pressed: true, key, modifiers, .. } => match events.get(at + 1) {
@@ -188,5 +199,36 @@ mod tests {
             let row = state.active_shelf().map(|view| state.shelves[&view].query().to_string());
             assert_eq!(palette.or(row).as_deref(), Some("ab"), "{chord:?}");
         }
+    }
+
+    /// What one frame's pointer did over two things beside each other, by name.
+    fn pointed(events: Vec<Event>) -> Vec<&'static str> {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(super::InOrder::default());
+        let mut happened = Vec::new();
+        for events in [Vec::new(), Vec::new(), events, Vec::new(), Vec::new(), Vec::new(), Vec::new()] {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), events, ..Default::default() };
+            let _ = crate::testing::frame(&ctx, raw, |ui| {
+                for (left, names) in [(0.0, ["left clicked", "left taken", "left let go"]), (400.0, ["right clicked", "right taken", "right let go"])] {
+                    let rect = egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(100.0, 100.0));
+                    let one = ui.interact(rect, egui::Id::unique(names[0]), egui::Sense::click_and_drag());
+                    let did = [one.clicked(), one.drag_started(), one.drag_stopped()];
+                    happened.extend(names.into_iter().zip(did).filter(|(_, did)| *did).map(|(name, _)| name));
+                }
+            });
+        }
+        happened
+    }
+
+    /// A slow frame has all of a gesture, and it is of what it began on.
+    #[test]
+    fn a_press_is_of_what_was_under_it() {
+        let (left, right) = (egui::pos2(50.0, 50.0), egui::pos2(450.0, 50.0));
+        let to = Event::PointerMoved;
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        assert_eq!(pointed(vec![to(left), button(left, true), to(right)]), ["left taken"]);
+        assert_eq!(pointed(vec![to(left), button(left, true), to(right), button(right, false)]), ["left taken", "left let go"]);
+        assert_eq!(pointed(vec![to(left), button(left, true), button(left, false), to(right)]), ["left clicked"]);
+        assert_eq!(pointed(vec![to(left), button(left, true), button(left, false), to(right), button(right, true), button(right, false)]), ["left clicked", "right clicked"]);
     }
 }

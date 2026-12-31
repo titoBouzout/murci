@@ -202,6 +202,18 @@ def stop():
     murci = None
 
 
+def still():
+    """Where the window is, once the system has done moving it: it says so to nobody."""
+    seen = []
+
+    def stands():
+        seen.append((murci.windows()[0]["box"], system_buttons()))
+        return len(seen) > 6 and all(one == seen[-1] for one in seen[-6:])
+
+    until(stands, lambda: f"the window to stand still, last at {seen[-3:]}", 20)
+    return seen[-1][0]
+
+
 def ended(seconds=12):
     until(lambda: not murci.is_running(), lambda: f"Murci to end, which says {murci.words()}", seconds)
 
@@ -602,7 +614,8 @@ def opened():
     strange = "z.murci-no-such-kind"
     (PROJECT / strange).write_bytes(b"\x00\x9f\x92\x96")
     rows = [*ROWS, strange]
-    time.sleep(1)
+    # A row says nothing to whoever reads the screen: it is there from the start.
+    start()
     before = {one["id"] for one in hand("windows")}
     pick(ODD)
     press("f6")
@@ -983,11 +996,11 @@ def shapes():
     press("ctrl+cmd+f")
     screen = hand("screen")[0]
     until(lambda: box()[2] == screen[2] and box()[3] >= screen[3] - 40, lambda: f"it to fill {screen}, and it is {box()}")
-    time.sleep(1.5)
+    still()
     press("text:full")
     press("ctrl+cmd+f")
     until(lambda: is_near(box(), was), lambda: f"it to be back at {was}, and it is {box()}")
-    time.sleep(1.5)
+    still()
     saved("full\n")
 
 
@@ -1029,13 +1042,13 @@ def buttons():
     press("ctrl+cmd+f")
     screen = hand("screen")[0]
     until(lambda: murci.windows()[0]["box"][2] == screen[2], "it to fill the screen")
-    time.sleep(1.5)
+    still()
     # There is nothing there now to leave room for.
     shows((128, 15), "three.txt")
     shows((8, 15), "two.txt")
     press("ctrl+cmd+f")
     until(lambda: murci.windows()[0]["box"][2] == WIDTH, "it to be back")
-    time.sleep(1.5)
+    still()
     same(len(system_buttons()), 3, "how many buttons there are")
     shows((BUTTONS + 128, 15), "three.txt")
     shows((BUTTONS + 8, 15), "two.txt")
@@ -1058,7 +1071,7 @@ def buttons():
     until(lambda: not murci.windows()[0]["shown"], "it to be minimized")
     script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of window 1 to false')
     until(lambda: murci.windows()[0]["shown"], "it to be back")
-    time.sleep(1)
+    still()
     click(middle(system_buttons()[0]))
     ended()
 
@@ -1352,14 +1365,12 @@ def away():
     # Away from where one that was lost is put.
     script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set position of (first window whose name starts with "three.txt") to {{90, 120}}')
     until(lambda: murci.windows()[0]["box"][:2] == [90, 120], lambda: f"it to be moved, and it is {murci.windows()[0]['box']}")
-    time.sleep(1)
-    was = murci.windows()[0]["box"]
+    was = still()
     press("cmd+h")
     until(lambda: not is_shown(), "it to be hidden")
     again("two.txt")
     until(is_shown, "it to come back for a file")
-    time.sleep(1)
-    same(murci.windows()[0]["box"], was, "where it is")
+    same(still(), was, "where it is")
 
 
 @check("with one window minimized the other goes on, and the first comes back where it was")
@@ -1380,7 +1391,7 @@ def one_away():
     saved("x\n", "three.txt")
     script(f'tell application "System Events" to tell (first process whose unix id is {murci.pid}) to set value of attribute "AXMinimized" of (first window whose name starts with "two.txt") to false')
     until(lambda: first()["shown"], "the first to be back")
-    time.sleep(1)
+    still()
     same(first()["box"], was, "where it is")
 
 
@@ -1456,7 +1467,7 @@ def asked_for():
     try:
         subprocess.run(["git", "-C", str(PROJECT), "add", "."], check=True)
         rows = ["project", ".git", *ROWS[1:]]
-        time.sleep(2)
+        start()
         pick("two.txt", rows)
         press("f10")
         murci.said("Compare two.txt with")
@@ -1538,7 +1549,7 @@ def copies():
 def trashed():
     name = f"murci {os.getpid()}.txt"
     write(PROJECT / name, "text")
-    time.sleep(1)
+    start()
     pick(name, ["project", "inside", ODD, name, "three.txt", "two.txt"])
     press("cmd+backspace")
     answer("Move to Trash")
