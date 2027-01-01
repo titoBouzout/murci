@@ -758,12 +758,14 @@ def dropped_on_the_dock():
 @check("a tab or a row taken out with Option is a file for Finder, and stays")
 def handed_over():
     let_go = PLACE / "let-go"
-    for name, tabs, where in [("three.txt", ["three.txt"], lambda: tab(0)), (ODD, ["two.txt"], lambda: row(ODD))]:
+    # From one Murci: the system numbers the drags of each program from the first, and
+    # Finder takes two of one number for the same.
+    start(tabs=["three.txt"])
+    for name, where in [("three.txt", lambda: tab(0)), (ODD, lambda: row(ODD))]:
         # Of its own: an icon where the other is let go of would be asked to take it.
         drop = DROP / Path(name).stem
         drop.mkdir()
         let_go.unlink(missing_ok=True)
-        start(tabs=tabs)
         write(PROJECT / name, name)
         finder(drop)
         to_front()
