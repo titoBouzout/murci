@@ -20399,6 +20399,32 @@ fn main(el: DOMElement)
         state.asks.iter().find(|(_, ask)| ask.kind == kind && ask.by() == Some(by)).map(|(id, _)| *id)
     }
 
+    /// A file whose name says nothing has the servers of what the colourer finds
+    /// it is, one chosen by hand those of that, and a syntax of nobody's those
+    /// somebody named for it.
+    #[test]
+    fn a_file_has_the_servers_of_what_it_turns_out_to_be() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let config = crate::user::lsp::Lsp { chosen: [("Some Thing".to_string(), vec!["thing-server".to_string()])].into(), ..Default::default() };
+        state.set_lsp_settings(config, &w);
+        let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("script")), Rope::from_str("#!/usr/bin/env python\n")));
+        state.open_doc_tab(doc);
+        let found = |state: &mut AppState, name: &str| {
+            state.apply(Action::SyntaxNamed { doc, syntax: name.into(), rules: Default::default(), walking: false }, &w);
+            let (path, language) = (state.docs[doc].path.clone().unwrap(), state.docs[doc].spoken());
+            if state.servers.serves(language) {
+                state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new() }, &w);
+            }
+            state.docs[doc].servers.iter().map(|by| state.servers.best(by).to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&mut state, "Python"), ["pyright-langserver"]);
+        assert_eq!(found(&mut state, "Some Thing"), ["thing-server"]);
+        assert_eq!(found(&mut state, "Another Thing"), [""; 0]);
+        state.apply(Action::SetSyntax(Some("Rust".into())), &w);
+        assert_eq!(found(&mut state, "Rust"), ["rust-analyzer"]);
+    }
+
     /// Each says its own about the file, and one that goes takes only that.
     #[test]
     fn the_problems_of_each_server_are_kept_apart() {

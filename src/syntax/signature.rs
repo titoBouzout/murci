@@ -36,7 +36,7 @@ pub fn broken(line: &str, width: usize, language: Language, signature: bool) -> 
     let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
     let mut code = &chars[indent..];
     let mut out = Vec::new();
-    if let Some(leader) = comment_leader(language) {
+    if let Some(leader) = language.line_comment() {
         // A comment is prose: the box breaks it, and it stays a comment.
         if code.starts_with(&leader.chars().collect::<Vec<_>>()) {
             return as_it_is();
@@ -334,15 +334,6 @@ fn words(nodes: &[Node]) -> Doc {
         });
     }
     out
-}
-
-fn comment_leader(language: Language) -> Option<&'static str> {
-    match language {
-        Language::Python | Language::Bash | Language::Ruby | Language::Yaml | Language::Toml => Some("#"),
-        Language::Lua => Some("--"),
-        Language::Markdown | Language::Html | Language::Css | Language::Json | Language::PlainText => None,
-        _ => Some("//"),
-    }
 }
 
 /// Where a comment after the code of a line starts: outside any string, with

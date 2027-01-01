@@ -1186,11 +1186,13 @@ impl AppState {
                 {
                     // A server is chosen by language, so the one that has
                     // this file is told it is gone before the name changes.
-                    if self.docs.get(id).is_some_and(|doc| doc.language != language) {
+                    if self.docs.get(id).is_some_and(|doc| doc.spoken() != language) {
                         self.withdraw(id, w);
                     }
                     if let Some(doc) = self.docs.get_mut(id) {
-                        doc.language = language;
+                        doc.speak(language);
+                        // The one chosen before would go on being the colours.
+                        doc.syntax_choice = None;
                         doc.highlights.stale();
                         doc.dirty.everything_from(0);
                     }

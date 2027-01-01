@@ -495,8 +495,10 @@ answers, and every colour function, are measured from Sublime
   `colors.json` entry.
 - **A language**: usually nothing; definitions are found by extension or first
   line, and comment/indent rules come from `.tmPreferences`
-  (`Syntaxes::rules_for`). Add to `Language` in `src/syntax/mod.rs` only for an
-  LSP id or menu entry. Users drop `.sublime-syntax` into `user/syntaxes/`.
+  (`Syntaxes::rules_for`). A row in `src/syntax/language.rs` is
+  for what has a server or is matched on by name; a syntax without one is
+  `Language::Other`, and takes a server named for it all the same. Which of the
+  two a file is, `Document::spoken` says. Users drop `.sublime-syntax` into `user/syntaxes/`.
 - **What a language's project is**: a server is rooted at the project its file
   is in, never at the sidebar's folder, which may hold several. A language's
   marks are its row in `tiers` in `src/workers/project.rs`.

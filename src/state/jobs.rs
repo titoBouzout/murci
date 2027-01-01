@@ -264,7 +264,7 @@ impl AppState {
         // document with no file behind it. The same fallback the status line
         // reports through — see `reported_doc_id`.
         let block = self.block_under(view).map(|(block, _)| block.language);
-        let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language)) else {
+        let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.spoken())) else {
             return;
         };
         let missing = self.served(view).into_iter().map(|by| self.lsp_status(&by)).find(|status| matches!(status, LspStatus::NotInstalled { .. }));

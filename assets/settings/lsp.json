@@ -35,7 +35,7 @@
   // Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file.
   "generated_line_length": 1000,
 
-  // The language servers of a language, by the language's name: {"python": ["basedpyright-langserver", "ruff"], "lua": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`.
+  // The language servers of a language, by the language's name, or that of any syntax: {"python": ["basedpyright-langserver", "ruff"], "lua": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`.
   "use": {},
 
   // Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac.

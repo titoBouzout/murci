@@ -2844,7 +2844,7 @@ impl AppState {
             .get(&view)
             .and_then(|v| self.docs.get(v.doc))
             .is_some_and(|d| match d.path {
-                Some(_) => self.servers.serves(d.language),
+                Some(_) => self.servers.serves(d.spoken()),
                 None => d.read_only || d.linked.is_some(),
             })
     }
@@ -2871,7 +2871,7 @@ impl AppState {
     /// The servers of a document, whether or not each has been told of it, in
     /// the order they are asked.
     pub fn servers_of(&self, doc: &Document) -> Vec<Key> {
-        self.servers_at(doc.path.as_deref(), doc.language, &self.served_root(doc))
+        self.servers_at(doc.path.as_deref(), doc.spoken(), &self.served_root(doc))
     }
 
     /// The servers of a file of a language in a project.
@@ -3968,7 +3968,7 @@ impl AppState {
                 rules,
                 map,
                 done: false,
-            } => self.coloured_so_far(doc, version, syntax, rules, map),
+            } => self.coloured_so_far(doc, version, syntax, rules, map, w),
             Action::Highlights {
                 doc,
                 version,
@@ -5093,7 +5093,7 @@ impl AppState {
     /// nothing of who uses it. Then whatever its place on the disk says.
     fn root_of(&self, doc: &Document) -> Root {
         let path = doc.path.as_deref()?;
-        let project = self.project_of(path, doc.language).cloned().flatten();
+        let project = self.project_of(path, doc.spoken()).cloned().flatten();
         project
             .clone()
             .filter(|_| self.worked_in(path))
@@ -5130,7 +5130,7 @@ impl AppState {
     /// Look again where a document coming on screen belongs: a manifest made in
     /// a folder that is collapsed is one nobody heard of.
     fn project_again(&mut self, doc: DocId, w: &Workers) {
-        let Some((path, language)) = self.docs.get(doc).and_then(|doc| Some((doc.path.clone()?, doc.language))) else {
+        let Some((path, language)) = self.docs.get(doc).and_then(|doc| Some((doc.path.clone()?, doc.spoken()))) else {
             return;
         };
         if self.projects.contains_key(&(path.clone(), language)) {
@@ -5161,7 +5161,7 @@ impl AppState {
         if again {
             self.find_project(&path, language, w);
         }
-        let doc = self.doc_by_path(&path).filter(|id| self.docs.get(*id).is_some_and(|doc| doc.language == language));
+        let doc = self.doc_by_path(&path).filter(|id| self.docs.get(*id).is_some_and(|doc| doc.spoken() == language));
         if let Some(id) = doc {
             let elsewhere = self.docs.get(id).is_some_and(|doc| doc.lsp_open() && moved && self.root_of(doc) != doc.lsp_root());
             if elsewhere {
@@ -5384,7 +5384,7 @@ impl AppState {
         // root worked out from the path could only produce a second server
         // that has never seen a manifest. Kept by the file, so it goes back to
         // the same one after a crash.
-        let language = document.language;
+        let language = document.spoken();
         if !self.servers.serves(language) || !document.lsp_open() && !self.project_known(&path, language, w) {
             return;
         }
@@ -5590,7 +5590,7 @@ impl AppState {
         items.truncate(PROBLEMS_SHOWN);
         let (complaint, severities) = diagnostics_markdown(&items);
         let rest = if more > 0 { format!("and {more} more") } else { String::new() };
-        let language = doc.language;
+        let language = doc.spoken();
         let rendered = crate::syntax::markdown::render_beside(
             &format!("{complaint}{rest}"),
             language,
@@ -5747,7 +5747,7 @@ impl AppState {
                 let language = crate::syntax::Language::from_path(&path);
                 if let Some(document) = self.docs.get_mut(doc) {
                     document.path = Some(path.clone());
-                    document.language = language;
+                    document.speak(language);
                     document.highlights.stale();
                     document.dirty.everything_from(0);
                 }
@@ -5943,7 +5943,7 @@ impl AppState {
             // The name decides the language, so a `.txt` renamed to `.rs` is
             // Rust from here on. An explicit choice from the status bar is left
             // alone — it was made about this buffer, not about its name.
-            doc.language = language;
+            doc.speak(language);
             // The colours in hand were right for the text and stay right for
             // it; only what they were *computed by* may have changed.
             doc.highlights.stale();
@@ -7629,7 +7629,7 @@ fn trailing_blanks(doc: &Document, is_kept: &dyn Fn(usize) -> bool) -> Vec<Edit>
 
 /// Whether nobody has said yet what is a string on this line. Plain text has none.
 fn is_unread(doc: &Document, line: usize) -> bool {
-    let is_plain = doc.language == Language::PlainText && doc.syntax.as_deref().is_none_or(|syntax| syntax == "Plain Text");
+    let is_plain = doc.spoken() == Language::PlainText;
     let reach = doc.text.line(line).len_chars();
     !is_plain && !doc.highlights.reaches(line, reach)
 }

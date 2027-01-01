@@ -84,7 +84,7 @@ fn tiers(language: Language) -> &'static [Tier] {
         Language::Lua => const { &[nearest(&[Named(".luarc.json"), Named(".luarc.jsonc")]), nearest(&[Named(".git")])] },
         // One for a whole folder otherwise, and notes link across repositories.
         Language::Markdown => const { &[nearest(&[Named(".marksman.toml")])] },
-        Language::PlainText | Language::Json | Language::Toml | Language::Html | Language::Css | Language::Bash | Language::Yaml => &[],
+        _ => &[],
     }
 }
 

@@ -416,7 +416,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             },
             if MARKSMAN_FOR.is_empty() { "download marksman from its releases page" } else { "needs curl" }
         )] },
-        Language::PlainText => &[],
+        Language::PlainText | Language::Other(_) => &[],
     }
 }
 
@@ -679,8 +679,10 @@ impl Registry {
                 main.into_iter().chain(beside.map(|beside| Place::of(vec![known(&beside.known, config)], true))).collect::<Vec<_>>()
             }
         };
+        // And a syntax we have no row for, where somebody named it.
+        let others = config.chosen.keys().map(|name| Language::called(name)).filter(|language| matches!(language, Language::Other(_)));
         let mut served: HashMap<Language, Vec<Place>> =
-            Language::ALL.iter().map(|&language| (language, places(language))).filter(|(_, places)| !places.is_empty()).collect();
+            Language::ALL.iter().copied().chain(others).map(|language| (language, places(language))).filter(|(_, places)| !places.is_empty()).collect();
         // One server is one process, whichever language it was asked for by.
         let of_python: HashSet<ServerId> = served.get(&Language::Python).into_iter().flatten().map(|place| place.id.clone()).collect();
         for place in served.values_mut().flatten().filter(|place| of_python.contains(&place.id)) {
@@ -740,7 +742,8 @@ impl Registry {
 
     /// The languages whose servers are not what they are in `other`.
     pub fn changed<'a>(&'a self, other: &'a Registry) -> impl Iterator<Item = Language> + 'a {
-        Language::ALL.iter().copied().filter(|language| self.served.get(language) != other.served.get(language))
+        let all: HashSet<Language> = self.served.keys().chain(other.served.keys()).copied().collect();
+        all.into_iter().filter(|language| self.served.get(language) != other.served.get(language))
     }
 }
 

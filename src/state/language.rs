@@ -103,13 +103,13 @@ impl AppState {
     /// The block of code at a place of a file, where there is a server for what
     /// it is written in.
     fn block_at(&self, doc: &Document, pos: usize) -> Option<crate::syntax::embed::Block> {
-        if !crate::syntax::embed::is_host(doc.language) || doc.path.is_none() {
+        if !crate::syntax::embed::is_host(doc.spoken()) || doc.path.is_none() {
             return None;
         }
-        crate::syntax::embed::block_in(doc.language, &doc.text, doc.line_of(pos))
-            .filter(|block| block.language != doc.language && self.servers.serves(block.language))
+        crate::syntax::embed::block_in(doc.spoken(), &doc.text, doc.line_of(pos))
+            .filter(|block| block.language != doc.spoken() && self.servers.serves(block.language))
             // A page's own server answers for its scripts too, if with less.
-            .filter(|block| doc.language != Language::Html || !self.is_missing(block.language))
+            .filter(|block| doc.spoken() != Language::Html || !self.is_missing(block.language))
     }
 
     /// Whether the server of a language was looked for and is not installed.
@@ -352,7 +352,7 @@ impl AppState {
         let place = match doc.path.clone() {
             Some(path) => {
                 let (line, character) = doc.lsp_position(pos);
-                Some((path, block.as_ref().map_or(doc.language, |block| block.language), line, character))
+                Some((path, block.as_ref().map_or(doc.spoken(), |block| block.language), line, character))
             }
             None => linked_place(doc, pos),
         };
@@ -695,8 +695,8 @@ impl AppState {
             Some(told) => (doc.embedded_path()?, told.language, told.by.clone()),
             None => {
                 let path = doc.path.clone()?;
-                let by = self.query_servers(id, &path, doc.language).into_iter().next()?;
-                (path, doc.language, by)
+                let by = self.query_servers(id, &path, doc.spoken()).into_iter().next()?;
+                (path, doc.spoken(), by)
             }
         };
         Some(popup::Asked { path, line, character, language, by })
@@ -1026,7 +1026,7 @@ impl AppState {
         }
         // One of those it was told to, the one whose answer this is before any.
         let announced = target.and_then(|doc| self.docs.get(doc)).filter(|doc| doc.lsp_open() && !doc.is_served_by(&at.by));
-        let (language, by) = announced.and_then(|doc| Some((doc.language, doc.servers.first()?.clone()))).unwrap_or((at.language, at.by));
+        let (language, by) = announced.and_then(|doc| Some((doc.spoken(), doc.servers.first()?.clone()))).unwrap_or((at.language, at.by));
         popup::Asked { language, by, ..at }
     }
 
@@ -1486,7 +1486,7 @@ impl AppState {
     /// The language an answer is about: that of the block of code, where it was
     /// asked in one.
     pub(super) fn language_of(&self, ask: &PendingAsk) -> Language {
-        let own = || self.docs.get(ask.doc).map(|doc| doc.language);
+        let own = || self.docs.get(ask.doc).map(|doc| doc.spoken());
         ask.asked.as_ref().map(|asked| asked.language).or_else(own).unwrap_or_default()
     }
 
@@ -2454,7 +2454,7 @@ impl AppState {
         // The files of a language served by others now leave those they were
         // with first, while it is still known who that is.
         let changed: HashSet<Language> = servers.changed(&self.servers).collect();
-        let theirs = |doc: &Document| changed.contains(&doc.language) || doc.embedded.as_ref().is_some_and(|told| changed.contains(&told.language));
+        let theirs = |doc: &Document| changed.contains(&doc.spoken()) || doc.embedded.as_ref().is_some_and(|told| changed.contains(&told.language));
         let moved: Vec<DocId> = self.docs.iter().filter(|(_, doc)| !changed.is_empty() && theirs(doc)).map(|(id, _)| id).collect();
         for id in &moved {
             self.withdraw(*id, w);
@@ -3346,17 +3346,35 @@ impl AppState {
                 )
     }
 
-    pub(super) fn coloured_so_far(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap) {
+    /// A document is coloured as a syntax: where its name did not say what it
+    /// is, or another was chosen for it, that is whose servers it has.
+    fn colour_as(&mut self, doc: DocId, syntax: std::sync::Arc<str>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, w: &Workers) {
+        let is_chosen = self.syntax_choice_for(doc).is_some();
+        let Some(document) = self.docs.get_mut(doc) else { return };
+        let is_same = document.syntax.as_deref() == Some(&*syntax);
+        let found = Language::of_syntax(&syntax);
+        let tells = document.language == Language::PlainText || is_chosen && self.servers.serves(found);
+        let was = document.spoken();
+        document.colour_as(syntax, rules, tells.then_some(found));
+        if document.spoken() != was {
+            self.withdraw(doc, w);
+        }
+        if !is_same || tells {
+            self.announce_if_shown(doc, w);
+        }
+    }
+
+    pub(super) fn coloured_so_far(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap, w: &Workers) {
                 // On the way, and only where it takes nothing away: colours a
                 // version behind stay up over the lines it has not reached.
                 let wanted = self.lines_looked_at(doc);
-                if let Some(document) = self.docs.get_mut(doc)
-                    && !document.highlights.overlaps(&map)
-                {
-                    if syntax.is_some() {
-                        document.syntax = syntax;
-                        document.syntax_rules = rules;
-                    }
+                if self.docs.get(doc).is_none_or(|document| document.highlights.overlaps(&map)) {
+                    return;
+                }
+                if let Some(syntax) = syntax {
+                    self.colour_as(doc, syntax, rules, w);
+                }
+                if let Some(document) = self.docs.get_mut(doc) {
                     document.highlights.accept_beside(version, map, &wanted);
                     self.paint_highlights(doc);
                 }
@@ -3364,16 +3382,11 @@ impl AppState {
 
     pub(super) fn coloured(&mut self, doc: DocId, version: u64, syntax: Option<std::sync::Arc<str>>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, map: crate::syntax::HighlightMap, w: &Workers) {
                 let mut redispatch = false;
+                if let Some(syntax) = syntax {
+                    self.colour_as(doc, syntax, rules, w);
+                }
                 let wanted = self.lines_looked_at(doc);
                 if let Some(document) = self.docs.get_mut(doc) {
-                    if syntax.is_some() {
-                        document.syntax = syntax;
-                        // Together, always: the rules are the ones filed under
-                        // the scope of *that* syntax, and a document holding one
-                        // language's comment token beside another's name is the
-                        // shape of Ctrl+/ inserting the wrong thing.
-                        document.syntax_rules = rules;
-                    }
                     document.highlights.accept_beside(version, map, &wanted);
                     document.highlights.inflight = false;
                     if document.highlights.dirty {
@@ -3398,9 +3411,8 @@ impl AppState {
 
     pub(super) fn syntax_named(&mut self, doc: DocId, syntax: std::sync::Arc<str>, rules: std::sync::Arc<crate::syntax::SyntaxRules>, walking: bool, w: &Workers) {
                 let mut redispatch = false;
+                self.colour_as(doc, syntax, Some(rules), w);
                 if let Some(document) = self.docs.get_mut(doc) {
-                    document.syntax = Some(syntax);
-                    document.syntax_rules = Some(rules);
                     // Nothing to follow: this was the answer, and the request
                     // is done with.
                     if !walking {

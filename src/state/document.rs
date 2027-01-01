@@ -1060,6 +1060,8 @@ pub struct Document {
     /// syntax. Reported rather than assumed, so the status bar cannot claim a
     /// language the colours disagree with.
     pub syntax: Option<std::sync::Arc<str>>,
+    /// The language of that syntax, where it says more than the name does.
+    coloured_as: Option<Language>,
     /// What that syntax says a comment is and how it indents, out of the
     /// `.tmPreferences` Sublime ships beside its definitions. Reported by the
     /// colourer with the colours, for the reason written at
@@ -1068,9 +1070,7 @@ pub struct Document {
     ///
     /// `None` until the first window of colours arrives, and for a composed
     /// document, which is several languages. Ctrl+/ falls back to
-    /// [`Language::line_comment`] there — the hand-written table for the
-    /// twenty-one languages the enum has rows for, which is what the whole
-    /// editor answered with before this.
+    /// [`Language::line_comment`] there.
     pub syntax_rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
     /// A syntax somebody named for *this* document, from the status bar. It
     /// beats the extension, the pin on the extension and the first line — it is
@@ -1258,6 +1258,7 @@ impl Document {
             syntax_rules: None,
             syntax: None,
             syntax_choice: None,
+            coloured_as: None,
             chosen: Chosen::default(),
             servers: Vec::new(),
             embedded: None,
@@ -1629,6 +1630,27 @@ impl Document {
     #[cfg(test)]
     pub fn told(&mut self) {
         self.told_in(self.lsp_root());
+    }
+
+    /// The language it is written in: what somebody chose, or its name says,
+    /// else what the colourer found in it. Who its servers are goes by this.
+    pub fn spoken(&self) -> Language {
+        self.coloured_as.unwrap_or(self.language)
+    }
+
+    /// What its name says it is, or somebody did, until the colourer knows better.
+    pub fn speak(&mut self, language: Language) {
+        self.language = language;
+        self.coloured_as = None;
+    }
+
+    /// What the colourer says it is, and how that is commented and indented:
+    /// together, always, or Ctrl+/ would insert one language's token in another.
+    /// `language` where it says more than the name does.
+    pub fn colour_as(&mut self, syntax: std::sync::Arc<str>, rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>, language: Option<Language>) {
+        self.syntax = Some(syntax);
+        self.syntax_rules = rules;
+        self.coloured_as = language;
     }
 
     /// Whether any server was told of it.

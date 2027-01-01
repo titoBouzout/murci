@@ -417,7 +417,7 @@ impl Lsp {
     /// The servers somebody chose for a language. The names a config file would
     /// spell it by are good too.
     pub fn chosen_for(&self, language: crate::syntax::Language) -> Option<&Vec<String>> {
-        let spelled = || self.chosen.iter().find(|(name, _)| crate::syntax::Language::from_id(name) == Some(language)).map(|(_, names)| names);
+        let spelled = || self.chosen.iter().find(|(name, _)| crate::syntax::Language::called(name) == language).map(|(_, names)| names);
         self.chosen.get(language.lsp_id()).or_else(spelled)
     }
 
@@ -454,7 +454,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long to wait for an answer from a server, in milliseconds. After three unanswered in a row it is restarted. 0 waits forever."),
     ("signature_while_typing", "Show a function's parameters as you type a call. Off, they are shown only when asked for."),
     ("generated_line_length", "Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file."),
-    ("use", "The language servers of a language, by the language's name: {\"python\": [\"basedpyright-langserver\", \"ruff\"], \"lua\": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`."),
+    ("use", "The language servers of a language, by the language's name, or that of any syntax: {\"python\": [\"basedpyright-langserver\", \"ruff\"], \"lua\": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`."),
     ("server_memory_percent", "Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac."),
     ("servers", "What to say to each language server, by its name. `command` is the program to run, where that is not the name: {\"my-server\": {\"command\": \"/opt/my-server\", \"args\": [\"--stdio\"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
 ];
