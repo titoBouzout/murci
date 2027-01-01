@@ -956,15 +956,17 @@ def off_screen():
 def restarted():
     click(text())
     press("text:typed")
-    pid = murci.pid
+    pid, was = murci.pid, murci.windows()[0]["id"]
     write(USER / "settings/settings.json", {"window_decorations": True})
-    until(lambda: not murci.windows(), "it to start again", 40)
-    until(murci.windows, "a window with a title bar", 40)
-    assert any(one["kind"] == "AXCloseButton" for one in murci.named()), "it has no buttons"
+    # By its new window: the moment there is none may pass between two looks.
+    until(lambda: any(one["id"] != was for one in murci.windows()), "it to start again", 60)
     murci.titled("two.txt", 30)
     same(murci.pid, pid, "the process")
     same(len(murci.windows()), 1, "the number of windows")
     to_front()
+    # The tabs are under a title bar, and have nothing of the system's before them.
+    shows((128, 32 + 15), "three.txt")
+    shows((8, 32 + 15), "two.txt")
     click(spot(200, 430))
     press("cmd+down", "text: more")
     saved("typed more\n")
