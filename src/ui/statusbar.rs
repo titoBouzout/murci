@@ -953,7 +953,7 @@ mod tests {
             for shape in out.unwrap().shapes {
                 assert!(!matches!(shape.shape, egui::Shape::LineSegment { .. }), "a line between two items");
                 let egui::Shape::Text(text) = shape.shape else { continue };
-                let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS_REST].contains(&text.galley.text());
+                let icon = [crate::ui::icon::BRANCH, crate::ui::icon::PROGRESS].contains(&text.galley.text());
                 let middle = match icon {
                     true => text.pos.y + text.galley.mesh_bounds.center().y,
                     false => text.pos.y + text.galley.size().y * 0.5 - drop,
@@ -1236,7 +1236,7 @@ mod tests {
         let line = frame(&state, vec![]);
         let at = |word: &str| line.iter().find(|(text, _)| text == word).unwrap_or_else(|| panic!("no {word} in {line:?}")).1;
         let bare = Pos2::new(600.0, bar.center().y);
-        for (pos, words) in [(at("Ln 1, Col 1"), true), (at("master"), true), (bare, false), (at(crate::ui::icon::PROGRESS_REST), false)] {
+        for (pos, words) in [(at("Ln 1, Col 1"), true), (at("master"), true), (bare, false), (at(crate::ui::icon::PROGRESS), false)] {
             for pressed in [true, false] {
                 let button = Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
                 frame(&state, vec![Event::PointerMoved(pos), button]);
@@ -1274,7 +1274,7 @@ mod tests {
             flip(&mut state, *item);
         }
         let line = frame(&state, vec![]);
-        assert!(!has(&line, "Ln 1") && !has(&line, crate::ui::icon::PROGRESS_REST), "{line:?}");
+        assert!(!has(&line, "Ln 1") && !has(&line, crate::ui::icon::PROGRESS), "{line:?}");
     }
 
     /// Over a picture the menu has what a picture has, and so has the line.

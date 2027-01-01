@@ -1701,7 +1701,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("status_line_count", "Show how many lines the file has, and how many of them are selected, on the status line."),
     ("status_file_size", "Show the size of the file, on the status line."),
     ("status_messages", "Show what the editor last said on the status line, errors included. The keys of an unfinished shortcut are always shown."),
-    ("status_progress", "Show the circle that turns while the editor is working on something, on the status line. Click it for what is running, with a way to stop it, and what last did."),
+    ("status_progress", "Show the circle that lights up while the editor is working on something, on the status line. Click it for what is running, with a way to stop it, and what last did."),
     ("status_problems", "Show the counts of errors, warnings and notices, and the button that checks the whole project, on the status line."),
     ("status_language_server", "Show when the file's language server is stopped, failed or not installed, on the status line."),
     ("status_branch", "Show the git branch the file is on, on the status line."),

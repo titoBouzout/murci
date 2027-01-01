@@ -295,10 +295,10 @@ subprocess, a language server, a walk, a disk that does not answer.
   whether it is listed.
 - **What tells the user it went wrong does it with `Reporter::fail`**, so its
   row and the message agree.
-- **The indicator only turns**: no count, no bar. A job is one row of its list.
+- **The indicator is only colored**, and never moves: no count, no bar. A job is one row of its list.
 - **`once_slow`** for what is done many times a second, provided it advances.
 - **Waiting for a person is not work**: a dialog, or a program handed to them.
-- **No other spinner, turning icon, "…ing" label or cancel button on the status line.**
+- **No spinner, turning icon, other indicator, "…ing" label or cancel button on the status line.**
 
 ## The CI rule: a test that failed there is reviewed, not run again
 

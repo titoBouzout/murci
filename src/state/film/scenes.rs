@@ -294,10 +294,9 @@ impl Film {
         self.stage.sharpen(2.0);
         self.wait(0.3);
         let line = Rect::from_min_max(pos2(0.0, self.page().bottom()), self.stage.size.to_pos2());
-        let marks = [crate::ui::icon::PROGRESS, crate::ui::icon::PROGRESS_REST];
         // What is beside it on the line comes and goes, and moves it.
         for seconds in [0.8, 0.1] {
-            let mark = self.stage.texts.iter().find(|(galley, at, _)| marks.contains(&galley.text()) && line.contains(*at));
+            let mark = self.stage.texts.iter().find(|(galley, at, _)| galley.text() == crate::ui::icon::PROGRESS && line.contains(*at));
             let mark = mark.map(|(galley, at, _)| galley.rect.translate(at.to_vec2()).center()).expect("the indicator");
             self.go(mark, seconds);
         }

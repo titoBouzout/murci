@@ -158,12 +158,9 @@ pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
 pub const FOLDED: &str = "\u{e5d3}"; // more_horiz
 /// The tab strip's scroll arrows: the right-hand one is `CHEVRON_RIGHT`.
 pub const CHEVRON_LEFT: &str = "\u{e314}"; // keyboard_arrow_left
-/// The mark on the status line's progress button: the arc of a circle that is
-/// not closed, which is what every spinner ever drawn is. It is turned by the
-/// button while something is running.
-pub const PROGRESS: &str = "\u{e9d0}"; // progress_activity
-/// The same circle closed: nothing is running.
-pub const PROGRESS_REST: &str = RADIO_OFF;
+/// The mark on the status line's progress button, colored by the button while
+/// something is running.
+pub const PROGRESS: &str = RADIO_OFF;
 /// The branch the file's repository is on: one line splitting into two, which
 /// is what a branch is.
 pub const BRANCH: &str = "\u{e0b6}"; // call_split
@@ -472,7 +469,6 @@ mod tests {
             (super::INFO, "INFO"),
             (super::CHECK_BOX, "CHECK_BOX"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
-            (super::PROGRESS, "PROGRESS"),
             (super::BRANCH, "BRANCH"),
             (super::RADIO_ON, "RADIO_ON"),
             (super::RADIO_OFF, "RADIO_OFF"),
@@ -528,10 +524,6 @@ mod tests {
         for (icon, name) in [
             (super::MAXIMIZE, "MAXIMIZE"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
-            // The spinner is an arc, and an arc with ink in the middle of it
-            // is a disc — which would turn on the status line without anything
-            // to see it turn by.
-            (super::PROGRESS, "PROGRESS"),
         ] {
             let ch = icon.chars().next().expect("an icon is one character");
             assert!(

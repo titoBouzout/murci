@@ -5,11 +5,13 @@
 use std::sync::Arc;
 
 use crate::user::color_scheme::Corner;
-use egui::{Align, Atom, Color32, FontId, Galley, Painter, Pos2, Vec2, emath::Rot2, epaint::TextShape};
+use egui::{Align, Atom, Color32, FontId, Galley, Painter, Pos2, Vec2};
 
 /// An icon with the middle of its ink at `center`.
 pub fn mark(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32) {
-    turned(painter, center, glyph, size, color, 0.0);
+    let galley = painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color);
+    let corner = center - middle(&galley).to_vec2();
+    painter.galley(Pos2::new(settle(painter, corner.x), settle(painter, corner.y)), galley, color);
 }
 
 /// The icon of something that is a link: `glyph` with a chain over its bottom
@@ -47,14 +49,6 @@ const CHAIN: f32 = 0.62;
 const CHAIN_IN: f32 = 0.1;
 const CHAIN_LIFT: f32 = 0.06;
 const CHAIN_EDGE: f32 = 0.07;
-
-/// An icon turned about the middle of its ink by `angle` radians.
-pub fn turned(painter: &Painter, center: Pos2, glyph: &str, size: f32, color: Color32, angle: f32) {
-    let galley = painter.layout_no_wrap(glyph.to_owned(), FontId::proportional(size), color);
-    let corner = center - Rot2::from_angle(angle) * middle(&galley).to_vec2();
-    let corner = Pos2::new(settle(painter, corner.x), settle(painter, corner.y));
-    painter.add(TextShape::new(corner, galley, color).with_angle(angle));
-}
 
 /// An icon for a button or a label, level with the text in `font` that follows it.
 pub fn atom(glyph: &'static str, font: FontId, color: Color32) -> Atom<'static> {

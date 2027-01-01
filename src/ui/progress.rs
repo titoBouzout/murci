@@ -3,7 +3,7 @@
 //!
 //! Unless taken off the line, it is there dimmed and still while nothing is running, so there is
 //! somewhere to look before there is something to see. While something runs it
-//! turns, and says no more than that. What counts as running is
+//! is colored, and says no more than that. What counts as running is
 //! `state::progress`'s to say.
 //!
 //! The list is an `egui::Popup::menu` like the status line's others, so this
@@ -16,19 +16,8 @@ use crate::state::AppState;
 use crate::state::action::Action;
 use crate::state::progress::{spoken, Ended, Task};
 
-/// How long the mark takes to come round once, in seconds. Slow enough not to
-/// blur, fast enough that a glance says it is moving.
-const TURN: f32 = 1.4;
-
-/// How often the turning mark is drawn: each time is the whole window, and a
-/// language server can be indexing for minutes.
+/// How often the open list is drawn while something runs, for the times on it.
 const STEP: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// How far round the mark has come at `time`. Brought down to one turn first: a
-/// long session's clock is past what an `f32` can tell a step in.
-fn angle(time: f64) -> f32 {
-    time.rem_euclid(f64::from(TURN)) as f32 / TURN * std::f32::consts::TAU
-}
 
 /// The indicator, and the list behind it.
 pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -62,15 +51,12 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let visuals = ui.style().interact_selectable(&response, false);
         ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
     }
-    match running {
-        0 => super::ink::mark(ui.painter(), rect.center(), super::icon::PROGRESS_REST, mark, theme.text_dim.gamma_multiply(0.45)),
-        _ => {
-            // Nothing else asks for the next frame, and a mark drawn once stands still.
-            ui.ctx().request_repaint_after(STEP);
-            let angle = angle(ui.input(|i| i.time));
-            super::ink::turned(ui.painter(), rect.center(), super::icon::PROGRESS, mark, theme.accent, angle);
-        }
-    }
+    // Colored and still: what moves at the edge of the eye is looked at.
+    let color = match running {
+        0 => theme.text_dim.gamma_multiply(0.45),
+        _ => theme.accent,
+    };
+    super::ink::mark(ui.painter(), rect.center(), super::icon::PROGRESS, mark, color);
     super::tooltip::on(state, &response, hint);
     super::statusbar::menu_on(state, ui, &response);
 
@@ -86,6 +72,9 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .align(egui::RectAlign::TOP_END)
         .close_behavior(closing)
         .show(|ui| {
+            if running > 0 {
+                ui.ctx().request_repaint_after(STEP);
+            }
             super::menu::scrolled_to_end(state, ui, |ui| {
                 // The newest last, next to what was clicked to see it.
                 for task in tasks.finished(background).rev() {
@@ -183,22 +172,22 @@ fn percent(fraction: f32) -> String {
 mod tests {
     use super::*;
     use crate::state::progress::{DELAY, Step, Work};
-    use crate::ui::icon::{PROGRESS, PROGRESS_REST};
+    use crate::ui::icon::PROGRESS;
 
-    /// The status line at `time`: the angle and color of its indicator's mark,
-    /// and how soon it asked to be drawn again.
-    fn drawn(state: &AppState, ctx: &egui::Context, time: f64) -> (f32, egui::Color32, std::time::Duration) {
+    /// The status line at `time`: the color of its indicator's mark, and how soon
+    /// it asked to be drawn again.
+    fn drawn(state: &AppState, ctx: &egui::Context, time: f64) -> (egui::Color32, std::time::Duration) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 300.0));
         let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
         let out = crate::testing::frame(ctx, raw, |ui| {
             crate::ui::statusbar::ui(state, ui);
         });
         let mark = out.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if [PROGRESS, PROGRESS_REST].contains(&text.galley.text()) => Some((text.angle, text.galley.job.sections[0].format.color)),
+            egui::Shape::Text(text) if text.galley.text() == PROGRESS => Some(text.galley.job.sections[0].format.color),
             _ => None,
         });
-        let (angle, color) = mark.expect("the indicator is always there");
-        (angle, color, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay)
+        let color = mark.expect("the indicator is always there");
+        (color, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay)
     }
 
     /// Every word a frame drew, and where.
@@ -242,7 +231,7 @@ mod tests {
         crate::ui::icon::install(&ctx, &Default::default(), &[]);
         words(&state, &ctx, Vec::new());
         let has = |drawn: &[String], word: &str| drawn.iter().any(|text| text == word);
-        let (idle, _) = click(&state, &ctx, PROGRESS_REST);
+        let (idle, _) = click(&state, &ctx, PROGRESS);
         assert!(has(&idle, "Nothing is running") && has(&idle, "Open Log"), "{idle:?}");
 
         let since = Instant::now().checked_sub(DELAY).unwrap();
@@ -281,7 +270,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::icon::install(&ctx, &Default::default(), &[]);
         words(&state, &ctx, Vec::new());
-        click(&state, &ctx, PROGRESS_REST);
+        click(&state, &ctx, PROGRESS);
         let open = |state: &AppState| {
             words(state, &ctx, Vec::new());
             words(state, &ctx, Vec::new()).0.iter().any(|(text, _)| text == "Open Log")
@@ -361,8 +350,7 @@ mod tests {
         }
     }
 
-    /// Between what the language server says and how the file is indented, and
-    /// as big at rest as it is turning.
+    /// Between what the language server says and how the file is indented.
     #[test]
     fn the_indicator_is_left_of_the_indentation() {
         let (w, _rx) = crate::workers::Workers::new();
@@ -376,20 +364,13 @@ mod tests {
         words(&state, &ctx, Vec::new());
         let (drawn, _) = words(&state, &ctx, Vec::new());
         let left = |word: &str| drawn.iter().find(|(text, _)| text.starts_with(word)).unwrap_or_else(|| panic!("no {word:?} in {drawn:?}")).1.left();
-        assert!(left(crate::ui::icon::ERROR) < left(PROGRESS_REST) && left(PROGRESS_REST) < left("Spaces"), "{drawn:?}");
-        let ink = |glyph: &str| {
-            let font = egui::FontId::proportional(48.0);
-            ctx.fonts_mut(|fonts| fonts.layout_no_wrap(glyph.to_owned(), font, egui::Color32::WHITE)).mesh_bounds.size()
-        };
-        let (rest, turning) = (ink(PROGRESS_REST), ink(PROGRESS));
-        assert!((rest - turning).abs().max_elem() < 3.0, "{rest:?} at rest, {turning:?} turning");
+        assert!(left(crate::ui::icon::ERROR) < left(PROGRESS) && left(PROGRESS) < left("Spaces"), "{drawn:?}");
     }
 
-    /// Dimmed and still while nothing runs, with or without a document, and
-    /// asking for no frames; turning, and asking for the next, while something
-    /// does, however long the editor has been open.
+    /// Dimmed while nothing runs, with or without a document, and colored while
+    /// something does; and it never moves, so it asks for no frames.
     #[test]
-    fn the_indicator_turns_while_something_runs_and_rests_when_nothing_does() {
+    fn the_indicator_is_colored_while_something_runs_and_never_moves() {
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();
@@ -400,18 +381,19 @@ mod tests {
         for n in 0..4 {
             drawn(&state, &ctx, 2.0 + f64::from(n));
         }
-        let (angle, resting, delay) = drawn(&state, &ctx, 9.3);
-        assert_eq!(angle, 0.0);
-        assert!(delay > STEP, "nothing moves, so nothing is drawn: {delay:?}");
+        let (resting, delay) = drawn(&state, &ctx, 9.3);
+        assert!(delay > STEP, "{delay:?}");
 
         let since = Instant::now().checked_sub(DELAY).unwrap();
         state.apply(Action::Task { id: 1, step: Step::Started { work: Work::new("Copying"), since } }, &w);
-        for time in [10.0, 40_000_000.0] {
-            let (first, color, delay) = drawn(&state, &ctx, time);
-            let (second, ..) = drawn(&state, &ctx, time + STEP.as_secs_f64());
-            assert_ne!(first, second, "it stands still at {time}");
-            assert_ne!(color, resting);
-            assert!(delay <= STEP, "{delay:?}");
-        }
+        drawn(&state, &ctx, 10.0);
+        let (color, delay) = drawn(&state, &ctx, 11.0);
+        assert_eq!(color, state.theme().accent);
+        assert_ne!(color, resting);
+        assert!(delay > STEP, "{delay:?}");
+
+        // The times on the open list go on.
+        click(&state, &ctx, PROGRESS);
+        assert!(drawn(&state, &ctx, 12.0).1 <= STEP);
     }
 }
