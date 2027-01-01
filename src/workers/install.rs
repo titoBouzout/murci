@@ -114,6 +114,9 @@ mod tests {
         const TOO_BIG: &[&str] = &["ltex-ls-plus", "ada_language_server"];
         /// These say nothing without the language they are of.
         const OF_A_LANGUAGE: &[(&str, &str)] = &[("crystalline", "crystal"), ("fish-lsp", "fish"), ("golangci-lint-langserver", "golangci-lint")];
+        /// And these are not for a Python this new.
+        const OF_AN_OLDER_PYTHON: &[&str] = &["cmake-language-server", "nginx-language-server"];
+        let is_older = std::process::Command::new("python3").args(["-c", "import sys; sys.exit(sys.version_info >= (3, 14))"]).status().is_ok_and(|status| status.success());
         let asked = std::env::var("MURCI_DOWNLOADS").unwrap_or_default();
         let asked: Vec<&str> = asked.split([',', ' ']).filter(|name| !name.is_empty()).collect();
         let here = |program: &str| program::on_path(&program::installer(program)).is_some() || std::path::Path::new(program).components().count() > 1;
@@ -121,7 +124,7 @@ mod tests {
         for known in every() {
             let wanted = if asked.is_empty() { !TOO_BIG.contains(&known.command) } else { asked.contains(&known.command) };
             let Some(plan) = install_plan(known, &Default::default()).filter(|_| wanted) else { continue };
-            let can = known.install.iter().all(|step| here(step.argv[0])) && known.runs_by().is_none_or(here) && OF_A_LANGUAGE.iter().all(|(name, needs)| *name != known.command || here(needs));
+            let can = known.install.iter().all(|step| here(step.argv[0])) && known.runs_by().is_none_or(here) && OF_A_LANGUAGE.iter().all(|(name, needs)| *name != known.command || here(needs)) && (is_older || !OF_AN_OLDER_PYTHON.contains(&known.command));
             if can && !waiting.iter().any(|(other, _)| other.command == known.command) {
                 waiting.push((known, plan));
             }

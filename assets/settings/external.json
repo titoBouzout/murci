@@ -348,13 +348,13 @@
   "zuban": "zuban",
 
   // pip package of the CMake server cmake-language-server.
-  "cmake_language_server": "cmake-language-server",
+  "cmake_language_server": "cmake-language-server>=0.1.11",
 
   // pip package of the Just server.
   "just_lsp": "just-lsp",
 
   // pip package of the nginx server.
-  "nginx_language_server": "nginx-language-server",
+  "nginx_language_server": "nginx-language-server>=0.9",
 
   // pip package of the reStructuredText server.
   "esbonio": "esbonio",

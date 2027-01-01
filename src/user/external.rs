@@ -270,9 +270,10 @@ impl Default for External {
             emmet: "@olrtg/emmet-language-server".into(),
             cspell: "@vlabo/cspell-lsp".into(),
             zuban: "zuban".into(),
-            cmake_language_server: "cmake-language-server".into(),
+            // Older ones install on a Python too new for them, and do not run.
+            cmake_language_server: "cmake-language-server>=0.1.11".into(),
             just_lsp: "just-lsp".into(),
-            nginx_language_server: "nginx-language-server".into(),
+            nginx_language_server: "nginx-language-server>=0.9".into(),
             esbonio: "esbonio".into(),
             fortls: "fortls".into(),
             robotcode: "robotcode[languageserver]".into(),

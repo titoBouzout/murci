@@ -45,6 +45,7 @@ BUDGET           := tools/budget.sh
 BUILD_BUDGET     ?= 1800
 CHECK_BUDGET     ?= 1200
 TEST_BUDGET      ?= 600
+DOWNLOADS_BUDGET ?= 1800
 SYNTAX_BUDGET    ?= 600
 BENCH_BUDGET     ?= 900
 CLIPBOARD_BUDGET ?= 300
@@ -164,7 +165,7 @@ mac: ## what only a Mac has: its Trash, and disks of other kinds
 # MURCI_DOWNLOADS="ty ruff" takes those servers alone.
 DOWNLOADS = what_is_installed_answers languagetool_for_real a_real_update
 downloads: ## the tests that download servers and LanguageTool (~3 GB) — never needed to install
-	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "downloads" $(CARGO) test -- --ignored --nocapture $(DOWNLOADS); \
+	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(DOWNLOADS_BUDGET) "downloads" $(CARGO) test -- --ignored --nocapture $(DOWNLOADS); \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
 
 # Asked of the X server there is, with a window that is never shown.
