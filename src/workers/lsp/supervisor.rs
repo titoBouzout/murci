@@ -335,6 +335,9 @@ const LOOKS: u32 = 30;
 
 /// How much of a server's stderr is kept: enough to read what it said about
 /// the last thing that went wrong, never a session's worth of chatter.
+/// How many lines of what a server printed are written down when it dies.
+const LAST_WORDS: usize = 20;
+
 pub(super) const LOG_KEEP: usize = 64 * 1024;
 
 /// The end of what a server wrote, as bytes.
@@ -1398,6 +1401,11 @@ pub(super) fn run(
                     LspMessage::Internal(key, _, Said::Exited { why, over }) => {
                         let Some(server) = servers.get_mut(&key) else { continue };
                         let (command, with) = (server.command.clone(), server.with.clone());
+                        if let Some((_, logs)) = logs.get(&key) {
+                            let printed = read_log(&logs.stderr);
+                            let last: Vec<&str> = printed.trim().lines().rev().take(LAST_WORDS).collect();
+                            crate::logfile::note(format!("{command} ended by itself: {why}\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                        }
                         let mut deadly = std::mem::take(&mut server.fatal);
                         // What it died of is not put to the next one, so that
                         // everything else it answers goes on being answered.
@@ -2349,7 +2357,7 @@ struct Question<'a, P> {
 /// A message as text. Everything sent is plain data, so failing is a mistake
 /// here, and one worth saying rather than sending half of.
 fn written(message: &impl Serialize) -> Option<String> {
-    serde_json::to_string(message).inspect_err(|why| eprintln!("language server message: {why}")).ok()
+    serde_json::to_string(message).inspect_err(|why| complain!("language server message: {why}")).ok()
 }
 
 pub(super) fn notify(server: &mut Server, method: &str, params: impl Serialize) {
@@ -3006,14 +3014,14 @@ fn welcome(
             Ok(scope) => {
                 let _ = settled.send(Box::new(move || scope.ran_out_of_memory()));
             }
-            Err(why) => eprintln!("{what}: not in a scope of its own: {why}"),
+            Err(why) => complain!("{what}: not in a scope of its own: {why}"),
         }
         #[cfg(target_os = "macos")]
         match crate::workers::ceiling::over(pid, memory) {
             Ok(ran_out) => {
                 let _ = settled.send(Box::new(ran_out));
             }
-            Err(why) => eprintln!("{what}: nothing limits its memory: {why}"),
+            Err(why) => complain!("{what}: nothing limits its memory: {why}"),
         }
         #[cfg(windows)]
         drop((what, memory, settled));
@@ -3148,6 +3156,11 @@ mod tests {
         let script = crate::testing::temp_root().join("murci-no-interpreter");
         std::fs::write(&script, "#!/murci/no/such/node\n").expect("write");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        // One in another program is there only while something answers.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|closed| closed.local_addr()).expect("a port").to_string();
+        let mut elsewhere = told("godot", &[super::RELAY, &port]);
+        elsewhere[0].found = Found::Listening;
+        assert!(matches!(launch(&elsewhere, None, &[], Tuning::default()), Err(LspStatus::Failed(why)) if why.contains(&port)));
         let outcome = |command: &str| launch(&told(command, &[]), None, &[], Tuning::default()).err();
         let why = outcome(&script.to_string_lossy());
         assert!(matches!(&why, Some(LspStatus::Failed(why)) if why.contains("is there")), "{why:?}");

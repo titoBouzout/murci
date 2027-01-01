@@ -206,6 +206,15 @@ pub fn spoken(taken: Duration) -> String {
     }
 }
 
+/// What is written down of a task that ended.
+pub struct Over {
+    pub line: String,
+    pub took: Duration,
+    /// Whether the user wants to hear of such a task. What is not is for
+    /// `murci.log` alone.
+    pub is_listed: bool,
+}
+
 /// Everything taking time, in the order it was started, and what last did.
 ///
 /// One list for the program rather than one per window: a second window is not
@@ -250,9 +259,9 @@ impl Tasks {
         }
     }
 
-    /// A job saying something. Answers the task when that was its end and it is
-    /// one to remember.
-    pub fn apply(&mut self, id: u64, step: Step, background: Background) -> Option<&Task> {
+    /// A job saying something. Answers what to write down when that was its end:
+    /// for one to remember, one that took time and one that failed.
+    pub fn apply(&mut self, id: u64, step: Step, background: Background) -> Option<Over> {
         if let Step::Started { work, since } = step {
             self.running.push(Task { id, work, detail: String::new(), done: 0, since, ended_at: None, stopping: false, ended: None });
             return None;
@@ -272,17 +281,22 @@ impl Tasks {
             Step::Finished(ended) => {
                 let mut task = self.running.remove(at);
                 let ended = ended.unwrap_or(if task.stopping { Ended::Stopped } else { Ended::Done });
-                let seen = task.since.elapsed() >= DELAY || background == Background::Always;
-                if !task.wanted(background) || task.work.passing && !seen {
-                    return None;
+                let now = Instant::now();
+                task.ended_at = Some(now);
+                let took = task.taken(now);
+                let is_seen = took >= DELAY || background == Background::Always;
+                let is_listed = task.wanted(background) && (!task.work.passing || is_seen);
+                let is_noted = is_listed || took >= DELAY || matches!(ended, Ended::Failed(_));
+                let over = is_noted.then(|| Over { line: format!("{}: {ended}", task.work.what), took, is_listed });
+                if !is_listed {
+                    return over;
                 }
                 task.ended = Some(ended);
-                task.ended_at = Some(Instant::now());
                 task.detail = String::new();
                 self.finished.retain(|before| before.work.what != task.work.what);
                 self.finished.push_front(task);
                 self.finished.truncate(KEPT);
-                return self.finished.front();
+                return over;
             }
         }
         None
@@ -515,8 +529,15 @@ mod tests {
                 tasks.apply(id, Step::Started { work, since }, background);
             }
             assert_eq!(tasks.running(Instant::now(), background).count(), running);
-            let told = (1..=3).filter(|id| tasks.apply(*id, Step::Finished(None), background).is_some()).count();
+            let told = (1..=3).filter(|id| tasks.apply(*id, Step::Finished(None), background).is_some_and(|over| over.is_listed)).count();
             assert_eq!((told, tasks.finished(background).count()), (kept, kept));
+        }
+        // One nobody wants to hear of is written down when it fails, or is slow.
+        for (since, ended, is_noted) in [(long_ago(), None, true), (Instant::now(), None, false), (Instant::now(), Some(Ended::Failed("no".into())), true)] {
+            let mut tasks = Tasks::default();
+            tasks.apply(1, Step::Started { work: Work::new("job").passing(), since }, Background::Never);
+            let over = tasks.apply(1, Step::Finished(ended), Background::Never);
+            assert_eq!(over.map(|over| over.is_listed), is_noted.then_some(false));
         }
         // Turned off later, what was kept is left out.
         let mut tasks = Tasks::default();

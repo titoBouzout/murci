@@ -91,12 +91,12 @@ pub fn spawn(actions: Sender<Action>) -> DesktopsHandle {
             #[cfg(target_os = "linux")]
             match x11::Desktops::connect(actions.clone()) {
                 Ok(x11) => return Box::new(x11),
-                Err(why) => eprintln!("desktops: {why}"),
+                Err(why) => complain!("desktops: {why}"),
             }
             #[cfg(windows)]
             match windows::Desktops::new(actions.clone()) {
                 Ok(windows) => return Box::new(windows),
-                Err(why) => eprintln!("desktops: {why}"),
+                Err(why) => complain!("desktops: {why}"),
             }
             let _ = actions;
             Box::new(Silent)

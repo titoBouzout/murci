@@ -1,6 +1,9 @@
 // A GUI on Windows: without this every launch opens a console window beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// Before the others, which use its macro.
+#[macro_use]
+mod logfile;
 mod app;
 mod disk;
 mod git;
@@ -64,7 +67,7 @@ fn main() -> eframe::Result<()> {
     let mut launch = launch::Launch::parse(std::env::args_os().skip(1), piped, cfg!(windows));
     launch.token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     for folder in launch.folders().filter(|_| launch.wait) {
-        eprintln!("murci: --wait is for files, {} is only opened", folder.display());
+        complain!("murci: --wait is for files, {} is only opened", folder.display());
     }
     if workers::ipc::handoff(&launch) || workers::ipc::start_and_wait(&launch) {
         return Ok(());
@@ -73,6 +76,7 @@ fn main() -> eframe::Result<()> {
     if workers::ipc::start_and_leave(&launch) {
         return Ok(());
     }
+    logfile::open();
     launch::leave_folder();
     #[cfg(target_os = "macos")]
     {
@@ -157,6 +161,11 @@ fn main() -> eframe::Result<()> {
     if let Err(why) = &result {
         app::native::say(state::window::NAME, &format!("No window could be opened: {why}\n\nMurci draws with OpenGL, which this computer's graphics driver has to offer."));
     }
+    match &result {
+        Ok(()) => logfile::note("Murci ends"),
+        Err(why) => complain!("no window could be opened: {why}"),
+    }
+    logfile::flush();
     // A preference changed that is answered when a window is *made* — the
     // decorations, the display server — so the editor is starting again to
     // wear it. Here, after the event loop has ended: the window is gone, the
@@ -172,7 +181,7 @@ fn main() -> eframe::Result<()> {
 fn piped() -> String {
     let mut bytes = Vec::new();
     if let Err(error) = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut bytes) {
-        eprintln!("murci: the pipe ended early: {error}");
+        complain!("murci: the pipe ended early: {error}");
     }
     String::from_utf8(bytes).unwrap_or_else(|not_text| String::from_utf8_lossy(not_text.as_bytes()).into_owned())
 }
@@ -198,11 +207,11 @@ fn restart() {
     {
         use std::os::unix::process::CommandExt;
         let err = command.exec();
-        eprintln!("restart: {err}");
+        complain!("restart: {err}");
     }
     #[cfg(not(unix))]
     if let Err(err) = command.spawn() {
-        eprintln!("restart: {err}");
+        complain!("restart: {err}");
     }
 }
 

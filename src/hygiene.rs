@@ -118,6 +118,23 @@ fn no_job_ends_the_editor_for_want_of_a_thread() {
     assert!(found.is_empty(), "start it with `workers::start`:\n{}", found.join("\n"));
 }
 
+/// What goes wrong is in `murci.log`, where somebody may find it later.
+#[test]
+fn what_is_only_printed_is_nowhere() {
+    // The log itself, and a process that is not the editor but speaks for one.
+    const OWN: &[&str] = &["src/logfile.rs", "src/workers/lsp/relay.rs", "src/state/film/mod.rs"];
+    let mut found = Vec::new();
+    for (file, text) in committed() {
+        let is_ours = file.starts_with("src/") && file.ends_with(".rs") && !file.ends_with("tests.rs") && !file.contains("/costs") && !file.contains("/safety");
+        if !is_ours || OWN.contains(&file.as_str()) {
+            continue;
+        }
+        let program = text.split("\nmod tests {").next().unwrap_or_default();
+        found.extend(program.lines().filter(|line| line.contains(concat!("eprint", "ln!("))).map(|line| format!("{file}: {}", line.trim())));
+    }
+    assert!(found.is_empty(), "say it with `complain!`:\n{}", found.join("\n"));
+}
+
 /// Every `make` target is on the list `make help` prints.
 ///
 /// That list is generated from the Makefile — a target is documented by the

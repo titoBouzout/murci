@@ -177,6 +177,9 @@ similar = "3.3.0"
 # Reading and writing a file in an encoding other than UTF-8.
 encoding_rs = "0.8.44"
 chardetng = "1.0.0"
+# What the libraries say goes wrong in them, which they say nowhere else:
+# `logfile`. Already in the tree, under them.
+log = "0.4.35"
 # The time of day the log is stamped with: `std` knows no time zone.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # What a project's `.editorconfig` says, and which files each part of it is about.
@@ -241,11 +244,6 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 # Which names Windows can only say in its long form: `disk::spelled`.
 dunce = "1.0.5"
-
-# What `rfd` says of a dialog it could not show, which it says nowhere else:
-# `workers::os::dialogs`. Already in the tree, under it.
-[target.'cfg(target_os = "linux")'.dependencies.log]
-version = "0.4.35"
 
 # Which virtual desktop a window is on, which `winit` does not say:
 # `workers::desktops`. Already in the tree, under it.

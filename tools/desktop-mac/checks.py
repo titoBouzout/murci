@@ -979,11 +979,11 @@ def restarted():
     saved("typed more\n")
 
 
-@check("what goes wrong with nobody reading is in log.txt")
+@check("what goes wrong with nobody reading is in murci.log")
 def logged():
     start(app=True, session="{ this is no session", tabs=("",), files=[PROJECT / "two.txt"])
-    log = USER / "log.txt"
-    until(lambda: log.exists() and "session: " in log.read_text(), lambda: f"the session's error in log.txt, which {'has ' + repr(log.read_text()) if log.exists() else 'is not there'}")
+    log = USER / "murci.log"
+    until(lambda: log.exists() and "session: " in log.read_text(), lambda: f"the session's error in murci.log, which {'has ' + repr(log.read_text()) if log.exists() else 'is not there'}")
 
 
 @check("Finder gives files to the application, closed and running")
@@ -1587,7 +1587,7 @@ def copies():
     first = second = murci
     other = {"MURCI_USER_DIR": str(PLACE / "user-2"), "MURCI_IPC_DIR": str(PLACE / "run-2")}
     shutil.rmtree(PLACE / "user-2", ignore_errors=True)
-    shutil.copytree(USER, PLACE / "user-2", ignore=shutil.ignore_patterns("log.txt"))
+    shutil.copytree(USER, PLACE / "user-2", ignore=shutil.ignore_patterns("murci.log"))
     try:
         launch("two.txt", env=other)
         second = murci

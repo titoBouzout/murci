@@ -26,7 +26,7 @@ pub fn path() -> Option<&'static OsStr> {
         let shell = std::env::var_os("SHELL")?;
         let said = ask(Path::new(&shell), PATIENCE);
         if said.is_none() {
-            eprintln!("{} did not say its PATH", shell.display());
+            complain!("{} did not say its PATH", shell.display());
         }
         said
     });

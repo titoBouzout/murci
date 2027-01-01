@@ -36,7 +36,7 @@ pub fn prepare(actions: &Sender<Action>) {
 /// Run `job` on a thread of its own, once the system has one.
 pub fn start(name: &'static str, job: impl FnOnce() + Send + 'static) {
     let Err((job, why)) = tried(Job { name, run: Box::new(job) }, on_a_thread) else { return };
-    eprintln!("{name} waits for a thread: {why}");
+    complain!("{name} waits for a thread: {why}");
     // Nobody keeps it only before there are any workers, with nothing open yet.
     if let Some(refused) = REFUSED.get() {
         let _ = refused.send(job);

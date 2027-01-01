@@ -2686,7 +2686,7 @@ fn say_once(warnings: &[String]) {
     let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for warning in warnings {
         if said.insert(warning.clone()) {
-            eprintln!("highlight: {warning}");
+            complain!("highlight: {warning}");
         }
     }
 }

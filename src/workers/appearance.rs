@@ -22,7 +22,7 @@ const TEXT_SCALE: &str = "text-scaling-factor";
 pub fn follow(actions: Sender<Action>, has_text_scale: bool) {
     crate::workers::start("appearance", move || {
         if let Err(err) = listen(&actions, has_text_scale) {
-            eprintln!("appearance: {err}");
+            complain!("appearance: {err}");
         }
     });
 }

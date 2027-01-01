@@ -36,7 +36,7 @@ fn watch(pid: u32, most: u64) -> Result<impl FnOnce() -> bool + Send + 'static, 
                     // Said first: whoever asks does so because it has ended.
                     is_over.store(true, Ordering::Release);
                     if let Err(why) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL) {
-                        eprintln!("{pid} uses too much memory and cannot be ended: {why}");
+                        complain!("{pid} uses too much memory and cannot be ended: {why}");
                     }
                     return;
                 }

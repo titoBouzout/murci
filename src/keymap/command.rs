@@ -602,6 +602,8 @@ pub enum Command {
     ShowOutline,
     /// Everything the status line has said this session, in a tab.
     ShowLog,
+    /// Open `murci.log`, which has what was said in the runs before too.
+    OpenLogFile,
     /// Stop the newest of what the indicator lists that can be.
     StopTask,
     /// What the file on disk holds against the buffer, as a patch.
@@ -907,6 +909,7 @@ impl Command {
             ("Compare With…".into(), Command::CompareWith),
             ("Compare With Saved".into(), Command::CompareWithDisk),
             ("Open Log".into(), Command::ShowLog),
+            ("Open Log File".into(), Command::OpenLogFile),
             ("Stop the Latest Task".into(), Command::StopTask),
             ("Reopen with Encoding…".into(), Command::ReopenWithEncoding(None)),
             ("Save with Encoding…".into(), Command::SaveWithEncoding(None)),
@@ -1976,6 +1979,7 @@ impl Command {
             "goto_symbol_in_project" | "workspace_symbols" => Command::GotoSymbolInProject,
             "switch_file" | "switch_companion" => Command::SwitchCompanion,
             "compare_with_disk" | "compare_with_saved" => Command::CompareWithDisk,
+            "open_log_file" => Command::OpenLogFile,
             "show_log" | "show_console" | "console" => Command::ShowLog,
             "stop_task" | "cancel_task" => Command::StopTask,
             "show_outline" | "outline" => Command::ShowOutline,
@@ -3022,6 +3026,7 @@ impl Command {
             Command::SwitchCompanion => Action::SwitchCompanion(view?),
             Command::CompareWithDisk => Action::DiffWithDisk(path()?),
             Command::ShowLog => Action::ShowLog,
+            Command::OpenLogFile => Action::OpenPath(crate::logfile::path()?),
             Command::StopTask => Action::StopTask(state.tasks().last_stoppable(std::time::Instant::now(), state.settings().background_tasks)?),
             Command::ShowOutline => Action::ShowOutline(view?),
             Command::GotoAnything { prefix } => match state.win().palette.is_some() {

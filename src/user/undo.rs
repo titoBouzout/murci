@@ -253,7 +253,12 @@ impl Store {
         };
         match std::fs::read(path) {
             Ok(bytes) => decode(&bytes),
-            Err(_) => Store::default(),
+            Err(why) => {
+                if why.kind() != std::io::ErrorKind::NotFound {
+                    complain!("undo: {why}");
+                }
+                Store::default()
+            }
         }
     }
 

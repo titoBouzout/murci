@@ -18,24 +18,6 @@ pub use on_windows as native;
 
 use crossbeam_channel::Receiver;
 
-/// The file for what is printed when nobody reads it.
-pub fn log() -> std::io::Result<std::fs::File> {
-    let folder = crate::user::dir().ok_or(std::io::ErrorKind::NotFound)?;
-    open_log(&folder.join("log.txt"))
-}
-
-/// What is printed there goes after what was, until that is long: then it
-/// starts over.
-fn open_log(log: &std::path::Path) -> std::io::Result<std::fs::File> {
-    const ENOUGH: u64 = 1024 * 1024;
-    let is_long = std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH);
-    // The first run of all has no user folder yet.
-    if let Some(folder) = log.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::OpenOptions::new().create(true).append(!is_long).write(true).truncate(is_long).open(log)
-}
-
 use crate::state::action::{Action, ClipOp};
 use crate::state::{AppState, ClipboardJob};
 use crate::ui;
@@ -151,6 +133,12 @@ impl App {
         (mut session, session_lost): (Option<Session>, Option<String>),
         launch: crate::launch::Launch,
     ) -> Self {
+        if let Some(gl) = &cc.gl {
+            use eframe::glow::HasContext;
+            // SAFETY: a question to the context of this thread.
+            let [by, version] = [eframe::glow::RENDERER, eframe::glow::VERSION].map(|what| unsafe { gl.get_parameter_string(what) });
+            crate::logfile::note(format!("drawn by {by}, OpenGL {version}"));
+        }
         let (workers, inbox) = Workers::new();
         // A worker reply is only seen by a frame, so a worker reply has to be
         // able to cause one.
@@ -222,7 +210,7 @@ impl App {
         });
 
         if let Some(why) = session_lost {
-            eprintln!("session: {why}");
+            complain!("session: {why}");
             crate::state::progress::Work::new("Reading the session").start(&app.workers.actions).fail(why);
         }
 
@@ -911,6 +899,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _slow = crate::logfile::Frame::begin();
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
         ui::tabbar::say_let_go(&ctx, on_macos::is_let_go());
@@ -1423,7 +1412,9 @@ impl eframe::App for App {
             // Un-minimize first: a window nobody can see cannot usefully be
             // focused, and on X11, Windows and macOS this is the half that
             // brings it back onto the screen.
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            if !wayland {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            }
             ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
             // And on Wayland, where both of those are refused: a client there
             // cannot raise itself or un-minimize itself at all — the protocol
@@ -1507,7 +1498,7 @@ impl App {
         // What is already being written goes first, or it could land over what
         // is written below. A disk that does not answer holds nobody here.
         if !self.workers.writes.flush(std::time::Duration::from_secs(3)) {
-            eprintln!("settings: what was being written did not end");
+            complain!("settings: what was being written did not end");
         }
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
@@ -1518,18 +1509,18 @@ impl App {
         // layer's answer, it arrives from the compositor a moment after the
         // program starts, and this is the only place it is wanted.
         if let Err(err) = named(self.state.session()).save_last() {
-            eprintln!("session: {err}");
+            complain!("session: {err}");
         }
         // And where every file was, including the ones no tab holds any more.
         // A cache, so a failure to write it is a line on stderr and nothing
         // else — there is nothing here the user typed.
         if let Err(err) = self.state.places().save() {
-            eprintln!("places: {err}");
+            complain!("places: {err}");
         }
         // And the colours on screen, so the next start does not draw them plain.
         if let Some(bytes) = self.state.highlights_to_write()
             && let Err(err) = crate::user::highlights::save(&bytes) {
-                eprintln!("highlights: {err}");
+                complain!("highlights: {err}");
             }
         // And how the files got that way — the ones open and the ones closed
         // along the way — so the first Ctrl+Z in the morning takes back last
@@ -1538,42 +1529,42 @@ impl App {
         // what we would write, so it is not touched.
         if let Some(histories) = self.state.undo_histories()
             && let Err(err) = histories.save() {
-                eprintln!("undo: {err}");
+                complain!("undo: {err}");
             }
         // Preferences changed with a chord (zoom, font size, word wrap) are
         // still preferences, so they go back to the file they came from — the
         // first window's, which is the window the file follows. A second
         // window's are its own and went into the session with it.
         if let Err(err) = self.state.settings().save(self.state.settings_unreadable()) {
-            eprintln!("settings: {err}");
+            complain!("settings: {err}");
         }
         // And the two files with a clock of their own, when the clock had not
         // run out: a gap dragged or a colour picked in the last half second is
         // a change like any other, and exit is where its frame loop stops.
         let (metrics, colors) = self.state.unwritten();
         if metrics && let Err(err) = self.state.metrics().save() {
-            eprintln!("theme: {err}");
+            complain!("theme: {err}");
         }
         for shade in &colors {
             if let Err(err) = self.state.theme().colors(*shade).save(*shade) {
-                eprintln!("{}: {err}", shade.file());
+                complain!("{}: {err}", shade.file());
             }
         }
         if !colors.is_empty() && let Err(err) = crate::user::save_icon(self.state.theme().icon) {
-            eprintln!("icon: {err}");
+            complain!("icon: {err}");
         }
         // And the four the settings window edits, for the same reason: a
         // hover delay dragged and the editor closed a moment later is a
         // number that would otherwise never reach the file.
         for file in self.state.unwritten_user_files() {
             if let Some(Err(err)) = self.state.write_user_file_now(file) {
-                eprintln!("{file:?}: {err}");
+                complain!("{file:?}: {err}");
             }
         }
         if let Some((name, file)) = self.state.unwritten_scheme()
             && let Err(err) = file.save(name)
         {
-            eprintln!("{name}: {err}");
+            complain!("{name}: {err}");
         }
     }
 }

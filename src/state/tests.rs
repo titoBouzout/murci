@@ -20466,6 +20466,68 @@ fn main(el: DOMElement)
         assert_eq!(found(&mut state, "Rust"), ["rust-analyzer"]);
     }
 
+    /// A server that is missing is looked for when the file turns out to be of
+    /// another language, and not each time it is coloured.
+    #[test]
+    fn a_missing_server_is_not_looked_for_at_every_edit() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("script-alone")), Rope::from_str("#!/usr/bin/env python\n")));
+        state.open_doc_tab(doc);
+        let coloured = |state: &mut AppState| state.apply(Action::SyntaxNamed { doc, syntax: "Python".into(), rules: Default::default(), walking: false }, &w);
+        coloured(&mut state);
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::ProjectFound { path: path.clone(), language: Language::Python, root: None, set_up: Vec::new() }, &w);
+        let by = state.docs[doc].servers[0].clone();
+        state.apply(Action::LspStatusChanged { by: by.clone(), status: LspStatus::NotInstalled { tried: "pyright".into(), offer: None } }, &w);
+        state.apply(Action::LspNotOpened { by, path }, &w);
+        assert!(!state.docs[doc].lsp_open());
+        coloured(&mut state);
+        assert!(!state.docs[doc].lsp_open(), "asked for again");
+    }
+
+    /// One in another program is tried again when the window is returned to,
+    /// though another server has the file.
+    #[test]
+    fn a_server_in_another_program_is_looked_for_again() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let config = crate::user::lsp::Lsp { chosen: [("gdscript".to_string(), vec!["...".to_string(), "typos-lsp".to_string()])].into(), ..Default::default() };
+        state.set_lsp_settings(config, &w);
+        let path = crate::testing::temp_path("player.gd");
+        let doc = state.docs.insert(Document::new(Some(path.clone()), Rope::from_str("x\n")));
+        let language = state.docs[doc].spoken();
+        state.open_doc_tab(doc);
+        state.sync_showing(&w);
+        state.apply(Action::ProjectFound { path: path.clone(), language, root: None, set_up: Vec::new() }, &w);
+        let both = state.docs[doc].servers.clone();
+        assert_eq!(both.len(), 2);
+        let godot = both.iter().find(|by| state.servers.is_elsewhere(&by.0)).expect("Godot's").clone();
+        state.apply(Action::LspStatusChanged { by: godot.clone(), status: LspStatus::Failed("nothing answers".into()) }, &w);
+        state.apply(Action::LspNotOpened { by: godot.clone(), path }, &w);
+        assert!(!state.docs[doc].is_served_by(&godot));
+        state.apply(Action::Returned, &w);
+        assert!(state.docs[doc].is_served_by(&godot));
+    }
+
+    /// What is installed is used, and named only where it would not be anyway.
+    #[test]
+    fn an_installed_server_is_named_only_where_it_has_to_be() {
+        let (w, _rx) = Workers::new();
+        for (before, installed, after) in [
+            (None, "pyright-langserver", None),
+            (None, "ty", Some(vec!["ty", "..."])),
+            (Some(vec!["...", "harper-ls"]), "ruff", Some(vec!["...", "harper-ls"])),
+            (Some(vec!["ty"]), "pylsp", Some(vec!["pylsp"])),
+        ] {
+            let mut state = AppState::default();
+            let chosen = before.iter().map(|names| ("python".to_string(), names.iter().map(|name| name.to_string()).collect())).collect();
+            state.set_lsp_settings(crate::user::lsp::Lsp { chosen, ..Default::default() }, &w);
+            state.use_installed(Language::Python, installed, &w);
+            assert_eq!(state.lsp_settings.chosen_for(Language::Python).map(|names| names.iter().map(String::as_str).collect::<Vec<_>>()), after, "{installed}");
+        }
+    }
+
     /// Each says its own about the file, and one that goes takes only that.
     #[test]
     fn the_problems_of_each_server_are_kept_apart() {

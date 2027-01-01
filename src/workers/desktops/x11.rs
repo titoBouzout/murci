@@ -175,7 +175,7 @@ impl Desktops {
 fn said(result: Result<(), ReplyError>) {
     match result {
         Err(ReplyError::X11Error(why)) if why.error_kind == x11rb::protocol::ErrorKind::Window || why.error_kind == x11rb::protocol::ErrorKind::Drawable => {}
-        Err(why) => eprintln!("desktops: {why}"),
+        Err(why) => complain!("desktops: {why}"),
         Ok(()) => {}
     }
 }

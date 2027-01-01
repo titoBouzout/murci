@@ -98,7 +98,7 @@ impl System for Desktops {
                 // SAFETY: the object is alive, and the GUID outlives the call.
                 && let Err(why) = said(unsafe { (self.methods().move_to)(self.manager, window, &GUID::from_u128(to.0)) })
             {
-                eprintln!("desktops: {why}");
+                complain!("desktops: {why}");
             }
         }
     }

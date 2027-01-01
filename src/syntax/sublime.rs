@@ -102,7 +102,7 @@ pub fn without_sublimes_definitions(test: &str) -> bool {
     if counted("definitions") > 0 {
         return false;
     }
-    eprintln!(
+    complain!(
         "{test}: nothing to test — this build fetched none of Sublime's \
          definitions and the set is the third-party one alone. The editor is fine \
          like this; run `make syntaxes` on a machine with a network to get \
@@ -625,7 +625,7 @@ impl Syntaxes {
     pub fn materialize(&self, indices: &[usize]) {
         for &index in indices {
             if let Err(e) = self.set.materialize(index) {
-                eprintln!("syntax {}: {e}", self.set.syntaxes()[index].name);
+                complain!("syntax {}: {e}", self.set.syntaxes()[index].name);
             }
         }
     }
@@ -636,7 +636,7 @@ impl Syntaxes {
     pub fn warm(&self, indices: &[usize]) {
         for &index in indices {
             if let Err(e) = self.set.warm(index) {
-                eprintln!("syntax {}: {e}", self.set.syntaxes()[index].name);
+                complain!("syntax {}: {e}", self.set.syntaxes()[index].name);
             }
         }
     }
@@ -1115,6 +1115,19 @@ mod tests {
     }
 
     /// What a new file of a language is offered to be called.
+    /// A choice of servers made for a file is written by the name of its syntax,
+    /// and has to be read back as that one.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn every_syntax_is_found_again_by_its_name() {
+        use crate::syntax::Language;
+        let lost: Vec<String> = Syntaxes::load_from(None).names().into_iter().map(|syntax| syntax.name.to_string()).filter(|name| {
+            let language = Language::of_syntax(name);
+            Language::called(language.name()) != language
+        }).collect();
+        assert!(lost.is_empty(), "{lost:?}");
+    }
+
     #[test]
     #[ignore = "loads the compiled syntax set"]
     fn a_language_says_what_its_files_end_in() {

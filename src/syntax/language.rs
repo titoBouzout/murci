@@ -273,10 +273,8 @@ impl Language {
     /// a block we cannot name is a block we cannot colour.
     pub fn from_id(id: &str) -> Option<Language> {
         let id = id.trim().to_ascii_lowercase();
-        let of = |is: &dyn Fn(&Facts) -> bool| Language::ALL.iter().copied().find(|language| is(language.facts()));
-        of(&|facts| facts.id.eq_ignore_ascii_case(&id))
-            .or_else(|| of(&|facts| facts.name.eq_ignore_ascii_case(&id) || facts.coloured().is_some_and(|name| name.eq_ignore_ascii_case(&id))))
-            .or_else(|| of(&|facts| facts.extensions.contains(&&*id) || facts.aliases.contains(&&*id)))
+        let is_known = |facts: &Facts| facts.extensions.contains(&&*id) || facts.aliases.contains(&&*id);
+        Language::named(&id).or_else(|| Language::ALL.iter().copied().find(|language| is_known(language.facts())))
     }
 
     /// The language a syntax colours, by the name the definition gives itself.
@@ -288,7 +286,17 @@ impl Language {
 
     /// The same by any of the names a person calls one.
     pub fn called(name: &str) -> Language {
-        Language::from_id(name).unwrap_or_else(|| Language::of_syntax(name.trim()))
+        // With a capital it is a name and no ending or nickname: Zsh is a syntax
+        // of its own, and `zsh` a file of Shell's.
+        let is_name = name.chars().any(char::is_uppercase);
+        Language::named(name).or_else(|| Language::from_id(name).filter(|_| !is_name)).unwrap_or_else(|| Language::of_syntax(name.trim()))
+    }
+
+    /// The one with this id or name, however it is written.
+    fn named(name: &str) -> Option<Language> {
+        let name = name.trim();
+        let of = |is: &dyn Fn(&Facts) -> bool| Language::ALL.iter().copied().find(|language| is(language.facts()));
+        of(&|facts| facts.id.eq_ignore_ascii_case(name)).or_else(|| of(&|facts| facts.name.eq_ignore_ascii_case(name) || facts.coloured().is_some_and(|other| other.eq_ignore_ascii_case(name))))
     }
 
     /// What a line comment starts with — **only** as the fallback for a document

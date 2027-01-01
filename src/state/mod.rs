@@ -1579,6 +1579,14 @@ impl Default for AppState {
 // use to mutate.
 // ---------------------------------------------------------------------------
 
+/// A server as the log calls it: two projects have two of one kind.
+fn in_project(by: &Key) -> String {
+    match &by.1 {
+        Some(root) => format!("{} in {}", by.0, root.display()),
+        None => by.0.to_string(),
+    }
+}
+
 impl AppState {
     /// What the prose checker says about a character of a view, if anything.
     /// What every one of the spelling commands resolves against, and what the
@@ -1865,6 +1873,7 @@ impl AppState {
 
     /// `took` is for what ends a task.
     fn write_log(&mut self, said: &str, took: Option<std::time::Duration>) {
+        crate::logfile::said(said, took);
         if let Some(line) = self.log.push(said, took, jiff::Timestamp::now()) {
             self.add_to_log_tab(&line);
         }
@@ -2680,7 +2689,7 @@ impl AppState {
                 is_asked |= *touch != crate::workers::lsp::Touch::Changed;
                 continue;
             }
-            // Beside the folders what is only written to is a file, `log.txt` the most.
+            // Beside the folders what is only written to is a file, `murci.log` the most.
             if *path == folder && *touch == crate::workers::lsp::Touch::Changed {
                 continue;
             }
@@ -3228,9 +3237,10 @@ impl AppState {
             Action::Status(msg) => self.set_status(msg),
             Action::Task { id, step } => {
                 let over = self.tasks.apply(id, step, self.settings.background_tasks);
-                let line = over.and_then(|task| Some((format!("{}: {}", task.work.what, task.ended.as_ref()?), task.taken(std::time::Instant::now()))));
-                if let Some((line, took)) = line {
-                    self.write_log(&line, Some(took));
+                match over {
+                    Some(over) if over.is_listed => self.write_log(&over.line, Some(over.took)),
+                    Some(over) => crate::logfile::said(&over.line, Some(over.took)),
+                    None => {}
                 }
             }
             Action::StopTask(id) => self.tasks.stop(id),
@@ -4118,9 +4128,13 @@ impl AppState {
                 if !matches!(status, LspStatus::Running(_)) {
                     self.forget_elsewhere(&by);
                 }
+                if let Some(said) = status.noted() {
+                    crate::logfile::note(format!("{}: {said}", in_project(&by)));
+                }
                 self.lsp.insert(by, status);
             }
             Action::LspRetired(by) => {
+                crate::logfile::note(format!("{}: no longer needed", in_project(&by)));
                 self.forget_elsewhere(&by);
                 self.lsp.remove(&by);
             }
@@ -4150,8 +4164,8 @@ impl AppState {
                 for doc in shown {
                     self.project_again(doc, w);
                     // What it is in may have been opened there.
-                    let document = self.docs.get(doc).filter(|document| !document.lsp_open());
-                    if document.is_some_and(|document| self.servers_of(document).iter().any(|by| matches!(self.lsp_status(by), LspStatus::Failed(_)))) {
+                    let may_be_there = |document: &Document, by: &Key| matches!(self.lsp_status(by), LspStatus::Failed(_)) && (!document.lsp_open() || self.servers.is_elsewhere(&by.0));
+                    if self.docs.get(doc).is_some_and(|document| self.servers_of(document).iter().any(|by| may_be_there(document, by))) {
                         self.announce_if_shown(doc, w);
                     }
                 }
@@ -5413,6 +5427,7 @@ impl AppState {
         // failed is not looked for again beside another that answers.
         let is_wanted = |by: &Key| match self.lsp_status(by) {
             LspStatus::Stopped => false,
+            LspStatus::Failed(_) if self.servers.is_elsewhere(&by.0) => true,
             LspStatus::NotInstalled { .. } | LspStatus::Failed(_) => !document.lsp_open(),
             _ => true,
         };

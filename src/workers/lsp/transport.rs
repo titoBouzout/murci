@@ -353,6 +353,10 @@ impl Listener {
         self.ears.at_work.answered(id);
         let owed = self.ears.pending.lock().ok().and_then(|mut pending| pending.remove(&id));
         let Some(owed) = owed else { return };
+        // Those that are told of are a task that fails; these are left out.
+        if let Some(error) = message.error.as_ref().filter(|error| matches!(owed.kind, Ask::Pull | Ask::Fill) && !worth_asking_again(error)) {
+            crate::logfile::note(format!("{} refused the {} of {}: {}", self.ears.command, owed.kind.label(), owed.about.display(), error_text(error)));
+        }
         let unheard_of = message.error.as_ref().is_some_and(|error| error.get("code").and_then(Value::as_i64) == Some(METHOD_NOT_FOUND));
         // Asked because it never said it does not. The others have an answer of
         // their own for it below.
@@ -602,6 +606,9 @@ impl Listener {
             Some(2) => "warning: ",
             _ => "",
         };
+        if level == "error: " && !text.is_empty() {
+            crate::logfile::note(format!("{} says: {text}", self.ears.command));
+        }
         if !text.is_empty() {
             log_to(&self.ears.logs.noted, format!("{level}{text}\n").as_bytes());
         }

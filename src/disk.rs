@@ -136,7 +136,7 @@ pub fn swap(folder: &Path, new: &Path, old: &Path, let_go: impl FnOnce()) -> Res
         patiently(|| remove(old))
     });
     if let Err(why) = gone {
-        eprintln!("left behind: {}: {why}", old.display());
+        complain!("left behind: {}: {why}", old.display());
     }
     Ok(())
 }

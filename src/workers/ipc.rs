@@ -131,7 +131,11 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
     let dir = registry_dir();
     let me = dir.as_ref().and_then(|dir| {
         let socket = socket_of(dir, std::process::id());
-        Some((listen(&socket, desktops)?, socket))
+        let heard = listen(&socket, desktops);
+        if heard.is_none() {
+            complain!("a second launch will not be heard: nothing can listen at {}", socket.display());
+        }
+        Some((heard?, socket))
     });
 
     // Apart from what is asked for, which ends when nobody is left to ask.
@@ -294,7 +298,7 @@ fn start_apart() -> Option<std::process::Child> {
         .args(crate::launch::for_one_apart(std::env::args_os().skip(1)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(crate::app::log().map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from));
+        .stderr(crate::logfile::to_print_on().map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from));
     // A session of its own: neither Ctrl+C in the terminal nor closing it ends
     // the editor, and nothing it runs can ask for a password there.
     // SAFETY: the one call made between the two, which is allowed there.
@@ -305,7 +309,7 @@ fn start_apart() -> Option<std::process::Child> {
             _ => Ok(()),
         })
     };
-    command.spawn().map_err(|error| eprintln!("murci: {error}")).ok()
+    command.spawn().map_err(|error| complain!("murci: {error}")).ok()
 }
 
 /// How long an editor started apart is given to open before it is believed to.
@@ -337,7 +341,7 @@ pub fn start_and_leave(launch: &Launch) -> bool {
     }
     let piped = Launch { text: launch.text.clone(), token: launch.token.clone(), ..Default::default() };
     if piped.text.is_some() && !handoff(&piped) {
-        eprintln!("murci: what came through the pipe did not reach the editor");
+        complain!("murci: what came through the pipe did not reach the editor");
     }
     true
 }
@@ -608,7 +612,7 @@ mod meeting {
                 let mut either = [PollFd::new(&let_go, PollFlags::IN), PollFd::new(&listener, PollFlags::IN)];
                 match poll(&mut either, None) {
                     Err(Errno::INTR) => continue,
-                    Err(why) => return eprintln!("no longer heard by a second launch: {why}"),
+                    Err(why) => return complain!("no longer heard by a second launch: {why}"),
                     Ok(_) if !either[0].revents().is_empty() => return,
                     Ok(_) => {}
                 }

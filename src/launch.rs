@@ -225,7 +225,7 @@ pub fn leave_folder() {
     if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent)
         && let Err(error) = std::env::set_current_dir(own)
     {
-        eprintln!("murci: staying in the folder it was started in: {error}");
+        complain!("murci: staying in the folder it was started in: {error}");
     }
 }
 

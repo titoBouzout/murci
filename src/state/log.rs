@@ -12,7 +12,12 @@ use super::progress::spoken;
 pub const KEPT: usize = 2000;
 
 /// How wide the column of what a task took is: the longest there can be.
-const TOOK: usize = "59 min 59 s".len();
+pub const TOOK: usize = "59 min 59 s".len();
+
+/// What a task took, in its column; nothing in it for what is no task's end.
+pub fn column(took: Option<Duration>) -> String {
+    format!("{:>TOOK$}", took.map(spoken).unwrap_or_default())
+}
 
 pub struct Log {
     /// Where the clock on the wall is, read once: asking again reads the disk.
@@ -41,7 +46,7 @@ impl Log {
         }
         self.last = said.to_string();
         let at = self.zone.to_datetime(now).strftime("%H:%M:%S");
-        let line = format!("{at}  {:>TOOK$}  {}", took.map(spoken).unwrap_or_default(), said.replace('\n', " "));
+        let line = format!("{at}  {}  {}", column(took), said.replace('\n', " "));
         if self.lines.len() == KEPT {
             self.lines.pop_front();
         }

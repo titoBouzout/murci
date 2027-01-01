@@ -423,10 +423,10 @@ pub fn candidates(language: Language) -> &'static [Known] {
         Language::CSharp => &[
             row!(
                 "csharp-ls",
-                &[],
+                &["server", "--stdio"],
                 // `install` leaves an older one that is there as it is.
                 &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "{csharp_ls}"])],
-                "needs the dotnet SDK"
+                "needs the .NET SDK, 11 or later"
             ),
             row!( // Not tried.
                 "roslyn-language-server",
@@ -562,7 +562,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             archive!("clojure-lsp", &[], "clojure_lsp", "", ""), // Not tried.
         ],
         Language::FSharp => &[
-            row!("fsautocomplete", &[], &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "{fsautocomplete}"])], "needs the dotnet SDK"), // Not tried.
+            row!("fsautocomplete", &[], &[step!(&["dotnet", "tool", "update", "--tool-path", "{root}/bin", "{fsautocomplete}"])], "needs the .NET SDK, 10 or later"), // Not tried.
         ],
         Language::Luau => &[
             archive!("luau-lsp", &["lsp"], "luau_lsp", "", ""),
@@ -772,7 +772,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
             archive!("wgsl-analyzer", &[], "wgsl_analyzer", "", ""),
         ],
         Language::Slint => const { &[
-            archive!("slint-lsp", &[], "slint_lsp", if cfg!(windows) { "" } else { "slint-lsp" }, ""),
+            archive!("slint-lsp", &[], "slint_lsp", if cfg!(windows) { "" } else { "*" }, ""),
         ] },
         Language::GdScript => &[
             Known { found: Found::Listening, ..row!("godot", &["--relay", "127.0.0.1:6005"], &[], "answers while Godot has the project open") },
@@ -951,7 +951,7 @@ pub const BESIDE: &[Beside] = &[
         marks: &[Mark::Named("ruff.toml"), Mark::Named(".ruff.toml"), Mark::Saying("pyproject.toml", |text| text.contains("[tool.ruff"))],
     },
     Beside {
-        known: row!("rubocop", &["--lsp"], gem!("{rubocop}"), GEMS, "needs gem"), // Not tried.
+        known: row!("rubocop", &["--lsp"], gem!("{rubocop}"), GEMS, "needs gem; without the extensions a project may load, which its own RuboCop has"), // Not tried.
         languages: &[Language::Ruby],
         marks: &[Mark::Named(".rubocop.yml")],
     },

@@ -130,7 +130,12 @@ impl Places {
         };
         match std::fs::read(path) {
             Ok(bytes) => decode(&bytes),
-            Err(_) => Places::default(),
+            Err(why) => {
+                if why.kind() != std::io::ErrorKind::NotFound {
+                    complain!("places: {why}");
+                }
+                Places::default()
+            }
         }
     }
 

@@ -56,6 +56,20 @@ pub enum LspStatus {
     Stopped,
 }
 
+impl LspStatus {
+    /// What the log says of it, if it is worth a line there.
+    pub fn noted(&self) -> Option<String> {
+        match self {
+            LspStatus::NotConfigured => None,
+            LspStatus::NotInstalled { tried, .. } => Some(format!("not installed, of {tried}")),
+            LspStatus::Starting(name) => Some(format!("{name} is starting")),
+            LspStatus::Running(name) => Some(format!("{name} is running")),
+            LspStatus::Failed(why) => Some(format!("failed: {why}")),
+            LspStatus::Stopped => Some("stopped".into()),
+        }
+    }
+}
+
 /// Who asked the user something (`window/showMessageRequest`): the request,
 /// and the one process waiting for its answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -3585,8 +3599,6 @@ while True:
         handle.shutdown();
     }
 
-    /// What does not parse in a file is told of though the rest of the answer
-    /// about it never came.
     /// Vue's server asks TypeScript's by way of us, and is told what that said,
     /// or that it is gone.
     #[test]
@@ -3639,6 +3651,8 @@ while True:
         said
     }
 
+    /// What does not parse in a file is told of though the rest of the answer
+    /// about it never came.
     #[test]
     fn a_file_half_checked_keeps_the_half() {
         const HALVES: &str = r#"

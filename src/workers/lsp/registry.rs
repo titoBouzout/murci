@@ -240,7 +240,7 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
                 }
             }
             // We are what speaks to it: see `relay`.
-            Found::Listening => found.push(Launch { spec, program: std::env::current_exe().ok() }),
+            Found::Listening => found.push(Launch { spec, program: crate::launch::program().ok() }),
             Found::Typescript => {
                 let theirs = root.and_then(typescript::of_project);
                 let at = if theirs.is_some() { 0 } else { found.len() };
@@ -251,10 +251,14 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
         }
     }
     // The one of Vue asks TypeScript's, and TypeScript's own does not answer it.
-    if is_typescript(specs) && root.is_some_and(typescript::uses_vue) {
-        found.sort_by_key(|launch| !typescript::takes_vue(&launch.spec.name));
+    if is_typescript(specs) && root.is_some_and(typescript::uses_vue) && typescript::vue_server().is_some() {
+        ask_vue_first(&mut found);
     }
     found
+}
+
+fn ask_vue_first(found: &mut [Launch]) {
+    found.sort_by_key(|launch| !typescript::takes_vue(&launch.spec.name));
 }
 
 /// One server of a language, whichever of these it turns out to be.
@@ -338,7 +342,7 @@ pub fn picked(config: &Lsp, language: Language, pick: &Pick) -> BTreeMap<String,
     }
     let names = names_of(language);
     let servers = |language: Language| candidates(language).iter().map(|known| known.command);
-    let is_alike = |other: Language| servers(other).next().is_some() && servers(other).eq(servers(language)) && main_of(&names_of(other)) == main_of(&names);
+    let is_alike = |other: Language| servers(other).next().is_some() && servers(other).eq(servers(language)) && main_of(&names).is_some() && main_of(&names_of(other)) == main_of(&names);
     let has = |other: Language, name: &str| match BESIDE.iter().find(|beside| beside.known.command == name) {
         Some(beside) => beside.languages.contains(&other),
         None => true,
@@ -349,9 +353,14 @@ pub fn picked(config: &Lsp, language: Language, pick: &Pick) -> BTreeMap<String,
         Pick::Server(name) => is_alike(other) && has(other, name),
     };
     let is_removed = matches!(pick, Pick::Server(name) if names.contains(name));
-    let after = |mut names: Vec<String>| {
+    let after = |of: Language, mut names: Vec<String>| {
         match pick {
-            Pick::Automatic => return automatic(),
+            Pick::Automatic if of == language || names == names_of(language) => return automatic(),
+            // The linters chosen for another alone are its own.
+            Pick::Automatic => {
+                names.retain(|other| other != REST && !is_main(other));
+                names.insert(0, REST.to_string());
+            }
             Pick::Nothing => return Vec::new(),
             Pick::Server(name) if is_removed => {
                 names.retain(|other| other != name);
@@ -375,7 +384,7 @@ pub fn picked(config: &Lsp, language: Language, pick: &Pick) -> BTreeMap<String,
     };
     let mut chosen = config.chosen.clone();
     for language in Language::ALL.iter().copied().filter(|other| *other != language && follows(*other)).chain([language]) {
-        let names = after(names_of(language));
+        let names = after(language, names_of(language));
         chosen.retain(|name, _| Language::called(name) != language);
         if names != automatic() {
             // A syntax without a row is best known by its name.
@@ -516,6 +525,11 @@ impl Registry {
         self.served.get(&language).is_some_and(|places| places.iter().any(|place| place.specs.first().is_some_and(|spec| spec.name == name)))
     }
 
+    /// Whether a server is in another program, which may be opened at any time.
+    pub fn is_elsewhere(&self, id: &ServerId) -> bool {
+        self.specs(id).iter().any(|spec| spec.found == Found::Listening)
+    }
+
     /// What to try for a server, best first. Nothing for one that is not meant
     /// for any language any more.
     pub fn specs(&self, id: &ServerId) -> &[ServerSpec] {
@@ -596,6 +610,12 @@ mod tests {
         assert_eq!(after(apart, Language::TypeScript, server("vscode-eslint-language-server")), r#"{"javascript":["flow"],"typescript":["vtsls","vscode-eslint-language-server"]}"#);
         assert_eq!(after("{}", Language::Css, server("biome")), r#"{"css":["...","biome"]}"#);
         assert_eq!(after(r#"{"typescript": ["vtsls"]}"#, Language::TypeScript, Pick::Nothing), r#"{"typescript":[]}"#);
+        // None is an answer too, and the linters of another are its own.
+        let none = r#"{"javascript": [], "typescript": ["vscode-eslint-language-server"]}"#;
+        assert_eq!(after(none, Language::TypeScript, server("vscode-eslint-language-server")), r#"{"javascript":[]}"#);
+        assert_eq!(after(none, Language::TypeScript, server("vtsls")), r#"{"javascript":[],"typescript":["vtsls","vscode-eslint-language-server"]}"#);
+        let linted = r#"{"javascript": ["vtsls", "oxlint"], "typescript": ["vtsls"]}"#;
+        assert_eq!(after(linted, Language::TypeScript, Pick::Automatic), r#"{"javascript":["...","oxlint"]}"#);
         // A syntax without a row, and plain text, are found again.
         let commit = Language::of_syntax("A Commit Of Some Kind");
         for (language, called) in [(commit, "A Commit Of Some Kind"), (Language::PlainText, "plaintext"), (Language::FortranFixed, "FortranFixedForm")] {
@@ -623,19 +643,18 @@ mod tests {
         assert_eq!(choices.iter().filter(|choice| choice.picked).map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["ruff", "mine"]);
     }
 
-    /// In a project with Vue the servers it can ask go first, whatever
-    /// TypeScript the project has.
+    /// With Vue's server there, those it can ask go first in a project of its,
+    /// whatever TypeScript the project has.
     #[test]
     fn what_vue_can_ask_goes_first_where_there_is_vue() {
         let root = crate::testing::temp_root().join("murci-lsp-vue-first");
-        let package = root.join("node_modules");
-        std::fs::create_dir_all(&package).expect("made");
+        std::fs::create_dir_all(&root).expect("made");
         std::fs::write(root.join("deno.json"), "{}").expect("written");
         let specs: Vec<ServerSpec> = candidates(Language::TypeScript).iter().map(|server| super::known(server, &Lsp::default())).collect();
-        let first = || launches(&specs, Some(&root), None)[0].spec.name.clone();
-        assert_eq!(first(), "deno");
-        std::fs::create_dir_all(package.join("vue")).expect("made");
-        assert!(typescript::takes_vue(&first()));
+        let mut found = launches(&specs, Some(&root), None);
+        assert_eq!(found[0].spec.name, "deno");
+        ask_vue_first(&mut found);
+        assert!(typescript::takes_vue(&found[0].spec.name));
     }
 
     /// One that another program runs is there once its file is.

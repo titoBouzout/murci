@@ -237,7 +237,7 @@ murci --wait file         # returns once the file is closed (-w)
 murci --version           # which one this is (-V)
 ```
 
-The terminal is free at once: what the editor prints goes to `log.txt` in the user folder, unless it is sent
+The terminal is free at once: what the editor prints goes to `murci.log` in the user folder, unless it is sent
 somewhere, as `murci . 2>&1 | cat` does.
 
 `murci --wait` is what `$EDITOR` and git's `core.editor` want. It waits for files, not for folders.
@@ -246,7 +246,7 @@ somewhere, as `murci . 2>&1 | cat` does.
 
 Murci uses `git`, formatters and language servers you already have.
 
-- **Language servers** it offers to install come with `npm`, `python3` or `curl`,
+- **Language servers** it offers to install come with `npm`, `python3`, `curl`, or what their own language has (`cargo`, `dotnet`, `gem`, `go`, `rustup`),
   whichever each is distributed with.
 - **Spelling and grammar** need LanguageTool. **Install LanguageTool** in the
   palette, or the button on the status line, downloads it with a Java of its own,

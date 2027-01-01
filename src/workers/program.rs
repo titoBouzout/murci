@@ -118,10 +118,10 @@ impl Running {
         #[cfg(unix)]
         let minder = is_owned
             .then(|| Minder::of(child.id()))
-            .and_then(|minder| minder.inspect_err(|why| eprintln!("{} may outlive the editor: {why}", command.get_program().display())).ok());
+            .and_then(|minder| minder.inspect_err(|why| complain!("{} may outlive the editor: {why}", command.get_program().display())).ok());
         #[cfg(windows)]
         let job = windows::Job::holding(&child, is_owned)
-            .inspect_err(|why| eprintln!("only {} itself can be stopped: {why}", command.get_program().display()))
+            .inspect_err(|why| complain!("only {} itself can be stopped: {why}", command.get_program().display()))
             .ok();
         Ok(Running {
             child,
@@ -142,7 +142,7 @@ impl Running {
         // It has gone already, or has no console: it is killed when its time is up.
         #[cfg(windows)]
         if let Err(why) = windows::interrupt(self.id()) {
-            eprintln!("not interrupted: {why}");
+            complain!("not interrupted: {why}");
         }
     }
 

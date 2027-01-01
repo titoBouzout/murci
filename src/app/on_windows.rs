@@ -178,7 +178,7 @@ pub fn drag_out(files: Vec<PathBuf>) {
     DRAGGED.set(files);
     // SAFETY: a window of this thread, and nothing goes with the message.
     if unsafe { PostMessageW(window, DRAG_OUT, 0, 0) } == 0 {
-        eprintln!("drag: {}", std::io::Error::last_os_error());
+        complain!("drag: {}", std::io::Error::last_os_error());
     }
 }
 
@@ -188,7 +188,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
         if !files.is_empty()
             && let Err(why) = crate::workers::os::windows::drag(window, &files)
         {
-            eprintln!("drag: {why}");
+            complain!("drag: {why}");
         }
         return 0;
     }
@@ -215,9 +215,10 @@ pub fn print_to_log() {
     if !held.is_null() && held != INVALID_HANDLE_VALUE {
         return;
     }
-    if let Ok(file) = super::log() {
+    if let Ok(file) = crate::logfile::to_print_on() {
         // SAFETY: the handle is never closed: it is what is printed to from here on.
         unsafe { SetStdHandle(STD_ERROR_HANDLE, OwnedHandle::from(file).into_raw_handle()) };
+        crate::logfile::prints_here();
     }
 }
 

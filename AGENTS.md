@@ -463,9 +463,12 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
   on screen, so a start draws them), `folders.json` (the folders
   on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
-- `log.txt`: what the editor printed, on Windows, where a program with windows
-  has no stderr, and on a Mac when Finder or the Dock started it
-  (`app::log`), or when a terminal it let go of did.
+- `murci.log`: what the editor said and what went wrong, of every run
+  (`src/logfile.rs`), and `murci.old.log`, what was there before it grew long. Each run begins
+  and ends with a line, so one without its end died. It has what the Log tab shows, every task that
+  was slow or failed though nobody is told, what the libraries warn of, panics, slow frames, and the last
+  words of a server that died. **What goes wrong is never only printed or dropped**: `complain!` where
+  `eprintln!` would be, `logfile::note` for what nobody has to hear of. Never the text of a file.
 
 All files are JSON with comments, read by `user::jsonc`. Every file of answers
 is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted

@@ -66,12 +66,13 @@ pub(super) fn takes_vue(command: &str) -> bool {
 }
 
 /// Whether Vue is among what a project depends on: by its manifest, or by what
-/// is installed there where the manifests are those of its packages.
+/// is installed there where that only gathers the packages that have their own.
 pub(super) fn uses_vue(root: &Path) -> bool {
     let package = std::fs::read(root.join("package.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let depends = |on: &str| ["dependencies", "devDependencies"].iter().any(|kind| package.as_ref().is_some_and(|package| package[kind].get(on).is_some()));
     let installed = || [root.join("node_modules"), root.join("node_modules").join(".pnpm").join("node_modules")].iter().any(|dir| dir.join("vue").is_dir());
-    depends("vue") || depends("nuxt") || installed()
+    let gathers = || package.as_ref().is_some_and(|package| package.get("workspaces").is_some()) || root.join("pnpm-workspace.yaml").is_file();
+    depends("vue") || depends("nuxt") || gathers() && installed()
 }
 
 /// The package Vue's server is in, whoever installed it. npm leaves a link to
@@ -251,6 +252,12 @@ mod tests {
 
         std::fs::write(project.join(MANIFEST), r#"{ "devDependencies": { "vue": "^3" } }"#).expect("a manifest");
         assert!(uses_vue(&project) && !uses_vue(&root));
+        // Something else's own, unless the project is of several packages.
+        std::fs::create_dir_all(project.join("node_modules").join("vue")).expect("a folder");
+        for (manifest, is_used) in [(r#"{ "dependencies": { "react": "^19" } }"#, false), (r#"{ "workspaces": ["packages/*"] }"#, true)] {
+            std::fs::write(project.join(MANIFEST), manifest).expect("a manifest");
+            assert_eq!(uses_vue(&project), is_used, "{manifest}");
+        }
 
         let plugins = |said: Option<Value>, command: &str| settings(said.as_ref(), command, Some(vue)).map(|said| said["vtsls"]["tsserver"]["globalPlugins"].clone());
         assert_eq!(plugins(None, "vtsls").expect("told")[0]["name"], "@vue/typescript-plugin");

@@ -315,7 +315,7 @@ impl AppState {
 
     /// Have what was just installed be what is used, where it would not be by
     /// itself: another that Murci likes better may be there.
-    fn use_installed(&mut self, language: Language, name: &str, w: &Workers) {
+    pub(super) fn use_installed(&mut self, language: Language, name: &str, w: &Workers) {
         let would = match self.lsp_settings.chosen_for(language) {
             // What is left to Murci in a list is looked at as in none.
             Some(names) => names.iter().any(|other| other == name) || names.iter().any(|other| other == crate::workers::lsp::REST) && self.servers.runs_first(language, name),

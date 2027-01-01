@@ -59,7 +59,7 @@ pub fn print_to_log() {
     if is_nobody() != Some(true) {
         return;
     }
-    if let Ok(file) = super::log() {
+    if let Ok(file) = crate::logfile::to_print_on() {
         // SAFETY: two open files, and the copy is what is printed to from here on.
         unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) };
     }
@@ -71,7 +71,7 @@ pub fn say(title: &str, text: &str) {
     let mut command = crate::workers::program::quiet("osascript");
     command.args(script.iter().flat_map(|line| ["-e", line])).args([title, text]);
     if let Err(why) = command.status() {
-        eprintln!("osascript: {why}");
+        complain!("osascript: {why}");
     }
 }
 
@@ -102,7 +102,7 @@ pub fn open_many_files() {
         files.rlim_cur = most;
         // SAFETY: a plain question of this process.
         if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &files) } != 0 {
-            eprintln!("open files: {}", std::io::Error::last_os_error());
+            complain!("open files: {}", std::io::Error::last_os_error());
         }
     }
 }
@@ -170,8 +170,8 @@ const CARRIED: f64 = 32.0;
 /// button went down in and until it is let go of.
 pub fn drag_out(files: &[std::path::PathBuf]) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() else { return eprintln!("drag: no window has the keyboard") };
-    let Some(view) = window.contentView() else { return eprintln!("drag: the window is empty") };
+    let Some(window) = NSApplication::sharedApplication(mtm).keyWindow() else { return complain!("drag: no window has the keyboard") };
+    let Some(view) = window.contentView() else { return complain!("drag: the window is empty") };
     let at = window.mouseLocationOutsideOfEventStream();
     // Any event of the mouse will do, and the one being answered may be another.
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
@@ -185,7 +185,7 @@ pub fn drag_out(files: &[std::path::PathBuf]) {
         1,
         1.0,
     );
-    let Some(event) = event else { return eprintln!("drag: no event to begin with") };
+    let Some(event) = event else { return complain!("drag: no event to begin with") };
     let at = view.convertPoint_fromView(at, None);
     let frame = NSRect::new(NSPoint::new(at.x - CARRIED / 2.0, at.y - CARRIED / 2.0), NSSize::new(CARRIED, CARRIED));
     let items: Vec<Retained<NSDraggingItem>> = files
@@ -200,7 +200,7 @@ pub fn drag_out(files: &[std::path::PathBuf]) {
         })
         .collect();
     if items.is_empty() {
-        return eprintln!("drag: nothing to carry of {files:?}");
+        return complain!("drag: nothing to carry of {files:?}");
     }
     let source = DragSource::alloc(mtm).set_ivars(());
     // SAFETY: how an object with nothing of its own is made.

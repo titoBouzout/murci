@@ -89,7 +89,8 @@ impl Local {
             };
             match ask(&server.address(), PATIENCE) {
                 Err(why) if !server.has_ended() => return Err(why),
-                Err(_) => {
+                Err(why) => {
+                    crate::logfile::note(format!("LanguageTool ended by itself: {why}"));
                     self.running = None;
                     self.lost += 1;
                 }
@@ -201,7 +202,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.child.kill_all();
         if let Err(why) = self.child.wait() {
-            eprintln!("LanguageTool: {why}");
+            complain!("LanguageTool: {why}");
         }
     }
 }

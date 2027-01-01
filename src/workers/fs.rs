@@ -1114,7 +1114,11 @@ impl Watches {
                 }
                 Err(error) if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) => return false,
                 // Gone, or not to be read: it is asked for again when it is back.
-                Err(_) => {}
+                Err(why) => {
+                    if path.exists() {
+                        complain!("{} is not watched: {why}", path.display());
+                    }
+                }
             }
         }
         true
@@ -1144,6 +1148,7 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
                 Err(_) => true,
             };
             if lost {
+                crate::logfile::note("what changed on the disk was lost track of: all of it is looked at again");
                 let _ = watch_actions.send(Action::FsLostTrack);
             }
             if let Ok(events) = res {
@@ -1459,6 +1464,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || came_back.contains(dir)));
             // Every watch the system allows is taken, by whichever programs.
             if is_wanted && !is_watched {
+                crate::logfile::note("the system has no more watches to give: folders are looked at every so often");
                 checker.get_or_insert_default().look_by_itself();
             }
         }
@@ -1636,6 +1642,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>, load: Load, turn: Tu
                         }
                         if asked {
                             let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                        } else if !is_no_file(&path, &e) {
+                            crate::logfile::note(format!("{}: not read again: {e}", path.display()));
                         }
                     }
                     }

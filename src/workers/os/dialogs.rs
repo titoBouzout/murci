@@ -6,12 +6,15 @@ use crate::state::action::Action;
 
 /// Show one, on a thread that may wait for a person to answer it.
 pub fn show(actions: &Sender<Action>, dialog: impl FnOnce()) {
-    missing::listen();
+    crate::logfile::hear_libraries();
     dialog();
     if let Some(why) = missing::said() {
         let _ = actions.send(Action::NoFileDialog(why));
     }
 }
+
+/// What a library said went wrong, on the thread it did.
+pub use missing::heard;
 
 /// `rfd` answers a dialog that could not be shown as it does a cancelled one,
 /// and says which it was only in the log.
@@ -22,26 +25,11 @@ mod missing {
         static SAID: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
-    struct Listener;
-
-    impl log::Log for Listener {
-        fn enabled(&self, about: &log::Metadata) -> bool {
-            // This module and none inside it: they tell of the portal, and
-            // there is zenity after that.
-            about.level() == log::Level::Error && about.target() == "rfd::backend::xdg_desktop_portal"
-        }
-        fn log(&self, record: &log::Record) {
-            if self.enabled(record.metadata()) {
-                SAID.set(Some(record.args().to_string()));
-            }
-        }
-        fn flush(&self) {}
-    }
-
-    pub fn listen() {
-        // Refused once it is set, which is all this wants.
-        if log::set_logger(&Listener).is_ok() {
-            log::set_max_level(log::LevelFilter::Error);
+    pub fn heard(record: &log::Record) {
+        // This module and none inside it: they tell of the portal, and
+        // there is zenity after that.
+        if record.level() == log::Level::Error && record.target() == "rfd::backend::xdg_desktop_portal" {
+            SAID.set(Some(record.args().to_string()));
         }
     }
 
