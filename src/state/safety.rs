@@ -1167,7 +1167,10 @@ fn a_file_written_over_and_over_keeps_the_place() {
     state.apply(Action::ScrollTo { tab: view, y: 300.0, x: 0.0, follow: false }, &w);
     for n in 500..520 {
         text.push_str(&line(n));
-        std::fs::write(&paths[0], &text).unwrap();
+        // Never emptied first: one cut short for longer than `fs::REST` is taken at its word.
+        let mut file = std::fs::OpenOptions::new().write(true).open(&paths[0]).unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+        drop(file);
         state.apply(Action::FsChanged(vec![(paths[0].clone(), crate::workers::lsp::Touch::Changed)]), &w);
     }
     let doc = state.views[&view].doc;

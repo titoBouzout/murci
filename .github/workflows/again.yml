@@ -11,6 +11,8 @@ on:
         description: Part of the name of a test, on Windows
       mac:
         description: Part of the name of a test, on a Mac
+      linux:
+        description: Part of the name of a test, on Linux
       patch:
         description: What `git diff` says, to try without committing it
       times:
@@ -66,6 +68,7 @@ jobs:
         include:
           - { os: windows-latest, only: '${{ inputs.windows }}' }
           - { os: macos-latest, only: '${{ inputs.mac }}' }
+          - { os: ubuntu-latest, only: '${{ inputs.linux }}' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -84,6 +87,8 @@ jobs:
           shared-key: again
       - if: matrix.only != '' && inputs.patch != ''
         run: printf '%s\n' "$PATCH" | git apply --whitespace=nowarn
+      - if: matrix.only != '' && runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mold
       - if: matrix.only != ''
         run: cargo test --no-run
       - if: matrix.only != ''
