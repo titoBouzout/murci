@@ -333,11 +333,11 @@ const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 1_00
 const INSTALLED: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2_000 });
 const LOOKS: u32 = 30;
 
-/// How much of a server's stderr is kept: enough to read what it said about
-/// the last thing that went wrong, never a session's worth of chatter.
 /// How many lines of what a server printed are written down when it dies.
 const LAST_WORDS: usize = 20;
 
+/// How much of a server's stderr is kept: enough to read what it said about
+/// the last thing that went wrong, never a session's worth of chatter.
 pub(super) const LOG_KEEP: usize = 64 * 1024;
 
 /// The end of what a server wrote, as bytes.
@@ -655,6 +655,8 @@ pub(super) fn run(
                     }
 
                     LspMessage::Applied { asked, applied } => {
+                        // What it does next, it does to the text as it is now.
+                        flush_server(&mut servers, &mut pending, &(asked.server.clone(), asked.root.clone()), tuning.timeout);
                         answer(&servers, asked, json!({ "applied": applied }));
                     }
 
@@ -1407,7 +1409,10 @@ pub(super) fn run(
                         if let Some((_, logs)) = logs.get(&key) {
                             let printed = read_log(&logs.stderr);
                             let last: Vec<&str> = printed.trim().lines().rev().take(LAST_WORDS).collect();
-                            crate::logfile::note(format!("{command} ended by itself: {why}\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                            // Why is said with its status.
+                            if !last.is_empty() {
+                                crate::logfile::note(format!("{command} ended by itself, after printing\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                            }
                         }
                         let mut deadly = std::mem::take(&mut server.fatal);
                         // What it died of is not put to the next one, so that

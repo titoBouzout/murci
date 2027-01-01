@@ -2578,6 +2578,8 @@ while True:
     msg = read()
     method, id = msg.get('method'), msg.get('id')
     params = msg.get('params') or {}
+    if method == 'textDocument/didChange' and 'e' not in told:
+        told['before'] = params['textDocument']['version']
     if method == 'initialize':
         send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'hoverProvider': True,
             'completionProvider': {'resolveProvider': True}, 'diagnosticProvider': {}}}})
@@ -2667,11 +2669,14 @@ while True:
         let wanted = wait(&mut |action| matches!(action, Action::LspApplyEdit { .. }));
         let Action::LspApplyEdit { asked, fixes } = wanted else { unreachable!() };
         assert!(matches!(&fixes[..], [Fix::Edit { version: Some(3), .. }]), "{fixes:?}");
+        // What changed since is heard of before the answer.
+        handle.did_change(path.clone(), to(None), 4, Rope::from_str("x z\n"), None);
         handle.applied(asked, false);
         let told = wait(&mut |action| matches!(action, Action::LspReply { request: 4, .. }));
         let Action::LspReply { reply: LspReply::Hover(told), .. } = told else { panic!("no hover") };
         let told: Value = serde_json::from_str(&told).expect("what it was told");
         assert_eq!(told["e"], json!({ "applied": false }));
+        assert_eq!(told["before"], json!(4));
         assert_eq!(told["c"], json!([{}, null, null]), "a subject is an object, a setting in it is nothing");
         assert_eq!(told["u"], json!(-32601), "a question nobody knows is refused, not left");
         handle.shutdown();

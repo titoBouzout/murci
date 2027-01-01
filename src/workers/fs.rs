@@ -170,7 +170,9 @@ pub enum FsRequest {
     /// Make a file a language server wants, holding what it says. Not opened:
     /// the user is in the file it was asked from.
     Make { path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)> },
-    Rename { from: PathBuf, to: PathBuf },
+    /// `replaces` a file that is there: never for who did not see it, as a
+    /// language server.
+    Rename { from: PathBuf, to: PathBuf, replaces: bool },
     Copy { from: PathBuf, to: PathBuf },
     /// Delete the lot: to the desktop's trash, or — once the user has been
     /// asked a second time — off the disk. The whole selection in one request
@@ -405,7 +407,11 @@ impl FsHandle {
         let _ = self.io.send(FsRequest::Make { path, edits });
     }
     pub fn rename(&self, from: PathBuf, to: PathBuf) {
-        let _ = self.io.send(FsRequest::Rename { from, to });
+        let _ = self.io.send(FsRequest::Rename { from, to, replaces: true });
+    }
+    /// The same, refused where something is there already.
+    pub fn rename_to_new(&self, from: PathBuf, to: PathBuf) {
+        let _ = self.io.send(FsRequest::Rename { from, to, replaces: false });
     }
     pub fn copy(&self, from: PathBuf, to: PathBuf) {
         let _ = self.io.send(FsRequest::Copy { from, to });
@@ -931,7 +937,7 @@ impl FsRequest {
             | FsRequest::WriteFile { path, .. }
             | FsRequest::TakeBack(Stray { path, .. })
             | FsRequest::Splice { path, .. } => vec![path],
-            FsRequest::Rename { from, to } | FsRequest::Copy { from, to } => vec![from, to],
+            FsRequest::Rename { from, to, .. } | FsRequest::Copy { from, to } => vec![from, to],
             FsRequest::Remove { paths, .. } => paths.iter().map(PathBuf::as_path).collect(),
             _ => Vec::new(),
         }
@@ -1973,12 +1979,14 @@ fn put(req: FsRequest, actions: &Sender<Action>) -> Result<(), String> {
 /// back for the thread that has the time.
 fn quick_rename(req: FsRequest, actions: &Sender<Action>, turn: &Turn) -> Option<FsRequest> {
     match req {
-        FsRequest::Rename { from, to } => match rename(&from, &to, std::slice::from_ref(turn)) {
+        // One that is refused is told of as any other is, by who tries again.
+        FsRequest::Rename { from, to, replaces: false } if is_taken(&from, &to) => Some(FsRequest::Rename { from, to, replaces: false }),
+        FsRequest::Rename { from, to, replaces } => match rename(&from, &to, std::slice::from_ref(turn)) {
             Ok(()) => {
                 renamed(actions, &from, &to);
                 None
             }
-            Err(_) => Some(FsRequest::Rename { from, to }),
+            Err(_) => Some(FsRequest::Rename { from, to, replaces }),
         },
         req => Some(req),
     }
@@ -1989,6 +1997,11 @@ fn quick_rename(req: FsRequest, actions: &Sender<Action>, turn: &Turn) -> Option
 fn rename(from: &Path, to: &Path, turns: &[Turn]) -> std::io::Result<()> {
     let _turns: Vec<_> = turns.iter().map(take).collect();
     std::fs::rename(from, to)
+}
+
+/// Whether something else has the name a file is to go by.
+fn is_taken(from: &Path, to: &Path) -> bool {
+    to.symlink_metadata().is_ok() && !is_recased(from, to)
 }
 
 /// Say that a path has moved.
@@ -2072,7 +2085,7 @@ struct Bulky {
 fn work_of(req: &FsRequest) -> Work {
     let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     match req {
-        FsRequest::Rename { from, to } if from.parent() == to.parent() => Work::new(format!("Renaming {}", name(from))),
+        FsRequest::Rename { from, to, .. } if from.parent() == to.parent() => Work::new(format!("Renaming {}", name(from))),
         FsRequest::Rename { from, .. } => Work::new(format!("Moving {}", name(from))),
         FsRequest::Copy { from, .. } => Work::new(format!("Copying {}", name(from))),
         FsRequest::Remove { paths, permanent } => {
@@ -2102,10 +2115,13 @@ fn failed(cancel: &AtomicBool, message: String) -> Action {
 /// between disks, and deletions. One at a time, in the order they were asked.
 fn bulk(req: FsRequest, mut task: Reporter, cancel: Arc<AtomicBool>, actions: &Sender<Action>, turns: &[Turn]) {
         match req {
-            FsRequest::Rename { from, to } => {
+            FsRequest::Rename { from, to, replaces } => {
                 // Instant, unless the two ends are on different disks: a copy
                 // of every byte, and then a deletion.
-                let moved = move_path(&from, &to, &mut Copying::new(&mut task, &cancel), turns);
+                let moved = match !replaces && is_taken(&from, &to) {
+                    true => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is there already", to.display()))),
+                    false => move_path(&from, &to, &mut Copying::new(&mut task, &cancel), turns),
+                };
                 task.finish(Ended::of(&moved, &cancel));
                 match moved {
                     Ok(()) => renamed(actions, &from, &to),
@@ -4196,6 +4212,42 @@ mod tests {
         assert!(heard(Duration::from_secs(2)));
     }
 
+    /// What a server moves replaces nothing, in a folder merged into another
+    /// neither; what the user moves does, having been asked.
+    #[test]
+    fn a_move_nobody_saw_replaces_nothing() {
+        let root = crate::testing::temp_path("move-over");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        for file in ["one", "two", "a/in", "b/in"] {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        let (actions, rx) = crossbeam_channel::unbounded();
+        let fs = spawn(actions);
+        let ended = || loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("no answer") {
+                Action::PathMoved { .. } => return true,
+                Action::Error(why) => {
+                    assert!(why.contains("there already"), "{why}");
+                    return false;
+                }
+                _ => {}
+            }
+        };
+        for (from, to) in [("one", "two"), ("a", "b")] {
+            fs.rename_to_new(root.join(from), root.join(to));
+            assert!(!ended());
+        }
+        for file in ["one", "two", "a/in", "b/in"] {
+            assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), file);
+        }
+        fs.rename_to_new(root.join("one"), root.join("three"));
+        assert!(ended());
+        fs.rename(root.join("three"), root.join("two"));
+        assert!(ended());
+        assert_eq!(std::fs::read_to_string(root.join("two")).unwrap(), "one");
+    }
+
     #[test]
     fn a_folder_is_not_merged_into_itself_under_another_name() {
         let root = crate::testing::temp_path("same-place");
@@ -4621,7 +4673,7 @@ mod tests {
             paths: vec![path.clone()],
             permanent: false,
         }));
-        assert!(!follows(FsRequest::Rename { from: path.clone(), to: path }));
+        assert!(!follows(FsRequest::Rename { from: path.clone(), to: path, replaces: true }));
     }
 
     /// A re-read that finds the same text says nothing at all.

@@ -11288,8 +11288,16 @@ na
         let span = crate::workers::lsp::Span { line: 0, character: 0, end_line: 0, end_character: 0 };
         let there = to.join(path.file_name().unwrap());
         let edit = Fix::Edit { path: there, version: None, edits: vec![(span, "// new\n".into())] };
-        let fixes = state.before_moves(vec![Fix::Moved { from: folder, to }, edit]);
+        let fixes = AppState::before_moves(vec![Fix::Moved { from: folder.clone(), to: to.clone() }, edit]);
         assert!(matches!(&fixes[1], Fix::Edit { path: at, .. } if *at == path));
+        // Open or not: the moves are made last.
+        let shut = Fix::Edit { path: to.join("shut.rs"), version: None, edits: vec![(span, "x".into())] };
+        let fixes_of_shut = AppState::before_moves(vec![Fix::Moved { from: folder.clone(), to }, shut]);
+        assert!(matches!(&fixes_of_shut[1], Fix::Edit { path: at, .. } if *at == folder.join("shut.rs")));
+        // And never onto a file that is open.
+        let onto = vec![Fix::Moved { from: folder.join("other.rs"), to: path.clone() }];
+        assert!(!state.apply_fixes(onto, &Footing::Alone, &w));
+        assert!(state.win().status.contains("there already"), "{}", state.win().status);
         assert!(state.apply_fixes(fixes[1..].to_vec(), &Footing::Alone, &w));
         assert!(state.docs[doc].text.to_string().starts_with("// new\n"));
     }
@@ -20537,6 +20545,24 @@ fn main(el: DOMElement)
         assert!(!state.docs[doc].lsp_open());
         coloured(&mut state);
         assert!(!state.docs[doc].lsp_open(), "asked for again");
+    }
+
+    /// What did not start is tried again when somebody asks, and not by what the
+    /// editor asks by itself at every rest of the pointer and every letter.
+    #[test]
+    fn a_failed_server_is_not_started_by_what_nobody_asked() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let key = by(Language::Rust, state.folder_for(&path));
+        state.apply(Action::LspStatusChanged { by: key.clone(), status: LspStatus::Failed("no interpreter".into()) }, &w);
+        state.apply(Action::LspNotOpened { by: key, path }, &w);
+        for (kind, auto) in [(Ask::Hover, true), (Ask::Complete, true), (Ask::Tokens, false), (Ask::Occurrences, false)] {
+            state.lsp_query(tab, Question { auto, at: Some(0), ..Question::about(kind) }, &w);
+            assert!(!state.docs[doc].lsp_open() && state.asks.is_empty(), "{kind:?}");
+        }
+        state.lsp_query(tab, Question { at: Some(0), ..Question::about(Ask::Hover) }, &w);
+        assert!(state.docs[doc].lsp_open());
     }
 
     /// One in another program is tried again when the window is returned to,

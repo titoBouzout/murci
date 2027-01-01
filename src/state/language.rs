@@ -378,6 +378,12 @@ impl AppState {
                 return self.refuse(why, kind, view, doc_id, pos, at.is_some(), auto, save, w);
             }
         };
+        // Asked by nobody, it is no reason to start again what did not start:
+        // coming back to the file or the window is, and so is a person asking.
+        if (auto || save || is_unasked(kind)) && servers.iter().all(|by| matches!(self.lsp_status(by), LspStatus::Failed(_))) {
+            give_up(self, w);
+            return self.refuse(Refusal::Failed, kind, view, doc_id, pos, at.is_some(), auto, save, w);
+        }
 
         let mut servers = match &to {
             Some(to) => vec![to.clone()],
@@ -2001,7 +2007,7 @@ impl AppState {
     /// in the wrong places is worse than either. Whether the text is now what
     /// they make of it, which it may have been already.
     pub(super) fn apply_fixes(&mut self, fixes: Vec<Fix>, footing: &Footing, w: &Workers) -> bool {
-        let fixes = gathered(self.before_moves(fixes));
+        let fixes = gathered(Self::before_moves(fixes));
         let stale = fixes.iter().any(|fix| {
             let Fix::Edit { path, version, .. } = fix else { return false };
             let Some(id) = self.doc_by_path(path) else { return false };
@@ -2020,7 +2026,7 @@ impl AppState {
         for fix in &fixes {
             let (path, edits) = match fix {
                 Fix::Edit { path, edits, .. } => (path, edits),
-                Fix::Create { path, .. } if self.doc_by_path(path).is_some() => {
+                Fix::Create { path, .. } | Fix::Moved { to: path, .. } if self.doc_by_path(path).is_some() => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.set_status(format!("error: {name} is there already: nothing was changed"));
                     return false;
@@ -2074,7 +2080,7 @@ impl AppState {
         let moved = moves.len();
         match only_moves {
             true if moved > 0 => self.move_with(moves, true, w),
-            _ => moves.into_iter().for_each(|(from, to)| w.fs.rename(from, to)),
+            _ => moves.into_iter().for_each(|(from, to)| w.fs.rename_to_new(from, to)),
         }
         let mut said = Vec::new();
         if buffers > 0 {
@@ -2122,7 +2128,11 @@ impl AppState {
         let request = self.expect(gone, agreed);
         w.lsp.moving(request, files.clone());
         for (from, to) in files {
-            w.fs.rename(from, to);
+            match agreed {
+                // A server's, which says nothing of what is there.
+                true => w.fs.rename_to_new(from, to),
+                false => w.fs.rename(from, to),
+            }
         }
     }
 
@@ -2304,22 +2314,19 @@ impl AppState {
         });
     }
 
-    /// An edit after a move names the file by where it will be. A buffer is
-    /// still where it was: the move is the disk's to make, and comes back later.
-    pub(super) fn before_moves(&self, mut fixes: Vec<Fix>) -> Vec<Fix> {
+    /// An edit after a move names the file by where it will be. It is still
+    /// where it was: moves are made last, and come back later.
+    pub(super) fn before_moves(mut fixes: Vec<Fix>) -> Vec<Fix> {
         let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
         for fix in &mut fixes {
             match fix {
                 Fix::Moved { from, to } => moves.push((from.clone(), to.clone())),
                 Fix::Edit { path, .. } => {
-                    let was = moves.iter().rev().fold(path.clone(), |path, (from, to)| match path.strip_prefix(to) {
+                    *path = moves.iter().rev().fold(path.clone(), |path, (from, to)| match path.strip_prefix(to) {
                         Ok(rest) if rest.as_os_str().is_empty() => from.clone(),
                         Ok(rest) => from.join(rest),
                         Err(_) => path,
                     });
-                    if self.doc_by_path(&was).is_some() {
-                        *path = was;
-                    }
                 }
                 Fix::Create { .. } | Fix::Delete(_) => {}
             }

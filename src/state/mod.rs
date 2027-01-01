@@ -432,6 +432,8 @@ enum Refusal {
     NotInstalled,
     /// Its server was stopped by name, and stays so until restarted.
     Stopped,
+    /// Its server did not start, or died too often, and nobody asked for it.
+    Failed,
 }
 
 /// What a refused question gets.
@@ -451,7 +453,7 @@ impl Refusal {
         // name the caret is in, the list a typed letter opens, an outline, and
         // a save that was to be formatted first. A file with no server must
         // not answer any of those back. The pointer is somebody.
-        let quiet = matches!(kind, Ask::Occurrences | Ask::Hints | Ask::Tokens) || (auto && kind != Ask::Hover) || save;
+        let quiet = is_unasked(kind) || (auto && kind != Ask::Hover) || save;
         match self {
             _ if quiet => Response::Clear,
             Refusal::NoFile => Response::Redirect,
@@ -466,8 +468,14 @@ impl Refusal {
             Refusal::Generated => "a generated file: not sent to the language server".into(),
             Refusal::NotInstalled => "the language server is not installed: Install Language Server gets it".into(),
             Refusal::Stopped => "the language server is stopped: restart it to ask".into(),
+            Refusal::Failed => "the language server did not start: restart it to ask".into(),
         }
     }
+}
+
+/// Whether a question is always the editor's own.
+fn is_unasked(kind: Ask) -> bool {
+    matches!(kind, Ask::Occurrences | Ask::Hints | Ask::Tokens)
 }
 
 /// A question about a file whose project is still being looked for, and the
@@ -4179,7 +4187,10 @@ impl AppState {
                     self.project_again(doc, w);
                     // What it is in may have been opened there.
                     let may_be_there = |document: &Document, by: &Key| matches!(self.lsp_status(by), LspStatus::Failed(_)) && (!document.lsp_open() || self.servers.is_elsewhere(&by.0));
-                    if self.docs.get(doc).is_some_and(|document| self.servers_of(document).iter().any(|by| may_be_there(document, by))) {
+                    let again: Vec<Key> = self.docs.get(doc).into_iter().flat_map(|document| self.servers_of(document).into_iter().filter(|by| may_be_there(document, by))).collect();
+                    if !again.is_empty() {
+                        // As if it had never been tried.
+                        self.lsp.retain(|by, _| !again.contains(by));
                         self.announce_if_shown(doc, w);
                     }
                 }
@@ -5441,7 +5452,6 @@ impl AppState {
         // failed is not looked for again beside another that answers.
         let is_wanted = |by: &Key| match self.lsp_status(by) {
             LspStatus::Stopped => false,
-            LspStatus::Failed(_) if self.servers.is_elsewhere(&by.0) => true,
             LspStatus::NotInstalled { .. } | LspStatus::Failed(_) => !document.lsp_open(),
             _ => true,
         };

@@ -128,7 +128,36 @@ struct Envelope<'a> {
 /// Text left unread, as a tree. Null for nothing, which is what the protocol
 /// means by it.
 fn tree(raw: Option<&RawValue>) -> Value {
-    raw.and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or(Value::Null)
+    let Some(raw) = raw.map(RawValue::get) else { return Value::Null };
+    serde_json::from_str(raw).or_else(|_| serde_json::from_str(&mended(raw))).unwrap_or_else(|why| {
+        crate::logfile::note(format!("part of what a language server said cannot be read: {why}"));
+        Value::Null
+    })
+}
+
+/// With a character that was cut in half, as JavaScript cuts them and writes
+/// them out, as one that says so. The rest of a message is none the worse.
+fn mended(json: &str) -> String {
+    let half = |at: usize| json.get(at..at + 6).and_then(|escape| u16::from_str_radix(escape.strip_prefix("\\u")?, 16).ok());
+    let mut out = String::with_capacity(json.len());
+    let (mut at, mut kept) = (0, 0);
+    while let Some(found) = json[at..].find('\\') {
+        let escape = at + found;
+        at = match half(escape) {
+            Some(0xD800..0xDC00) if matches!(half(escape + 6), Some(0xDC00..0xE000)) => escape + 12,
+            Some(0xD800..0xE000) => {
+                out.push_str(&json[kept..escape]);
+                out.push(char::REPLACEMENT_CHARACTER);
+                kept = escape + 6;
+                kept
+            }
+            Some(_) => escape + 6,
+            // What is escaped may be a backslash, which begins nothing.
+            None => escape + 1 + json[escape + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+    }
+    out.push_str(&json[kept..]);
+    out
 }
 
 struct Job {
@@ -310,7 +339,10 @@ impl Listener {
     }
 
     fn hear(&mut self, body: &[u8]) {
-        let Ok(message) = serde_json::from_slice::<Envelope>(body) else { return };
+        let message = match serde_json::from_slice::<Envelope>(body) {
+            Ok(message) => message,
+            Err(why) => return crate::logfile::note(format!("{} said what cannot be read: {why}", self.ears.command)),
+        };
         self.ears.heard.store(true, Ordering::Relaxed);
         match (message.method.as_deref(), &message.id) {
             (None, Some(id)) if id == &json!(INITIALIZE) => self.initialized(&message),
@@ -590,6 +622,10 @@ impl Listener {
             "window/logMessage" => {
                 let params = tree(params);
                 self.noted(&params);
+                // What is shown is in `murci.log` by that.
+                if let (Some(1), Some(text)) = (params.get("type").and_then(Value::as_u64), params.get("message").and_then(Value::as_str)) {
+                    crate::logfile::note(format!("{} says: {text}", self.ears.command));
+                }
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
                 if typescript::lost_its_compiler(&self.ears.command, text) {
                     self.hollow = Some(typescript::why_lost(&read_log(&self.ears.logs.noted)));
@@ -606,9 +642,6 @@ impl Listener {
             Some(2) => "warning: ",
             _ => "",
         };
-        if level == "error: " && !text.is_empty() {
-            crate::logfile::note(format!("{} says: {text}", self.ears.command));
-        }
         if !text.is_empty() {
             log_to(&self.ears.logs.noted, format!("{level}{text}\n").as_bytes());
         }
@@ -763,4 +796,24 @@ fn error_text(error: &Value) -> String {
 fn worth_asking_again(error: &Value) -> bool {
     let retrigger = error.pointer("/data/retriggerRequest").and_then(Value::as_bool);
     matches!(error.get("code").and_then(Value::as_i64), Some(-32802..=-32800)) && retrigger != Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half a character costs itself and not the message it is in.
+    #[test]
+    fn a_character_cut_in_half_loses_only_itself() {
+        for (json, read) in [
+            (r#"["a\ud83d","b"]"#, json!(["a\u{fffd}", "b"])),
+            (r#"["\udc00é\\n"]"#, json!(["\u{fffd}é\\n"])),
+            (r#"["\ud83d\ud83d\ude00"]"#, json!(["\u{fffd}😀"])),
+            (r#"["\\ud83d\ud83d"]"#, json!(["\\ud83d\u{fffd}"])),
+        ] {
+            let raw: &RawValue = serde_json::from_str(json).expect("a value");
+            assert_eq!(tree(Some(raw)), read, "{json}");
+        }
+        assert_eq!(tree(None), Value::Null);
+    }
 }

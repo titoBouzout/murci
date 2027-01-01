@@ -469,7 +469,7 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
   what the editor did by itself in no time (**nothing that a write to it causes may be written in it**), every
   task that was slow or failed though nobody is told, what the libraries warn of, panics, slow frames, and the last
   words of a server that died. **What goes wrong is never only printed or dropped**: `complain!` where
-  `eprintln!` would be, `logfile::note` for what nobody has to hear of. Never the text of a file.
+  `eprintln!` would be, `logfile::note` for what nobody has to hear of. Never the text of a file, though the last words of a server may quote one.
 
 All files are JSON with comments, read by `user::jsonc`. Every file of answers
 is written by `user::documented` from its `DOCS` table; a test fails if an entry is undescribed or the template drifted
