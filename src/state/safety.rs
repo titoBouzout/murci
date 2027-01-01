@@ -236,6 +236,8 @@ fn a_file_that_comes_back_as_it_was_is_no_question() {
         std::fs::write(&paths[0], text).unwrap();
         until(&mut state, &w, &rx, "the file to come back", |state| !state.docs[doc].gone);
         settle(&mut state, &w, &rx);
+        // Its folder and itself are both told of, and each is looked at.
+        state.apply(Action::FileDiffers { path: paths[0].clone(), disk: Some(crate::workers::fs::mark(text)) }, &w);
         assert_eq!(state.conflicts.contains(&paths[0]), asks);
         assert_eq!(state.docs[doc].text, "mine text\n");
     }

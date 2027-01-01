@@ -188,6 +188,16 @@ def apps():
     return [int(pid) for pid in found.split()]
 
 
+def hdiutil(*args):
+    """A disk made or put in. The system looks into a new one by itself, and says nowhere when it is done."""
+    def done():
+        said = subprocess.run(["hdiutil", *args], capture_output=True, text=True, timeout=120)
+        assert said.returncode == 0 or "Resource busy" in said.stderr, f"hdiutil {args}: {said.stderr.strip()}"
+        return said.returncode == 0
+
+    until(done, f"the system to let go of a disk, for hdiutil {args[0]}", 60)
+
+
 def in_front():
     return script('tell application "System Events" to get unix id of first process whose frontmost is true')
 
@@ -704,6 +714,14 @@ def dropped():
     holds(DROP, ["new.txt"])
 
 
+def fresh_dock():
+    """One that shows only what runs, and remembers nothing of who ran before."""
+    subprocess.run(["defaults", "write", "com.apple.dock", "show-recents", "-bool", "false"], check=True)
+    was = subprocess.run(["pgrep", "-x", "Dock"], capture_output=True, text=True).stdout
+    subprocess.run(["killall", "Dock"], check=True)
+    until(lambda: subprocess.run(["pgrep", "-x", "Dock"], capture_output=True, text=True).stdout.strip() not in ("", was.strip()), "another Dock", 30)
+
+
 def dock_icon():
     """The middle of Murci's."""
     return script(
@@ -719,10 +737,19 @@ def dock_icon():
 @check("a file dropped on the icon in the Dock is opened")
 def dropped_on_the_dock():
     write(DROP / "new.txt", "there")
+    stop()
+    fresh_dock()
     start(app=True)
     finder(DROP)
     # Held there for long, the Dock shows the program's windows instead.
-    icon = dock_icon()
+    seen = []
+
+    def stands():
+        seen.append(dock_icon())
+        return len(seen) > 3 and len(set(seen[-4:])) == 1
+
+    until(stands, lambda: f"the icon to stand still, last at {seen[-3:]}", 20)
+    icon = seen[-1]
     hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", f"to:{icon}", "wait:100", "up")
     until(lambda: murci.window("new.txt "), lambda: f"a window of 'new.txt', and there is {[one['name'] for one in murci.windows()]}; the icon was at {icon} and is at {dock_icon()}, of {apps()}")
     holds(DROP, ["new.txt"])
@@ -732,12 +759,13 @@ def dropped_on_the_dock():
 def handed_over():
     let_go = PLACE / "let-go"
     for name, tabs, where in [("three.txt", ["three.txt"], lambda: tab(0)), (ODD, ["two.txt"], lambda: row(ODD))]:
-        for old in DROP.iterdir():
-            old.unlink()
+        # Of its own: an icon where the other is let go of would be asked to take it.
+        drop = DROP / Path(name).stem
+        drop.mkdir()
         let_go.unlink(missing_ok=True)
         start(tabs=tabs)
         write(PROJECT / name, name)
-        finder(DROP)
+        finder(drop)
         to_front()
         # A press on a window that has no keyboard yet would only give it that.
         click(text())
@@ -755,8 +783,8 @@ def handed_over():
             let_go.touch()
             moving.wait(40)
         same(moving.returncode, 0, "what the hand ended with")
-        there = DROP / name
-        until(lambda: there.exists() and there.read_text(encoding="utf8") == name, lambda: f"{name} in {DROP}, which has {os.listdir(DROP)}")
+        there = drop / name
+        until(lambda: there.exists() and there.read_text(encoding="utf8") == name, lambda: f"{name} in {drop}, which has {os.listdir(drop)}")
         holds(PROJECT, ROWS[1:])
         same(len(murci.windows()), 1, "how many windows there are")
 
@@ -1450,9 +1478,9 @@ def looks():
 @check("on a disk that is only read it keeps its files in the home folder")
 def read_only():
     image, at = PLACE / "murci.dmg", PLACE / "image"
-    subprocess.run(["hdiutil", "create", "-quiet", "-ov", "-format", "UDRO", "-srcfolder", APP, "-volname", "Murci", str(image)], check=True, timeout=120)
+    hdiutil("create", "-ov", "-format", "UDRO", "-srcfolder", APP, "-volname", "Murci", str(image))
     stop()
-    subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(at), str(image)], check=True, timeout=60)
+    hdiutil("attach", "-readonly", "-nobrowse", "-mountpoint", str(at), str(image))
     try:
         inside = at / "Murci.app/Contents/MacOS/murci"
         keeps_at_home(inside if inside.exists() else at / "Contents/MacOS/murci")
@@ -1678,10 +1706,10 @@ def copied():
 def disk_out():
     image, at = PLACE / "stick.dmg", Path("/Volumes/murci-stick")
     image.unlink(missing_ok=True)
-    subprocess.run(["hdiutil", "create", "-quiet", "-size", "20m", "-fs", "HFS+", "-volname", at.name, str(image)], check=True, timeout=120)
+    hdiutil("create", "-size", "20m", "-fs", "HFS+", "-volname", at.name, str(image))
 
     def attach():
-        subprocess.run(["hdiutil", "attach", "-quiet", str(image)], check=True, timeout=120)
+        hdiutil("attach", str(image))
 
     def detach(*how):
         return subprocess.run(["hdiutil", "detach", str(at), *how], capture_output=True, text=True, timeout=120)

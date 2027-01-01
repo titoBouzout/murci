@@ -1825,10 +1825,12 @@ impl AppState {
                 if self.docs.get(id).is_some_and(|doc| doc.is_held) {
                     return;
                 }
-                // It differs, so it is there.
-                let mut is_back = false;
+                // It was read, so it is there. And as it was last seen, when it was
+                // only gone for a while: of a disk put back each thing told is a look.
+                let mut is_as_it_was = false;
                 if let Some(doc) = self.docs.get_mut(id) {
-                    is_back = std::mem::take(&mut doc.gone) && disk.is_some() && doc.disk == disk;
+                    doc.gone = false;
+                    is_as_it_was = disk.is_some() && doc.disk == disk;
                 }
                 // The history kept for this file is *not* thrown away here.
                 // This is the moment the disk moved on, not the moment the
@@ -1849,8 +1851,7 @@ impl AppState {
                     w.fs.reload_file(path, self.reads_binaries(), encoding, was, known);
                     return;
                 }
-                // Only gone for a while, as with a disk taken out.
-                if is_back {
+                if is_as_it_was {
                     return;
                 }
                 // A set, so the burst of events one save by another program

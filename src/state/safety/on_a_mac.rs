@@ -16,7 +16,15 @@ struct Disk {
 }
 
 fn hdiutil(args: &[&std::ffi::OsStr]) -> String {
-    let out = crate::workers::program::quiet("hdiutil").args(args).output().unwrap();
+    let until = std::time::Instant::now() + crate::testing::PATIENCE;
+    let out = loop {
+        let out = crate::workers::program::quiet("hdiutil").args(args).output().unwrap();
+        // The system looks into a new disk by itself, and says nowhere when it is done.
+        if out.status.success() || !String::from_utf8_lossy(&out.stderr).contains("Resource busy") || std::time::Instant::now() > until {
+            break out;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
     assert!(out.status.success(), "hdiutil {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
