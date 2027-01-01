@@ -36,6 +36,7 @@ impl egui::Plugin for InOrder {
         let Waiting { mut events, mut places } = self.waiting.remove(&input.viewport_id).unwrap_or_default();
         events.append(&mut input.events);
         places.append(&mut keymap::Struck::places(ctx, input.viewport_id));
+        stay_while_held(&mut events, ctx.input(|input| input.pointer.any_down()));
         let (count, struck) = together(&events, &places, Hand::of(ctx));
         struck.leave(ctx, input.viewport_id);
         let rest = events.split_off(count);
@@ -53,6 +54,17 @@ impl egui::Plugin for InOrder {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// With a button held the pointer is followed outside the window too, and has not
+/// left: a frame that ends with it gone has egui forget what it was dragging.
+fn stay_while_held(events: &mut Vec<Event>, mut is_held: bool) {
+    events.retain(|event| {
+        if let Event::PointerButton { pressed, .. } = event {
+            is_held = *pressed;
+        }
+        !(is_held && *event == Event::PointerGone)
+    });
 }
 
 /// What one frame can take more than one of without their order showing.
@@ -277,5 +289,37 @@ mod tests {
         assert_eq!(pointed(vec![to(left), button(left, true), to(right), button(right, false)]), ["left taken", "left let go"]);
         assert_eq!(pointed(vec![to(left), button(left, true), button(left, false), to(right)]), ["left clicked"]);
         assert_eq!(pointed(vec![to(left), button(left, true), button(left, false), to(right), button(right, true), button(right, false)]), ["left clicked", "right clicked"]);
+    }
+
+    /// Out of the window, in whichever frame it is said to have left, a drag goes on.
+    #[test]
+    fn a_drag_goes_on_outside_the_window() {
+        let (left, edge, out) = (egui::pos2(50.0, 50.0), egui::pos2(-10.0, 50.0), egui::pos2(-60.0, 50.0));
+        let to = Event::PointerMoved;
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for left_with in [vec![to(edge), Event::PointerGone], vec![to(edge), Event::PointerGone, to(edge)]] {
+            let ctx = egui::Context::default();
+            ctx.add_plugin(super::InOrder::default());
+            let mut is_at = None;
+            let mut hovers = false;
+            let mut frame = |events: Vec<Event>| {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), events, ..Default::default() };
+                let _ = crate::testing::frame(&ctx, raw, |ui| {
+                    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+                    let one = ui.interact(rect, egui::Id::unique("carried"), egui::Sense::click_and_drag());
+                    is_at = one.interact_pointer_pos().filter(|_| one.dragged());
+                    hovers = ui.input(|input| input.pointer.has_pointer());
+                });
+                (is_at, hovers)
+            };
+            frame(Vec::new());
+            frame(vec![to(left), button(left, true)]);
+            frame(vec![to(left + egui::vec2(20.0, 0.0))]);
+            frame(left_with);
+            assert_eq!(frame(vec![to(out)]).0, Some(out));
+            // Let go of, it can leave.
+            frame(vec![button(out, false), Event::PointerGone]);
+            assert_eq!(frame(Vec::new()), (None, false));
+        }
     }
 }
