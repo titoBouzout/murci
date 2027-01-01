@@ -203,7 +203,7 @@ fn own_folder(file: &Path) -> PathBuf {
 /// The folders a file's project may start in, its own first: never above its
 /// repository, or a stray mark higher up would make one project of every
 /// repository there. Nor home, nor the root of a disk.
-fn inside(file: &Path) -> Vec<PathBuf> {
+pub fn inside(file: &Path) -> Vec<PathBuf> {
     let mut inside: Vec<PathBuf> = Vec::new();
     for dir in own_folder(file).ancestors().take_while(|dir| crate::state::worth_showing(dir)) {
         inside.push(dir.to_path_buf());

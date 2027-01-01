@@ -495,6 +495,9 @@ struct Found {
     root: Option<Root>,
     /// The servers beside the main one it is set up for.
     set_up: Vec<&'static str>,
+    /// The folders it was looked for in: what marks a project, made in one of
+    /// these or gone from it, is another answer.
+    inside: Vec<PathBuf>,
     asking: bool,
     /// Something changed while it was being asked: ask once more.
     again: bool,
@@ -2805,6 +2808,11 @@ impl AppState {
         // file that says which branch they are on: finding them is a look up
         // the path on disk, which is not done here.
         self.sync_watches(WatchScope::Docs, dirs, files, w);
+        let open: HashSet<&Path> = self.docs.values().filter_map(|doc| doc.path.as_deref()).collect();
+        let mut inside: Vec<PathBuf> = self.projects.iter().filter(|((path, _), _)| open.contains(path.as_path())).flat_map(|(_, found)| &found.inside).cloned().collect();
+        inside.sort();
+        inside.dedup();
+        self.sync_watches(WatchScope::Projects, inside, Vec::new(), w);
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
@@ -3400,6 +3408,7 @@ impl AppState {
                 self.part_unsaved(&from, &to, w);
                 self.retarget(&from, &to, w);
                 self.arrived(&from, &to, w);
+                self.projects_touched(&[from, to], w);
             }
             Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
             Action::FileGone { path } => {
@@ -4161,7 +4170,10 @@ impl AppState {
                 self.forget_elsewhere(&by);
                 self.lsp.remove(&by);
             }
-            Action::ProjectFound { path, language, root, set_up } => self.project_found(path, language, root, set_up, w),
+            Action::ProjectFound { path, language, root, set_up, inside } => {
+                self.search_project_in(&path, language, inside, w);
+                self.project_found(path, language, root, set_up, w)
+            }
             Action::LspAble { by, able } => {
                 self.able.insert(by, able);
             }
@@ -4744,7 +4756,6 @@ impl AppState {
                 shown.keys().copied().filter(|doc| !self.shown_told.contains_key(doc)).collect();
             self.shown_told = shown;
             for doc in arrived {
-                self.project_again(doc, w);
                 self.notify_lsp_open(doc, w);
             }
         }
@@ -5184,8 +5195,8 @@ impl AppState {
         known
     }
 
-    /// Look again where a document coming on screen belongs: a manifest made in
-    /// a folder that is collapsed is one nobody heard of.
+    /// Look again where a document belongs, when something may have changed that
+    /// nobody was told of.
     fn project_again(&mut self, doc: DocId, w: &Workers) {
         let Some((path, language)) = self.docs.get(doc).and_then(|doc| Some((doc.path.clone()?, doc.spoken()))) else {
             return;
@@ -5202,6 +5213,19 @@ impl AppState {
         if !std::mem::replace(&mut found.asking, true) {
             w.fs.find_project(path.to_path_buf(), language);
         }
+    }
+
+    /// The folders that say which project a file is in, to be followed. What came
+    /// in one before it was followed is found by asking once more.
+    fn search_project_in(&mut self, path: &Path, language: Language, inside: Vec<PathBuf>, w: &Workers) {
+        let Some(found) = self.projects.get_mut(&(path.to_path_buf(), language)).filter(|found| found.inside != inside) else {
+            return;
+        };
+        let followed = self.watching.get(&WatchScope::Projects).map_or(&[][..], |(dirs, _)| dirs);
+        found.again |= inside.iter().any(|dir| !followed.contains(dir));
+        found.inside = inside;
+        self.doc_watches_due = true;
+        self.sync_doc_watches(w);
     }
 
     /// The disk said which project a file is in: it is announced to the server

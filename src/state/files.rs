@@ -1802,6 +1802,9 @@ impl AppState {
                         self.look_again(path, Some(doc), w);
                     }
                 }
+                for doc in self.docs.keys().collect::<Vec<_>>() {
+                    self.project_again(doc, w);
+                }
                 // And everything in the user folder, which is in force whether or
                 // not a tab is showing it. Each answered only if it changed.
                 if let Some(root) = self.user_folders.root.clone() {

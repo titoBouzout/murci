@@ -8996,7 +8996,7 @@ delete::file(&a.join("one")).unwrap();
     fn in_project(state: &mut AppState, doc: DocId, root: Root, w: &Workers) {
         let (path, language) = (state.docs[doc].path.clone().expect("a file"), state.docs[doc].language);
         state.projects.entry((path.clone(), language)).or_default();
-        state.apply(Action::ProjectFound { path, language, root, set_up: Vec::new() }, w);
+        state.apply(Action::ProjectFound { path, language, root, set_up: Vec::new(), inside: Vec::new() }, w);
     }
 
     /// The server a document would be announced to; for a language with none,
@@ -10675,7 +10675,7 @@ fn main() { pri
         };
         query(&mut state, Ask::Hover, 4);
         assert!(state.docs[doc].embedded.is_none(), "its project comes first");
-        state.apply(Action::ProjectFound { path: own.clone(), language: Language::JavaScript, root: Some("/js".into()), set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path: own.clone(), language: Language::JavaScript, root: Some("/js".into()), set_up: Vec::new(), inside: Vec::new() }, &w);
         let sent = |state: &AppState, kind| state.asks.iter().find(|(_, ask)| ask.kind == kind).map(|(id, ask)| (*id, ask.asked.clone().unwrap())).unwrap();
         let mut named = own.clone().into_os_string();
         named.push(".js");
@@ -14291,7 +14291,7 @@ fn main(el: DOMElement)
         );
         assert!(state.asks.is_empty());
         let linked = state.projects.keys().find(|(path, _)| path.ends_with("lib.es5.d.ts")).cloned().expect("looked for");
-        state.apply(Action::ProjectFound { path: linked.0, language: linked.1, root: None, set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path: linked.0, language: linked.1, root: None, set_up: Vec::new(), inside: Vec::new() }, &w);
         assert_eq!(state.asks.len(), 1, "the linked word was not asked about");
         assert!(!state.win().status.starts_with("no file"));
 
@@ -15303,7 +15303,7 @@ fn main(el: DOMElement)
         assert!(state.asks.is_empty() && state.unasked.len() == 1);
         let outline = state.docs.iter().find(|(_, d)| d.outline.is_some()).map(|(id, _)| id).unwrap();
         assert!(state.docs[outline].outline.as_ref().unwrap().listed.is_none(), "nothing is known of it yet");
-        state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new(), inside: Vec::new() }, &w);
         let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Symbols).expect("it asks").0;
         let main = crate::workers::lsp::Symbol { name: "main".into(), detail: String::new(), kind: 12, line: 0, character: 0, end_line: 0, end_character: 12, whole: Default::default(), depth: 0 };
         state.apply(Action::LspReply { request, reply: LspReply::Symbols(vec![main]) }, &w);
@@ -17383,10 +17383,63 @@ fn main(el: DOMElement)
         assert_eq!(state.docs[doc].lsp_root(), Some("/www".into()));
         assert!(state.docs[doc].lsp_open());
 
-        // And one nobody saw arrive is found when the file is looked at.
+        // Looked at again it is where it was, and back in the window who knows.
         state.shown_told.clear();
         state.sync_showing(&w);
+        assert!(!state.projects[&key].asking);
+        state.apply(Action::Returned, &w);
         assert!(state.projects[&key].asking);
+    }
+
+    /// What marks a project is heard of in every folder above an open file,
+    /// though the sidebar shows none of them, and nothing else there is.
+    #[test]
+    fn a_project_is_found_in_folders_nobody_shows() {
+        // One change each: a watcher tells of two in a moment as one.
+        type Change = fn(&Path);
+        let changes: [(&str, bool, Change, Option<&str>); 4] = [
+            ("made", false, |web| std::fs::write(web.join("tsconfig.json"), "{}").unwrap(), Some("")),
+            ("made nearer", true, |web| std::fs::write(web.join("src/tsconfig.json"), "{}").unwrap(), Some("src")),
+            ("renamed", true, |web| std::fs::rename(web.join("tsconfig.json"), web.join("tsconfig.old")).unwrap(), None),
+            ("deleted", true, |web| crate::workers::delete::file(&web.join("tsconfig.json")).unwrap(), None),
+        ];
+        for how in EITHER {
+            for (what, is_marked, change, after) in changes {
+                let mut shown = ShownFolder::followed(how, "unseen-project", &["deep/web/src"]);
+                let web = shown.root.join("deep/web");
+                let path = web.join("src/a.ts");
+                std::fs::write(&path, "1\n").unwrap();
+                if is_marked {
+                    std::fs::write(web.join("tsconfig.json"), "{}").unwrap();
+                }
+                let doc = shown.state.docs.insert(Document::new(Some(path.clone()), Rope::from_str("1\n")));
+                shown.state.open_doc_tab(doc);
+                shown.state.project_known(&path, Language::TypeScript, &shown.w);
+                let key = (path, Language::TypeScript);
+                let is_in = |shown: &ShownFolder, root: &Root| shown.state.projects[&key].root.as_ref() == Some(root) && !shown.state.projects[&key].asking;
+                let before = is_marked.then(|| web.clone());
+                shown.until("looked for", |shown| is_in(shown, &before));
+                shown.settle();
+
+                std::fs::write(web.join("notes.txt"), "1").unwrap();
+                change(&web);
+                let after: Root = after.map(|dir| web.components().chain(Path::new(dir).components()).collect());
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !is_in(&shown, &after) {
+                    assert!(std::time::Instant::now() < deadline, "{what}, {how:?}: never heard of");
+                    match shown.rx.recv_timeout(std::time::Duration::from_millis(20)) {
+                        Ok(action) => {
+                            if let Action::FsChanged(touched) = &action {
+                                assert!(touched.iter().all(|(path, _)| !path.ends_with("notes.txt")), "{what}, {how:?}: {touched:?}");
+                            }
+                            shown.state.apply(action, &shown.w);
+                        }
+                        Err(_) => shown.w.fs.attend(true),
+                    }
+                    shown.state.sync_doc_watches(&shown.w);
+                }
+            }
+        }
     }
 
     /// A jump into another project on show is a file of that project; one into
@@ -20596,7 +20649,7 @@ fn main(el: DOMElement)
         state.open_doc_tab(doc);
         let (path, language) = (state.docs[doc].path.clone().unwrap(), state.docs[doc].language);
         state.projects.entry((path.clone(), language)).or_default();
-        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: vec!["ruff"] }, &w);
+        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: vec!["ruff"], inside: Vec::new() }, &w);
         let tab = state.active_tab_id().unwrap();
         let servers = state.docs[doc].servers.clone();
         let [main, beside] = <[Key; 2]>::try_from(servers).expect("its two servers");
@@ -20627,7 +20680,7 @@ fn main(el: DOMElement)
             state.apply(Action::SyntaxNamed { doc, syntax: name.into(), rules: Default::default(), walking: false }, &w);
             let (path, language) = (state.docs[doc].path.clone().unwrap(), state.docs[doc].spoken());
             if state.servers.serves(language) {
-                state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new() }, &w);
+                state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new(), inside: Vec::new() }, &w);
             }
             state.docs[doc].servers.iter().map(|by| state.servers.best(by).to_string()).collect::<Vec<_>>()
         };
@@ -20649,7 +20702,7 @@ fn main(el: DOMElement)
         let coloured = |state: &mut AppState| state.apply(Action::SyntaxNamed { doc, syntax: "Python".into(), rules: Default::default(), walking: false }, &w);
         coloured(&mut state);
         let path = state.docs[doc].path.clone().unwrap();
-        state.apply(Action::ProjectFound { path: path.clone(), language: Language::Python, root: None, set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path: path.clone(), language: Language::Python, root: None, set_up: Vec::new(), inside: Vec::new() }, &w);
         let by = state.docs[doc].servers[0].clone();
         state.apply(Action::LspStatusChanged { by: by.clone(), status: LspStatus::NotInstalled { tried: "pyright".into(), offer: None } }, &w);
         state.apply(Action::LspNotOpened { by, path }, &w);
@@ -20689,7 +20742,7 @@ fn main(el: DOMElement)
         let language = state.docs[doc].spoken();
         state.open_doc_tab(doc);
         state.sync_showing(&w);
-        state.apply(Action::ProjectFound { path: path.clone(), language, root: None, set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path: path.clone(), language, root: None, set_up: Vec::new(), inside: Vec::new() }, &w);
         let both = state.docs[doc].servers.clone();
         assert_eq!(both.len(), 2);
         let godot = both.iter().find(|by| state.servers.is_elsewhere(&by.0)).expect("Godot's").clone();
@@ -20743,7 +20796,7 @@ fn main(el: DOMElement)
 
         // Not set up for it any more, it leaves.
         let language = state.docs[doc].language;
-        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: Vec::new() }, &w);
+        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: Vec::new(), inside: Vec::new() }, &w);
         assert_eq!(state.docs[doc].servers, [main]);
         assert!(said(&state).is_empty());
     }

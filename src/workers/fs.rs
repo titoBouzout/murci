@@ -50,6 +50,9 @@ pub enum WatchScope {
     Missing,
     /// The directories containing open documents.
     Docs,
+    /// The folders the projects of the open files are looked for in, for the
+    /// files that mark one.
+    Projects,
     /// The `.git` directory of each repository with a file open in it — one
     /// watch, for one file in it: `HEAD`. A branch switched from a terminal is
     /// a write to that file, and without this the status line goes on naming
@@ -563,8 +566,8 @@ fn spawn_with(actions: Sender<Action>, run_tree: Run) -> FsHandle {
     let turns = Turns::default();
     let (tree, tree_rx) = crossbeam_channel::unbounded();
     let (io, io_rx) = crossbeam_channel::unbounded();
-    let trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree, turns.clone());
-    let ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io, turns);
+    let trees = Lanes::new("fs-tree", doing_tree, actions.clone(), run_tree, turns.clone());
+    let ios = Lanes::new("fs-io", doing_io, actions, run_io, turns);
     crate::workers::start("fs-tree", move || route_tree(tree_rx, trees, Disks::now));
     crate::workers::start("fs-io", move || route_io(io_rx, ios, Disks::now));
     FsHandle { tree, io }
@@ -646,11 +649,28 @@ fn take(turn: &Turn) -> MutexGuard<'_, ()> {
     turn.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+type Doing = fn(&FsRequest, &Path) -> String;
+
+fn doing_tree(request: &FsRequest, at: &Path) -> String {
+    let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    match request {
+        FsRequest::FindProject { path, .. } => format!("Finding the project of {}", name(path)),
+        FsRequest::GitHead(dir) => format!("Finding the branch of {}", name(dir)),
+        FsRequest::Probe { .. } | FsRequest::Names { .. } => format!("Looking for {}", at.display()),
+        FsRequest::Watch { .. } | FsRequest::Rewatch | FsRequest::Check | FsRequest::Attend(_) | FsRequest::Quiet(_) => format!("Following folders at {}", at.display()),
+        _ => format!("Listing folders at {}", at.display()),
+    }
+}
+
+fn doing_io(_: &FsRequest, at: &Path) -> String {
+    format!("Reading and saving files at {}", at.display())
+}
+
 /// The queue of each disk something was about.
 struct Lanes {
     name: &'static str,
-    /// What is said of a disk while it is at it.
-    doing: &'static str,
+    /// What is said of a request while its disk, or what stands for one, is at it.
+    doing: Doing,
     actions: Sender<Action>,
     run: Run,
     turns: Turns,
@@ -667,13 +687,13 @@ struct Lane {
 }
 
 impl Lanes {
-    fn new(name: &'static str, doing: &'static str, actions: Sender<Action>, run: Run, turns: Turns) -> Lanes {
+    fn new(name: &'static str, doing: Doing, actions: Sender<Action>, run: Run, turns: Turns) -> Lanes {
         Lanes { name, doing, actions, run, turns, lanes: HashMap::new(), patience: SLOW }
     }
 
     fn send(&mut self, disk: PathBuf, req: FsRequest) {
         let (name, run, actions) = (self.name, self.run, &self.actions);
-        let work = Work::new(format!("{} at {}", self.doing, disk.display())).passing();
+        let work = Work::new((self.doing)(&req, &disk)).passing();
         let turns = &self.turns;
         let lane = self.lanes.entry(disk).or_insert_with_key(|disk| {
             let turn = turns.of(disk);
@@ -966,6 +986,8 @@ type FsDebouncer = Debouncer<RecommendedWatcher, NoCache>;
 struct Interest {
     /// Folders whose every child counts: what the sidebar is showing.
     whole: HashSet<PathBuf>,
+    /// Folders of which only what marks a project does.
+    marks: HashSet<PathBuf>,
     /// And the individual files, for the folders watched for their sake.
     files: HashSet<PathBuf>,
     /// Every folder watched, whole or not.
@@ -1005,6 +1027,8 @@ impl Interest {
             || self.whole.contains(path)
             // Or one of the few files something here is holding.
             || self.files.contains(path)
+            || path.parent().is_some_and(|dir| self.marks.contains(dir))
+                && path.file_name().and_then(|name| name.to_str()).is_some_and(super::project::is_mark)
     }
 
     /// Either end is reason enough: a file moved *out* of a folder the tree
@@ -1073,6 +1097,9 @@ impl Watches {
         for (scope, (dirs, files)) in &self.wanted {
             if scope.whole() {
                 interest.whole.extend(dirs.iter().cloned());
+            }
+            if *scope == WatchScope::Projects {
+                interest.marks.extend(dirs.iter().cloned());
             }
             interest.files.extend(files.iter().cloned());
             interest.watched.extend(dirs.iter().cloned());
@@ -1276,13 +1303,16 @@ fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, l
         row.withdraw();
     }
     let Some(changes) = changes else { return };
+    let is_unwanted = |path: &Path| path.parent().is_some_and(|dir| wanted.marks.contains(dir)) && !wanted.wants(path);
     for (from, to) in changes.moved {
         if wanted.wants_move(&from, &to) {
             let _ = actions.send(Action::PathMoved { from, to });
         }
     }
-    if !changes.touched.is_empty() {
-        let _ = actions.send(Action::FsChanged(changes.touched.into_iter().collect()));
+    // All that is in a folder is looked at, for the few names wanted of it.
+    let touched: Vec<(PathBuf, Touch)> = changes.touched.into_iter().filter(|(path, _)| !is_unwanted(path)).collect();
+    if !touched.is_empty() {
+        let _ = actions.send(Action::FsChanged(touched));
     }
 }
 
@@ -1353,6 +1383,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<(PathBuf, crate::state::filetree::Order)> = Vec::new();
+        let mut projects: Vec<(PathBuf, crate::syntax::Language)> = Vec::new();
         let mut within: Option<PathBuf> = None;
         // Dropped, which is the answer, once this burst is through.
         let mut quieted: Vec<Sender<()>> = Vec::new();
@@ -1407,13 +1438,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                         .collect();
                     let _ = actions.send(Action::NamesFound { view, from, found });
                 }
-                FsRequest::FindProject { path, language } => {
-                    let (root, set_up) = {
-                        let _turn = take(&turn);
-                        (super::project::of(&path, language), super::project::set_up_for(&path, language))
-                    };
-                    let _ = actions.send(Action::ProjectFound { path, language, root, set_up });
-                }
+                FsRequest::FindProject { path, language } => projects.push((path, language)),
                 _ => {}
             }
         }
@@ -1483,7 +1508,11 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             for (path, _) in &listings {
                 checker.catch_up(path);
             }
-            checker.want(&wanted.whole, &wanted.files);
+            let inside: HashSet<PathBuf> = projects.iter().flat_map(|(path, _)| super::project::inside(path)).collect();
+            for dir in &inside {
+                checker.catch_up(dir);
+            }
+            checker.want(&wanted.whole.union(&wanted.marks).cloned().collect(), &wanted.files);
             if look {
                 checker.hurry();
             }
@@ -1494,6 +1523,13 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 list_dir(&path, order)
             };
             let _ = actions.send(Action::DirListed { path, listing });
+        }
+        for (path, language) in projects {
+            let (root, set_up, inside) = {
+                let _turn = take(&turn);
+                (super::project::of(&path, language), super::project::set_up_for(&path, language), super::project::inside(&path))
+            };
+            let _ = actions.send(Action::ProjectFound { path, language, root, set_up, inside });
         }
         if let Some(root) = within {
             let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = {
@@ -3907,8 +3943,8 @@ mod tests {
             let (tree, tree_rx) = crossbeam_channel::unbounded();
             let (io, io_rx) = crossbeam_channel::unbounded();
             let turns = Turns::default();
-            let mut trees = Lanes::new("fs-tree", "Listing folders", actions.clone(), run_tree, turns.clone());
-            let mut ios = Lanes::new("fs-io", "Reading and saving files", actions, run_io, turns);
+            let mut trees = Lanes::new("fs-tree", doing_tree, actions.clone(), run_tree, turns.clone());
+            let mut ios = Lanes::new("fs-io", doing_io, actions, run_io, turns);
             trees.patience = Duration::from_millis(50);
             ios.patience = Duration::from_millis(50);
             let mounts = table.clone();
@@ -4009,7 +4045,7 @@ mod tests {
         }
         let (actions, rx) = crossbeam_channel::unbounded();
         let (tree, tree_rx) = crossbeam_channel::unbounded();
-        let trees = Lanes::new("fs-tree", "Listing folders", actions, told, Turns::default());
+        let trees = Lanes::new("fs-tree", doing_tree, actions, told, Turns::default());
         let table = "1 0 8:1 / / rw - ext4 a rw\n2 1 0:1 / /far rw - nfs4 b rw\n3 1 0:2 / /farther rw - fuse.sshfs c rw\n";
         std::thread::spawn(move || route_tree(tree_rx, trees, move || Disks::from_table(table)));
         let mut said = Vec::new();
@@ -5993,7 +6029,7 @@ mod resolve_tests {
             _ => None,
         }).flatten();
 
-        let mut lanes = Lanes::new("a disk", "Saving", actions.clone(), run_io, Turns::default());
+        let mut lanes = Lanes::new("a disk", |_, at| format!("Saving at {}", at.display()), actions.clone(), run_io, Turns::default());
         let text = Rope::from_str("text");
         lanes.send(folder.clone(), FsRequest::WriteFile { save: 1, path: under_a_file.clone(), text, encoding: None });
         let load = lanes.lanes[&folder].load.clone();
