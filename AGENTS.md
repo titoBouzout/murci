@@ -504,6 +504,11 @@ answers, and every colour function, are measured from Sublime
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
   globally or as root. `use` in `lsp.json` says which
   a language has, and `servers` there where one is that we do not know.
+- **A linter, or what else stands beside a language's server**: a row in `BESIDE`
+  there, with the files that say a project uses it. A file has several servers
+  (`Document::servers`), each a `Key`, and whatever is kept of one is kept by it.
+  A question goes to the first that says it answers (`put_to`), or to all where
+  the answers can be put together (`ASKED_OF_ALL`).
 - **Anything downloaded while Murci runs**: its address or package is an entry of
   `src/user/external.rs`, never a literal where it is used, so that a user can
   put it right when it moves. An install names it in braces: `{clangd}`.

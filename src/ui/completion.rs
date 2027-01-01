@@ -331,7 +331,7 @@ fn ask_about(session: &Session, ui: &egui::Ui, view: TabId, base: Id) -> Option<
     let index = session.picked().filter(|index| !session.described.contains_key(index))?;
     let id = base.with("rested");
     let now = ui.input(|i| i.time);
-    let row = (session.answer, index);
+    let row = (session.part_of(index)?.answer, index);
     let was = ui.data(|d| d.get_temp::<((u64, usize), f64, bool)>(id)).filter(|(was, ..)| *was == row);
     let (since, asked) = was.map_or((now, false), |(_, since, asked)| (since, asked));
     let due = since + ABOUT_REST - now;

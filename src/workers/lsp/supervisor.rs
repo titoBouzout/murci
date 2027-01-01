@@ -207,8 +207,7 @@ pub(super) struct Server {
     awaited: Option<Sender<()>>,
     /// Where its questions are listed, and as whose.
     actions: Sender<Action>,
-    language: Option<Language>,
-    root: Root,
+    key: Key,
     /// Notifications held back until `initialized` has been sent.
     queued: Vec<String>,
     /// Edits held back the same way — as edits, not as the message they would
@@ -391,7 +390,6 @@ pub(super) fn read_log(log: &Log) -> String {
 /// be described as splices: from there the batch is the text, whatever else
 /// arrives.
 pub(super) struct Batch {
-    key: Key,
     version: u64,
     text: Rope,
     changes: Option<Vec<Change>>,
@@ -482,7 +480,7 @@ pub(super) fn run(
     mut registry: Arc<Registry>,
 ) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
-    let mut pending: HashMap<PathBuf, Batch> = HashMap::new();
+    let mut pending: HashMap<Key, HashMap<PathBuf, Batch>> = HashMap::new();
     let mut tuning = Tuning::default();
     // When each server last died, and how many times in a row it has been
     // dying. One entry per language/root that has ever crashed, which is
@@ -536,16 +534,15 @@ pub(super) fn run(
                 let Ok(msg) = msg else { break };
                 // For a server on its way, or that is to be: held until it is
                 // there. Finding one and running it both wait on the disk.
-                let wanted = msg.addressed().and_then(|(language, root)| Some((registry.key(language, root.clone())?, language)));
-                if let Some((key, language)) = wanted {
+                if let Some(key) = msg.addressed().cloned() {
                     let starts = matches!(msg, LspMessage::DidOpen { .. } | LspMessage::Query { .. });
-                    if starts && !starting.contains_key(&key) && !servers.contains_key(&key) && !given_up(&crashes, &key) {
+                    let specs = registry.specs(&key.0);
+                    if let Some(first) = specs.first().filter(|_| starts && !starting.contains_key(&key) && !servers.contains_key(&key) && !given_up(&crashes, &key)) {
                         let attempt = numbers.next().unwrap_or_default();
-                        let specs = registry.specs(language).to_vec();
-                        registry.announce(&actions, &key, LspStatus::Starting(specs[0].name.clone()));
-                        let task = work(&specs[0].name, "starting", Some(language), &key.1).start(&actions);
+                        report(&actions, &key, LspStatus::Starting(first.name.clone()));
+                        let task = work(&first.name, "starting", &key).start(&actions);
                         starting.insert(key.clone(), Starting { attempt, task: Some(task), ..Default::default() });
-                        begin(key.clone(), attempt, specs, on_show.clone(), tuning.clone(), &self_tx);
+                        begin(key.clone(), attempt, specs.to_vec(), on_show.clone(), tuning.clone(), &self_tx);
                     }
                     if let Some(waits) = starting.get_mut(&key) {
                         waits.held.push((Instant::now(), msg));
@@ -588,19 +585,18 @@ pub(super) fn run(
                             // pointing at a killed server is the same silence,
                             // whichever of us was wrong about the root.
                             if had_files {
-                                registry.lost(&actions, &key, true);
+                                lose(&actions, &key, true);
                             }
                         }
                     }
 
-                    LspMessage::Server { op, language, root } => {
-                        let Some(key) = registry.key(language, root) else { continue };
+                    LspMessage::Server { op, to: key } => {
                         if op == ServerOp::Log {
                             let (server, log) = match logs.get(&key) {
                                 Some((command, log)) => (command.clone(), Some(log.read())),
-                                None => (registry.specs(language)[0].name.clone(), None),
+                                None => (registry.best(&key).to_string(), None),
                             };
-                            let _ = actions.send(Action::LspLog { server, language, root: key.1.clone(), log });
+                            let _ = actions.send(Action::LspLog { by: key, server, log });
                             continue;
                         }
                         let had_files = stop(&mut servers, &mut starting, &mut pending, &key, &actions);
@@ -611,26 +607,24 @@ pub(super) fn run(
                         // A restart says nothing here: the files it hands back
                         // start the replacement, and that says `Starting`.
                         if op == ServerOp::Stop {
-                            registry.announce(&actions, &key, LspStatus::Stopped);
+                            report(&actions, &key, LspStatus::Stopped);
                         }
-                        // A restart hands back every language it answers for,
-                        // with files or without: one whose server had given up
-                        // has files announced nowhere, waiting for exactly this.
+                        // With files or without: one that had given up has files
+                        // announced nowhere, waiting for exactly this.
                         if had_files || op == ServerOp::Restart {
-                            registry.lost(&actions, &key, op == ServerOp::Restart);
+                            lose(&actions, &key, op == ServerOp::Restart);
                         }
                     }
 
                     LspMessage::Release { servers: running, held } => {
-                        for (language, root) in running {
-                            let Some(key) = registry.key(language, root) else { continue };
+                        for key in running {
                             if let Some(server) = servers.get_mut(&key) {
                                 server.awaited = Some(held.clone());
                             }
                             let had_files = stop(&mut servers, &mut starting, &mut pending, &key, &actions);
-                            registry.announce(&actions, &key, LspStatus::Stopped);
+                            report(&actions, &key, LspStatus::Stopped);
                             if had_files {
-                                registry.lost(&actions, &key, false);
+                                lose(&actions, &key, false);
                             }
                         }
                     }
@@ -643,25 +637,21 @@ pub(super) fn run(
                         answer(&servers, asked, json!({ "applied": applied }));
                     }
 
-                    LspMessage::DidOpen { path, language, root, version, text } => {
+                    LspMessage::DidOpen { to: key, path, language, version, text } => {
                         // Whatever was in hand for this file described the
                         // conversation before this one: the server is about to
                         // be given the text itself.
-                        pending.remove(&path);
-                        let key = registry.key(language, root.clone());
+                        pending.entry(key.clone()).or_default().remove(&path);
                         // One lent it has what was on disk, and is no longer
                         // the one asked about it.
-                        for (_, other) in servers.iter_mut().filter(|(other, _)| Some(*other) != key.as_ref()) {
+                        for (_, other) in servers.iter_mut().filter(|(other, _)| **other != key) {
                             give_back(other, &path);
                         }
-                        let Some(server) = key.and_then(|key| servers.get_mut(&key)) else {
-                            if !registry.serves(language) {
-                                let _ = actions.send(Action::LspStatusChanged { language, root, status: LspStatus::NotConfigured });
-                            }
+                        let Some(server) = servers.get_mut(&key) else {
                             // Said, or it would be taken for announced: the
                             // edits after it would go to whatever server comes
                             // next, on top of what the disk holds.
-                            let _ = actions.send(Action::LspNotOpened(path));
+                            let _ = actions.send(Action::LspNotOpened { by: key, path });
                             continue;
                         };
                         // Closed first if it is open: held to answer a question,
@@ -677,12 +667,12 @@ pub(super) fn run(
                         pull(server, &path, tuning.timeout);
                     }
 
-                    LspMessage::DidChange { path, language, root, version, text, changes } => {
-                        let Some(key) = registry.key(language, root) else { continue };
-                        let batch = Batch { key, version, text, changes };
+                    LspMessage::DidChange { path, to, version, text, changes } => {
+                        let batch = Batch { version, text, changes };
+                        let pending = pending.entry(to).or_default();
                         match pending.get_mut(&path) {
-                            Some(held) if held.key == batch.key => held.take_in(batch),
-                            _ => drop(pending.insert(path, batch)),
+                            Some(held) => held.take_in(batch),
+                            None => drop(pending.insert(path, batch)),
                         }
                         // The first change of a batch decides when the batch
                         // goes; the ones after it ride along with it.
@@ -708,7 +698,7 @@ pub(super) fn run(
                         // What serves a language has changed: the one that did
                         // goes, for the files announced after this.
                         let before = std::mem::replace(&mut registry, now);
-                        let gone = |(id, _): &&Key| before.specs_of(id) != registry.specs_of(id);
+                        let gone = |(id, _): &&Key| before.specs(id) != registry.specs(id);
                         let gone: HashSet<Key> = servers.keys().chain(starting.keys()).chain(crashes.keys()).chain(logs.keys()).filter(gone).cloned().collect();
                         for key in gone {
                             stop(&mut servers, &mut starting, &mut pending, &key, &actions);
@@ -740,19 +730,15 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Query { request, kind, path, language, root, line, character, detail, patience } => {
+                    LspMessage::Query { request, kind, path, to: key, line, character, detail, patience } => {
                         // Whatever is queued for this server goes first: an
                         // answer about text it has not been told about yet is
                         // an answer about the wrong file.
-                        let key = registry.key(language, root.clone());
-                        if let Some(key) = &key {
-                            flush_server(&mut servers, &mut pending, key, tuning.timeout);
-                        }
-                        let given_up = key.as_ref().is_some_and(|key| given_up(&crashes, key));
-                        let Some((key, server)) = key.and_then(|key| Some((key.clone(), servers.get_mut(&key)?))) else {
-                            let why = match given_up {
+                        flush_server(&mut servers, &mut pending, &key, tuning.timeout);
+                        let Some(server) = servers.get_mut(&key) else {
+                            let why = match given_up(&crashes, &key) {
                                 true => "it keeps failing: restart it to try again".to_string(),
-                                false => format!("no server for {}", language.name()),
+                                false => format!("{} is not there", registry.best(&key)),
                             };
                             reply(&actions, request, LspReply::Failed(why));
                             continue;
@@ -805,8 +791,8 @@ pub(super) fn run(
                     // The rest of a row just accepted. Nothing is flushed
                     // first, which is the point: the row is about the text
                     // before the name went in.
-                    LspMessage::Resolve { request, kind, answer, index, path, language, root } => {
-                        let server = registry.key(language, root).and_then(|key| servers.get_mut(&key));
+                    LspMessage::Resolve { request, kind, answer, index, path, to } => {
+                        let server = servers.get_mut(&to);
                         let row = server.and_then(|server| {
                             let (_, raw) = server.completed.as_ref().filter(|(from, _)| *from == answer)?;
                             let row = completion_row(raw, index)?.to_owned();
@@ -837,18 +823,15 @@ pub(super) fn run(
                     // order: the edit first, then the command. So the edit
                     // goes back alone, and the command is asked for (`edited`)
                     // once it is made and the server has been told of it.
-                    LspMessage::Invoke { request, answer, index, edited, path, language, root, patience } => {
+                    LspMessage::Invoke { request, answer, index, edited, path, to: key, patience } => {
                         // Whatever is queued for this file goes first, for the
                         // reason a query does it: a command run against text
                         // the server has not been told about is a command run
                         // against the wrong file.
-                        let key = registry.key(language, root);
-                        if let Some(key) = &key {
-                            flush_server(&mut servers, &mut pending, key, tuning.timeout);
-                        }
+                        flush_server(&mut servers, &mut pending, &key, tuning.timeout);
                         // The list this number counts into is the one that is
                         // still on screen, or the number means something else.
-                        let offer = key.and_then(|key| servers.get_mut(&key)).and_then(|server| {
+                        let offer = servers.get_mut(&key).and_then(|server| {
                             let (_, items) = server.offered.as_ref().filter(|(from, _)| *from == answer)?;
                             let item = items.get(index)?.clone();
                             Some((server, item))
@@ -897,18 +880,18 @@ pub(super) fn run(
                     LspMessage::Created(paths) => tell_of(&mut servers, "didCreate", "workspace/didCreateFiles", &paths),
                     LspMessage::Deleted(paths) => tell_of(&mut servers, "didDelete", "workspace/didDeleteFiles", &paths),
 
-                    LspMessage::WillSave { path, language, root } => {
-                        flush_one(&mut servers, &mut pending, &path, tuning.timeout);
-                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)).filter(|server| server.initialized) {
+                    LspMessage::WillSave { path, to } => {
+                        flush_one(&mut servers, &mut pending, &to, &path, tuning.timeout);
+                        if let Some(server) = servers.get_mut(&to).filter(|server| server.initialized) {
                             notify(server, "textDocument/willSave", json!({ "textDocument": { "uri": file_uri(&path) }, "reason": SAVED_BY_HAND }));
                         }
                     }
 
-                    LspMessage::DidSave { path, language, root, text } => {
-                        flush_one(&mut servers, &mut pending, &path, tuning.timeout);
+                    LspMessage::DidSave { path, to, text } => {
+                        flush_one(&mut servers, &mut pending, &to, &path, tuning.timeout);
                         // One still starting has the edits to come, and reads
                         // the disk as it is when it does.
-                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)).filter(|server| server.initialized) {
+                        if let Some(server) = servers.get_mut(&to).filter(|server| server.initialized) {
                             if hears_of_saves(&server.caps) {
                                 let wanted = server.caps.pointer("/textDocumentSync/save/includeText") == Some(&Value::Bool(true));
                                 notify(server, "textDocument/didSave", Saved {
@@ -927,9 +910,11 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::DidClose { path, language, root } => {
-                        pending.remove(&path);
-                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
+                    LspMessage::DidClose { path, to } => {
+                        if let Some(pending) = pending.get_mut(&to) {
+                            pending.remove(&path);
+                        }
+                        if let Some(server) = servers.get_mut(&to) {
                             close(server, &path);
                             // Opened again, it is given another chance.
                             server.fatal.retain(|asked| asked.about != path);
@@ -970,7 +955,7 @@ pub(super) fn run(
                                         _ => "it is not installed".into(),
                                     }));
                                 }
-                                registry.announce(&actions, &key, status);
+                                report(&actions, &key, status);
                                 abandon(held, &actions, None);
                             }
                         }
@@ -1003,17 +988,13 @@ pub(super) fn run(
                             crashes.insert(key.clone(), Crashes { last: Instant::now(), strikes: MAX_CRASHES + 1, with: server.with.clone() });
                         }
                         end(&mut servers, &mut pending, &key, &actions, &why, false);
-                        registry.announce(&actions, &key, LspStatus::Failed(why));
-                        registry.lost(&actions, &key, false);
+                        report(&actions, &key, LspStatus::Failed(why));
+                        lose(&actions, &key, false);
                     }
 
                     LspMessage::Internal(key, _, Said::Initialized(Ok(caps))) => {
-                        // Every language this one answers for: what it can do
-                        // and the status below are the server's, and the editor
-                        // files both of them per language. And per project, two
-                        // of which can run two versions of a server.
                         if let Some(server) = servers.get_mut(&key) {
-                            tell_abilities(&actions, &registry, &key, &server.command, &caps);
+                            tell_abilities(&actions, &key, &server.command, &caps);
                             server.initialized = true;
                             server.starting = None;
                             server.on_its_way = None;
@@ -1045,7 +1026,7 @@ pub(super) fn run(
                             server.extend_waits();
                             release(server, &actions);
                             pull_all(server, tuning.timeout);
-                            registry.announce(&actions, &key, LspStatus::Running(server.command.clone()));
+                            report(&actions, &key, LspStatus::Running(server.command.clone()));
                             // Asked nothing until now, or given up on.
                             let _ = actions.send(Action::LspDecorationsStale);
                         }
@@ -1058,7 +1039,7 @@ pub(super) fn run(
                         }
                         let pulls = |caps: &Value| provides(caps, Ask::Pull, &Detail::None);
                         let newly = !pulls(&server.caps) && pulls(&caps);
-                        tell_abilities(&actions, &registry, &key, &server.command, &caps);
+                        tell_abilities(&actions, &key, &server.command, &caps);
                         server.caps = caps;
                         server.painted = None;
                         let _ = actions.send(Action::LspDecorationsStale);
@@ -1079,8 +1060,7 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Check { path, language, root, skip } => {
-                        let Some(key) = registry.key(language, root) else { continue };
+                    LspMessage::Check { path, to: key, skip } => {
                         // What it reads of the files being edited is what is on screen.
                         flush_server(&mut servers, &mut pending, &key, tuning.timeout);
                         if let Some(server) = servers.get_mut(&key).filter(|server| server.initialized) {
@@ -1090,8 +1070,8 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Uncheck { language, root } => {
-                        if let Some(server) = registry.key(language, root).and_then(|key| servers.get_mut(&key)) {
+                    LspMessage::Uncheck { to } => {
+                        if let Some(server) = servers.get_mut(&to) {
                             sweep::stop(server);
                         }
                     }
@@ -1231,7 +1211,7 @@ pub(super) fn run(
                         let Some(server) = servers.get_mut(&key) else { continue };
                         let dirty = server.looking.take() == Some(true);
                         if basis != server.basis {
-                            renew(&mut servers, &mut pending, &key, &registry, &actions);
+                            renew(&mut servers, &mut pending, &key, &actions);
                         } else if dirty {
                             look(server, &key, &registry, &self_tx);
                         }
@@ -1391,8 +1371,8 @@ pub(super) fn run(
                             _ => strike,
                         };
                         crashes.insert(key.clone(), Crashes { last: now, strikes, with });
-                        registry.announce(&actions, &key, LspStatus::Failed(why));
-                        registry.lost(&actions, &key, had_files && strikes <= MAX_CRASHES);
+                        report(&actions, &key, LspStatus::Failed(why));
+                        lose(&actions, &key, had_files && strikes <= MAX_CRASHES);
                         if let Some(asked) = over.filter(Asked::is_all_of_its_kind) {
                             let file = asked.about.file_name().unwrap_or_default().to_string_lossy();
                             let text = format!("{command} died working on the {} of {file}: they are off there until the file is opened again or the server restarted", asked.kind.label());
@@ -1403,10 +1383,11 @@ pub(super) fn run(
             }
             recv(flush) -> _ => {
                 due = None;
-                let paths: Vec<PathBuf> = pending.keys().cloned().collect();
-                for path in paths {
-                    flush_one(&mut servers, &mut pending, &path, tuning.timeout);
+                let keys: Vec<Key> = pending.keys().cloned().collect();
+                for key in keys {
+                    flush_server(&mut servers, &mut pending, &key, tuning.timeout);
                 }
+                pending.clear();
             }
             // Questions that have gone unanswered long enough to say so. A
             // server that answers nothing and dies of nothing is the one
@@ -1533,12 +1514,12 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path, timeout: Option<Duration>) {
-    let Some(batch) = pending.remove(path) else { return };
+pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>, key: &Key, path: &Path, timeout: Option<Duration>) {
+    let Some(batch) = pending.get_mut(key).and_then(|pending| pending.remove(path)) else { return };
     // Nothing for a file it was never given: a change that crossed the news of
     // a crash is for the server that went. Nor for one read off the disk to
     // answer a question, which is not the text the change was made to.
-    if let Some(server) = servers.get_mut(&batch.key).filter(|server| server.is_edited(path)) {
+    if let Some(server) = servers.get_mut(key).filter(|server| server.is_edited(path)) {
         server.open.insert(path.to_path_buf(), batch.version);
         send_change(server, path, batch);
         pull(server, path, timeout);
@@ -1561,10 +1542,10 @@ fn answer(servers: &HashMap<Key, Server>, asked: ServerQuestion, result: Value) 
 
 /// Every change one server has not been told of: a question may be about any
 /// file it has, a rename most of all.
-fn flush_server(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, key: &Key, timeout: Option<Duration>) {
-    let paths: Vec<PathBuf> = pending.iter().filter(|(_, batch)| batch.key == *key).map(|(path, _)| path.clone()).collect();
+fn flush_server(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>, key: &Key, timeout: Option<Duration>) {
+    let paths: Vec<PathBuf> = pending.get(key).into_iter().flat_map(HashMap::keys).cloned().collect();
     for path in paths {
-        flush_one(servers, pending, &path, timeout);
+        flush_one(servers, pending, key, &path, timeout);
     }
 }
 
@@ -1739,7 +1720,7 @@ pub(super) fn ask(
     let message = Question { jsonrpc: "2.0", id, method: kind.method(&detail), params };
     let Some(body) = written(&message) else { return true };
     let task = (kind != Ask::Check).then(|| {
-        let mut work = work(&server.command, kind.label(), server.language, &server.root);
+        let mut work = work(&server.command, kind.label(), &server.key);
         if !kind.is_own() {
             let calls_off = server.actions.clone();
             work = work.stopped_by(move || {
@@ -1818,11 +1799,19 @@ fn list_lenses(server: &mut Server, actions: &Sender<Action>) {
     reply(actions, lenses.request, some(rows, LspReply::Actions));
 }
 
-fn tell_abilities(actions: &Sender<Action>, registry: &Registry, key: &Key, command: &str, caps: &Value) {
-    let able = Arc::new(Abilities { check: sweep::way(command, caps).is_some(), ..abilities_of(caps) });
-    for language in registry.languages(&key.0) {
-        let _ = actions.send(Action::LspAble { language, root: key.1.clone(), able: Arc::clone(&able) });
-    }
+fn tell_abilities(actions: &Sender<Action>, key: &Key, command: &str, caps: &Value) {
+    let able = Abilities { check: sweep::way(command, caps).is_some(), ..abilities_of(caps) };
+    let _ = actions.send(Action::LspAble { by: key.clone(), able: Arc::new(able) });
+}
+
+/// What a server is doing now.
+fn report(actions: &Sender<Action>, key: &Key, status: LspStatus) {
+    let _ = actions.send(Action::LspStatusChanged { by: key.clone(), status });
+}
+
+/// A server is gone: `reopen` has its files announced again.
+fn lose(actions: &Sender<Action>, key: &Key, reopen: bool) {
+    let _ = actions.send(Action::LspServerLost { by: key.clone(), reopen });
 }
 
 /// `TextDocumentSaveReason.Manual`.
@@ -2257,7 +2246,7 @@ pub(super) fn borrow(server: &mut Server, key: &Key, path: &Path, read: u64, sup
     let told = move |path, text| LspMessage::Internal(key, pid, Said::Read { path, read, text });
     let unread = told.clone()(at.clone(), None);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let task = work(&server.command, &format!("reading {name}"), server.language, &server.root).start(&server.actions);
+    let task = work(&server.command, &format!("reading {name}"), &server.key).start(&server.actions);
     let reader = std::thread::Builder::new().name("lsp-lend".into()).spawn(move || {
         let _task = task;
         // A plain file, and its size first: what a name leads to may be a disk
@@ -2385,7 +2374,7 @@ const STOPPED: &str = "the language server was stopped";
 fn stop(
     servers: &mut HashMap<Key, Server>,
     starting: &mut HashMap<Key, Starting>,
-    pending: &mut HashMap<PathBuf, Batch>,
+    pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>,
     key: &Key,
     actions: &Sender<Action>,
 ) -> bool {
@@ -2401,8 +2390,8 @@ fn stop(
 }
 
 /// Retire a server, and drop the edits that were on their way to it.
-fn end(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, key: &Key, actions: &Sender<Action>, why: &str, polite: bool) -> bool {
-    pending.retain(|_, batch| batch.key != *key);
+fn end(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>, key: &Key, actions: &Sender<Action>, why: &str, polite: bool) -> bool {
+    pending.remove(key);
     servers.remove(key).is_some_and(|server| retire(server, actions, why, polite))
 }
 
@@ -2420,20 +2409,20 @@ fn abandon(held: Vec<(Instant, LspMessage)>, actions: &Sender<Action>, why: Opti
     }
     for (_, message) in held {
         let _ = actions.send(match message {
-            LspMessage::Query { request, language, .. } => {
-                let why = why.map_or_else(|| format!("no server for {}", language.name()), str::to_string);
+            LspMessage::Query { request, to, .. } => {
+                let why = why.map_or_else(|| format!("{} is not there", to.0), str::to_string);
                 Action::LspReply { request, reply: LspReply::Failed(why) }
             }
-            LspMessage::DidOpen { path, .. } if open.remove(&path) => Action::LspNotOpened(path),
+            LspMessage::DidOpen { to, path, .. } if open.remove(&path) => Action::LspNotOpened { by: to, path },
             _ => continue,
         });
     }
 }
 
 /// Start a server again, for its files to be announced to.
-fn renew(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, key: &Key, registry: &Registry, actions: &Sender<Action>) {
+fn renew(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>, key: &Key, actions: &Sender<Action>) {
     end(servers, pending, key, actions, "the language server was started again", true);
-    registry.lost(actions, key, true);
+    lose(actions, key, true);
 }
 
 /// Have a server take in what may have changed on disk where nobody watched,
@@ -2453,7 +2442,7 @@ fn catch_up(servers: &mut HashMap<Key, Server>, key: &Key, registry: &Registry, 
 /// See what would be started for a project now, where that depends on what is
 /// installed in it. Off this thread: it asks the disk.
 fn look(server: &mut Server, key: &Key, registry: &Registry, self_tx: &Sender<LspMessage>) {
-    let specs = registry.specs_of(&key.0);
+    let specs = registry.specs(&key.0);
     if !is_of_its_project(specs) {
         return;
     }
@@ -2462,7 +2451,7 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, self_tx: &Sender<Ls
         return;
     }
     let (specs, key, pid, tx, known) = (specs.to_vec(), key.clone(), server.pid(), self_tx.clone(), server.basis.clone());
-    let task = work(&server.command, "looking at what the project has installed", server.language, &server.root).start(&server.actions);
+    let task = work(&server.command, "looking at what the project has installed", &server.key).start(&server.actions);
     let looked = std::thread::Builder::new().name("lsp-look".into()).spawn(move || {
         let _task = task;
         let now = || basis(&specs, key.1.as_deref(), crate::user::servers_dir().as_deref());
@@ -2490,7 +2479,7 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, self_tx: &Sender<Ls
 /// The ones given up on are tried again where something was changed about them.
 fn resettle(
     servers: &mut HashMap<Key, Server>,
-    pending: &mut HashMap<PathBuf, Batch>,
+    pending: &mut HashMap<Key, HashMap<PathBuf, Batch>>,
     crashes: &HashMap<Key, Crashes>,
     registry: &Registry,
     tuning: &Tuning,
@@ -2500,16 +2489,14 @@ fn resettle(
     let starts = |with: &Tuning, name: &str| with.starts(name, tuning);
     let changed: Vec<Key> = servers.iter().filter(|(_, server)| !starts(&server.with, &server.command)).map(|(key, _)| key.clone()).collect();
     for key in changed {
-        renew(servers, pending, &key, registry, actions);
+        renew(servers, pending, &key, actions);
     }
-    let tried: Vec<(Key, Language)> = crashes
+    let tried = crashes
         .iter()
         .filter(|(key, _)| !servers.contains_key(*key))
-        .filter(|(key, crashes)| registry.specs_of(&key.0).iter().any(|spec| !starts(&crashes.with, &spec.name)))
-        .filter_map(|(key, _)| Some((key.clone(), registry.languages(&key.0).next()?)))
-        .collect();
-    for (key, language) in tried {
-        let _ = self_tx.send(LspMessage::Server { op: ServerOp::Restart, language, root: key.1 });
+        .filter(|(key, crashes)| registry.specs(&key.0).iter().any(|spec| !starts(&crashes.with, &spec.name)));
+    for (key, _) in tried {
+        let _ = self_tx.send(LspMessage::Server { op: ServerOp::Restart, to: key.clone() });
     }
 }
 
@@ -2547,14 +2534,14 @@ pub(super) fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<Pa
 impl LspMessage {
     /// Which server a message waits for, where it is for the one of a file.
     /// What an earlier process listed is nothing one on its way can act on.
-    fn addressed(&self) -> Option<(Language, &Root)> {
+    fn addressed(&self) -> Option<&Key> {
         match self {
-            LspMessage::DidOpen { language, root, .. }
-            | LspMessage::DidChange { language, root, .. }
-            | LspMessage::WillSave { language, root, .. }
-            | LspMessage::DidSave { language, root, .. }
-            | LspMessage::DidClose { language, root, .. }
-            | LspMessage::Query { language, root, .. } => Some((*language, root)),
+            LspMessage::DidOpen { to, .. }
+            | LspMessage::DidChange { to, .. }
+            | LspMessage::WillSave { to, .. }
+            | LspMessage::DidSave { to, .. }
+            | LspMessage::DidClose { to, .. }
+            | LspMessage::Query { to, .. } => Some(to),
             _ => None,
         }
     }
@@ -2900,7 +2887,7 @@ fn welcome(
     let root = key.1.as_deref();
     // Said when it was asked for, by the name of the first to be tried.
     if registry.best(key) != spec_command {
-        registry.announce(actions, key, LspStatus::Starting(spec_command.clone()));
+        report(actions, key, LspStatus::Starting(spec_command.clone()));
     }
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         reap(child, false, None);
@@ -2956,7 +2943,6 @@ fn welcome(
     let ears = Ears {
         key: key.clone(),
         command: spec_command.clone(),
-        language: registry.languages(&key.0).next(),
         pid,
         supervisor: self_tx.clone(),
         actions: actions.clone(),
@@ -3006,8 +2992,7 @@ fn welcome(
             on_its_way: None,
             awaited: None,
             actions: actions.clone(),
-            language: registry.languages(&key.0).next(),
-            root: key.1.clone(),
+            key: key.clone(),
             queued: Vec::new(),
             held: HashMap::new(),
             queued_queries: Vec::new(),
@@ -3094,7 +3079,7 @@ mod tests {
     #[test]
     fn the_server_offered_is_one_this_machine_can_install() {
         let registry = Registry::default();
-        let python = registry.specs(crate::syntax::Language::Python);
+        let python = registry.specs(&registry.key(crate::syntax::Language::Python, None).expect("a server").0);
         let with = |tools: &[&str]| offer(python, |program| tools.contains(&program));
         assert_eq!(with(&["npm", "python3"]).as_deref(), Some("pyright-langserver"));
         assert_eq!(with(&["python3"]).as_deref(), Some("basedpyright-langserver"));

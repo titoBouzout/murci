@@ -236,14 +236,11 @@ pub(super) fn begin(server: &mut Server, key: &Key, wanted: Wanted, supervisor: 
         return say(Checking::Handed);
     }
     say(Checking::Began);
-    let mut work = Work::new(format!("Checking all of {}", root.file_name().unwrap_or_default().to_string_lossy()));
-    if let Some(&language) = languages.first() {
-        let (supervisor, root) = (supervisor.clone(), key.1.clone());
-        work = work.stopped_by(move || {
-            // Nobody left to tell: the editor is going.
-            let _ = supervisor.send(LspMessage::Uncheck { language, root: root.clone() });
-        });
-    }
+    let (stops, to) = (supervisor.clone(), key.clone());
+    let work = Work::new(format!("Checking all of {}", root.file_name().unwrap_or_default().to_string_lossy())).stopped_by(move || {
+        // Nobody left to tell: the editor is going.
+        let _ = stops.send(LspMessage::Uncheck { to: to.clone() });
+    });
     let is_over = Arc::new(AtomicBool::new(false));
     server.sweep = Some(Sweep {
         run,

@@ -905,6 +905,15 @@ pub(super) fn abilities_of(caps: &Value) -> Abilities {
                 kind => !provides(caps, kind, &Detail::None),
             })
             .collect(),
+        answers: super::ASKABLE
+            .into_iter()
+            .filter(|&kind| match kind {
+                Ask::Naming => says("/renameProvider"),
+                Ask::Tokens => says("/semanticTokensProvider"),
+                kind if kind.only().is_some() => offers(kind),
+                kind => provider_of(kind.method(&Detail::None)).is_some_and(|at| says(&format!("/{}", at.join("/")))),
+            })
+            .collect(),
         // Which server it is says this as well (`sweep::way`).
         check: false,
     }
@@ -1131,6 +1140,7 @@ pub(super) fn diagnostics_of(raw: &[Value]) -> Vec<Diagnostic> {
                 item.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(tag)))
             };
             Some(Diagnostic {
+                by: Default::default(),
                 said: Default::default(),
                 line: span.line,
                 start_u16: span.character,

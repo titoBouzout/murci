@@ -1985,10 +1985,8 @@ impl AppState {
                             // worth trimming on the next save are the lines
                             // typed in from here.
                             doc.touched.saved();
-                            let language = doc.language;
-                            let root = doc.lsp_root.clone();
-                            if doc.lsp_open {
-                                w.lsp.did_save(path.clone(), language, root, doc.text.clone());
+                            for by in &doc.servers {
+                                w.lsp.did_save(path.clone(), by.clone(), doc.text.clone());
                             }
                         }
                 self.config_touched(&path, w);
@@ -2077,8 +2075,9 @@ impl AppState {
                     .collect();
                 // Nobody says anything more of a file only looked at once.
                 for path in &paths {
-                    if self.elsewhere.get(path).is_some_and(|(by, _)| self.checked.contains_key(by)) {
-                        self.elsewhere.remove(path);
+                    let checked: Vec<Key> = self.elsewhere.get(path).into_iter().flat_map(|said| said.keys()).filter(|by| self.checked.contains_key(by)).cloned().collect();
+                    for by in &checked {
+                        self.take_back(path, by);
                     }
                 }
                 self.projects_touched(&paths, w);

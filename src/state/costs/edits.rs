@@ -18,7 +18,7 @@ fn what_many_edits_cost() {
                 .map(|_| {
                     let mut doc = Document::new(None, before.clone());
                     // As with a server listening, which is told of each change.
-                    doc.lsp_open = true;
+                    doc.told();
                     let start = Instant::now();
                     edit(&mut doc);
                     start.elapsed()

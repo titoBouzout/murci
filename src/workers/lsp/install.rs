@@ -1,6 +1,7 @@
 //! How a server is installed into the editor's own folder.
 
 use super::*;
+use std::collections::HashSet;
 use crate::syntax::Language;
 use crate::user::external::External;
 use crate::disk::{clear, swap};
@@ -80,21 +81,27 @@ impl Plan {
         self.folder.is_some() || said.any(|word| word.contains(&*root))
     }
 
-    /// Every language this install brings a server for: that of
-    /// `typescript-language-server` is JavaScript's, TypeScript's and TSX's,
-    /// and one package has the servers of HTML, CSS and JSON.
-    pub fn languages(&self) -> Vec<Language> {
-        let all = || Language::ALL.iter().copied();
-        let Some(this) = all().flat_map(installable).find(|known| known.command == self.command) else {
-            return Vec::new();
+    /// Every server this install brings: one package has those of HTML, CSS
+    /// and JSON.
+    pub fn servers(&self) -> HashSet<&'static str> {
+        let all = || Language::ALL.iter().flat_map(|language| installable(*language));
+        let Some(this) = all().find(|known| known.command == self.command) else {
+            return HashSet::new();
         };
-        all().filter(|language| installable(*language).any(|known| known.install == this.install)).collect()
+        all().filter(|known| known.install == this.install).map(|known| known.command).collect()
+    }
+
+    /// Every language they are for: that of `typescript-language-server` is
+    /// JavaScript's, TypeScript's and TSX's.
+    pub fn languages(&self) -> Vec<Language> {
+        let servers = self.servers();
+        Language::ALL.iter().copied().filter(|language| installable(*language).any(|known| servers.contains(known.command))).collect()
     }
 }
 
 /// The candidates for a language that we can actually install, best first.
 pub fn installable(language: Language) -> impl Iterator<Item = &'static Known> {
-    candidates(language).iter().filter(|known| !known.install.is_empty())
+    known_for(language).filter(|known| !known.install.is_empty())
 }
 
 /// Every candidate for a language that we can actually install, expanded, in

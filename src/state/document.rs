@@ -2,6 +2,7 @@
 //! a rope splice is sub-microsecond, and routing keystrokes through a worker
 //! would only add latency.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ropey::Rope;
@@ -10,6 +11,7 @@ use super::derived::Derived;
 use super::history::{Carets, History, Transaction};
 use crate::syntax::Language;
 use crate::user::settings::SyntaxIndent;
+use crate::workers::lsp::{Key, Root, ServerId};
 
 slotmap::new_key_type! {
     pub struct DocId;
@@ -624,6 +626,8 @@ pub struct Diagnostic {
     pub deprecated: bool,
     /// Other places this is about, and what each has to do with it.
     pub related: Vec<(crate::workers::lsp::Loc, String)>,
+    /// Whose word it is, and how it came.
+    pub by: ServerId,
     pub said: Channel,
 }
 
@@ -727,7 +731,7 @@ impl Ends {
 
 /// How a server came to say something: a file's complaints arrive unasked, as
 /// answers, or both, and each way replaces only what it said before.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Channel {
     #[default]
     Pushed,
@@ -1005,8 +1009,8 @@ pub struct Document {
     pub language: Language,
 
     pub highlights: super::highlights::Highlights,
-    /// The version each [`Channel`] last spoke about.
-    diagnosed: [Option<u64>; 2],
+    /// The version each server last spoke about, by each [`Channel`].
+    diagnosed: HashMap<(ServerId, Channel), u64>,
     /// What the language server has complained about, **sorted by line** and
     /// then by column and severity — `workers::lsp::parse_diagnostics` sorts
     /// before sending, and everything here relies on it: the gutter marks are
@@ -1073,15 +1077,11 @@ pub struct Document {
     /// the most specific thing anyone has said about this file — and `None` is
     /// the ordinary case of nobody having said anything.
     pub syntax_choice: Option<std::sync::Arc<str>>,
-    /// Registered with the language server.
-    pub lsp_open: bool,
-    /// Which server it was registered *with*: the project root it was found
-    /// under when it was announced. Servers are one per language per root — two
-    /// windows on two projects are two servers — and a document keeps talking
-    /// to the one it was opened on, so that a `didChange` can never land on a
-    /// server that never heard of the file. `None` is a file under no root at
-    /// all, which is a server of its own.
-    pub lsp_root: Option<std::path::PathBuf>,
+    /// The language servers that were told of it, in the order they are asked:
+    /// decided when it is announced, and what it goes on talking to, so that a
+    /// `didChange` can never land on a server that never heard of the file. All
+    /// of one project.
+    pub servers: Vec<Key>,
     /// The block of code in this Markdown file last asked about.
     pub embedded: Option<Embedded>,
     /// Edited since the last `didChange` was sent.
@@ -1196,7 +1196,7 @@ pub struct Document {
     /// The language server whose log this is — its name, and a language and
     /// project that reach it — so reading the log again lands here, and a
     /// reload reads it again.
-    pub server_log: Option<(String, crate::syntax::Language, crate::workers::lsp::Root)>,
+    pub server_log: Option<(String, Key)>,
     /// The commit this buffer is the message for.
     ///
     /// A commit message is a subject, a blank line and prose, so it is written
@@ -1246,7 +1246,7 @@ impl Document {
             encoding: None,
             language,
             highlights: Default::default(),
-            diagnosed: [None; 2],
+            diagnosed: HashMap::new(),
             diagnostics: Derived::default(),
             corrections: Derived::default(),
             outline: None,
@@ -1259,8 +1259,7 @@ impl Document {
             syntax: None,
             syntax_choice: None,
             chosen: Chosen::default(),
-            lsp_open: false,
-            lsp_root: None,
+            servers: Vec::new(),
             embedded: None,
             lsp_dirty: false,
             lsp_changes: Vec::new(),
@@ -1619,29 +1618,68 @@ impl Document {
         self.text.char_to_line(char_idx.min(self.len_chars()))
     }
 
-    /// Whether this server is the one this document was announced to.
-    pub fn is_served_by(&self, by: &crate::workers::lsp::Key, servers: &crate::workers::lsp::Registry) -> bool {
-        self.lsp_open && servers.key(self.language, self.lsp_root.clone()).as_ref() == Some(by)
+    /// As announced to the main server of its language, in a project.
+    #[cfg(test)]
+    pub fn told_in(&mut self, root: Root) {
+        let by = crate::workers::lsp::Registry::default().key(self.language, root.clone());
+        self.servers = vec![by.unwrap_or(("nobody".into(), root))];
     }
 
-    /// No server has this document any more: where the one that had it was.
-    pub fn unannounced(&mut self) -> crate::workers::lsp::Root {
-        self.lsp_open = false;
-        self.lsp_root.take()
+    /// The same, where it already was.
+    #[cfg(test)]
+    pub fn told(&mut self) {
+        self.told_in(self.lsp_root());
     }
 
-    /// Take this document off the server it was announced to, along with what
-    /// that server said about it.
+    /// Whether any server was told of it.
+    pub fn lsp_open(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
+    /// The project its servers are of, where it has any.
+    pub fn lsp_root(&self) -> Root {
+        self.servers.first()?.1.clone()
+    }
+
+    /// Whether this server is one this document was announced to.
+    pub fn is_served_by(&self, by: &Key) -> bool {
+        self.servers.contains(by)
+    }
+
+    /// A server does not have this document any more, and what it said about it
+    /// goes. Whether it had.
+    pub fn unannounced(&mut self, by: &Key) -> bool {
+        let had = self.is_served_by(by);
+        self.servers.retain(|server| server != by);
+        if had {
+            self.diagnosed.retain(|(server, _), _| *server != by.0);
+            if let Some(items) = self.diagnostics.get().filter(|items| items.iter().any(|item| item.by == by.0)) {
+                let rest: Vec<Diagnostic> = items.iter().filter(|item| item.by != by.0).cloned().collect();
+                self.diagnostics.accept(self.version, rest.into());
+            }
+        }
+        if self.servers.is_empty() {
+            self.forget_diagnostics();
+        }
+        had
+    }
+
+    /// Take this document off one of the servers it was announced to.
+    pub fn leave(&mut self, by: &Key, w: &crate::workers::Workers) {
+        if self.unannounced(by)
+            && let Some(path) = self.path.clone()
+        {
+            w.lsp.did_close(path, by.clone());
+        }
+    }
+
+    /// Take this document off the servers it was announced to, along with what
+    /// they said about it.
     pub fn withdraw(&mut self, w: &crate::workers::Workers) {
         self.withdraw_embedded(w);
-        if !self.lsp_open {
-            return;
+        for by in self.servers.clone() {
+            self.leave(&by, w);
         }
-        let root = self.unannounced();
-        if let Some(path) = self.path.clone() {
-            w.lsp.did_close(path, self.language, root);
-        }
-        self.forget_diagnostics();
     }
 
     /// Whether text in this language could only be a block of code in this file.
@@ -1651,7 +1689,7 @@ impl Document {
 
     /// Whether a server has the text as it is here, all of it or a block.
     pub fn is_told(&self) -> bool {
-        self.lsp_open || self.embedded.is_some()
+        self.lsp_open() || self.embedded.is_some()
     }
 
     /// What the block of code asked about is called at its server: a file beside
@@ -1665,9 +1703,9 @@ impl Document {
 
     /// Tell a server of the block of code about to be asked about, as it is now.
     /// Whether it had to be announced.
-    pub fn tell_embedded(&mut self, block: crate::syntax::embed::Block, root: crate::workers::lsp::Root, w: &crate::workers::Workers) -> bool {
+    pub fn tell_embedded(&mut self, block: crate::syntax::embed::Block, by: Key, w: &crate::workers::Workers) -> bool {
         let crate::syntax::embed::Block { language, lines, beside } = block;
-        if self.embedded.as_ref().is_some_and(|told| told.language != language || told.root != root) {
+        if self.embedded.as_ref().is_some_and(|told| told.language != language || told.by != by) {
             self.withdraw_embedded(w);
         }
         let before = self.embedded.take();
@@ -1690,11 +1728,11 @@ impl Document {
             }
             Rope::from_str(&text)
         });
-        self.embedded = Some(Embedded { language, root: root.clone(), lines, beside, version: self.version, sent });
+        self.embedded = Some(Embedded { language, by: by.clone(), lines, beside, version: self.version, sent });
         if let (Some(text), Some(path)) = (text, self.embedded_path()) {
             match before.is_some() {
-                true => w.lsp.did_change(path, language, root, sent, text, None),
-                false => w.lsp.did_open(path, language, root, sent, text),
+                true => w.lsp.did_change(path, by, sent, text, None),
+                false => w.lsp.did_open(by, path, language, sent, text),
             }
         }
         before.is_none()
@@ -1703,14 +1741,14 @@ impl Document {
     pub fn withdraw_embedded(&mut self, w: &crate::workers::Workers) {
         let path = self.embedded_path();
         if let (Some(path), Some(told)) = (path, self.embedded.take()) {
-            w.lsp.did_close(path, told.language, told.root);
+            w.lsp.did_close(path, told.by);
         }
     }
 
     /// What was said about this file goes with whoever said it. Nothing said,
     /// which is not "no errors".
     pub fn forget_diagnostics(&mut self) {
-        self.diagnosed = [None; 2];
+        self.diagnosed.clear();
         self.diagnostics.clear();
     }
 
@@ -2025,25 +2063,25 @@ impl Document {
     /// it answers a pause behind the typing, and a line added since would leave
     /// every mark under it a line too high.
     ///
-    /// Beside what it said the other way, which has moved with the text since
-    /// and is not said again.
-    pub fn accept_diagnostics(&mut self, version: u64, said: Channel, items: Vec<Diagnostic>) {
-        let last = &mut self.diagnosed[said as usize];
-        if last.is_some_and(|last| last > version) {
+    /// Beside what it said the other way and what the others did, which has
+    /// moved with the text since and is not said again.
+    pub fn accept_diagnostics(&mut self, by: &ServerId, version: u64, said: Channel, items: Vec<Diagnostic>) {
+        let last = self.diagnosed.entry((by.clone(), said)).or_insert(version);
+        if *last > version {
             return;
         }
-        *last = Some(version);
+        *last = version;
         let mut items = Diagnostics::from(items);
         let since = self.shifts.iter().filter(|(at, _)| *at > version);
         // All of them or none: one missing is a place nobody can work out.
         if version < self.version && since.clone().count() as u64 == self.version - version {
             since.for_each(|(_, shift)| items.shift(shift));
         }
-        let kept = self.diagnostics.get().into_iter().flat_map(|held| held.iter()).filter(|item| item.said != said);
+        let kept = self.diagnostics.get().into_iter().flat_map(|held| held.iter()).filter(|item| (&item.by, item.said) != (by, said));
         let mut all: Vec<Diagnostic> =
-            items.items.into_iter().map(|item| Diagnostic { said, ..item }).chain(kept.cloned()).collect();
+            items.items.into_iter().map(|item| Diagnostic { said, by: by.clone(), ..item }).chain(kept.cloned()).collect();
         all.sort_by_key(|item| (item.line, item.start_u16, item.severity));
-        // Told apart by channel already, and never behind what is held.
+        // Told apart by server and channel already, and never behind what is held.
         self.diagnostics.accept(self.version, all.into());
     }
 
@@ -2065,7 +2103,7 @@ impl Document {
         // From the character before, which may be a CR the first of them joins
         // to its LF, or parts from it.
         let from = first.old.saturating_sub(1);
-        if self.lsp_open {
+        if self.lsp_open() {
             let ((line, start_u16), (end_line, end_u16)) = asked;
             let text = self.text.slice(first.new..new_end).to_string();
             let change = Change { line, start_u16, end_line, end_u16, text };
@@ -2152,7 +2190,7 @@ impl Document {
         // server has been told about: a scratch buffer recording changes
         // nobody will ever be sent is a growing list for nothing.
         let is_corrected = self.corrections.get().is_some_and(|items| !items.is_empty());
-        if self.lsp_open || is_corrected {
+        if self.lsp_open() || is_corrected {
             let (start_line, start_u16) = self.lsp_position(start);
             let (end_line, end_u16) = self.lsp_position(old_end);
             let change = Change {
@@ -2163,7 +2201,7 @@ impl Document {
                 text: edit.inserted.clone(),
             };
             let shift = Shift::of(&change);
-            if self.lsp_open {
+            if self.lsp_open() {
                 self.changed(change, shift);
                 if let Some(items) = self.diagnostics.get_mut() {
                     items.shift(&shift);
@@ -2361,7 +2399,7 @@ impl Splices {
 #[derive(Debug)]
 pub struct Embedded {
     pub language: Language,
-    pub root: crate::workers::lsp::Root,
+    pub by: Key,
     pub lines: std::ops::Range<usize>,
     /// The others it was told of with it.
     beside: Vec<std::ops::Range<usize>>,
@@ -2456,7 +2494,7 @@ mod tests {
             }
             let new = |saved: bool| {
                 let mut doc = Document::new(None, was.clone());
-                doc.lsp_open = true;
+                doc.told();
                 doc.dirty = crate::workers::highlight::Dirty::CLEAN;
                 if saved {
                     doc.touched.saved();
@@ -2569,6 +2607,7 @@ mod tests {
     #[test]
     fn marks_follow_the_text_they_are_about() {
         let mark = |line, from, to| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line,
             start_u16: from,
@@ -2583,10 +2622,10 @@ mod tests {
             page: None,
         };
         let mut d = Document::new(Some("/tmp/marks.rs".into()), Rope::from_str("one\ntwo bad\nbad\n"));
-        d.lsp_open = true;
+        d.told();
         let asked = d.version;
         let said = vec![mark(1, 4, 7), mark(2, 0, 3)];
-        d.accept_diagnostics(asked, Channel::Pushed, said.clone());
+        d.accept_diagnostics(&"said".into(), asked, Channel::Pushed, said.clone());
         let at = |d: &Document| -> Vec<_> {
             d.diagnostics.get().unwrap().iter().map(|m| (m.line, m.start_u16, m.end_line, m.end_u16)).collect()
         };
@@ -2595,18 +2634,18 @@ mod tests {
         d.apply_edit(&Edit { start: 9, removed: String::new(), inserted: "a𝄞".into() });
         let now = vec![(2, 7, 2, 10), (3, 0, 3, 3)];
         assert_eq!(at(&d), now);
-        d.accept_diagnostics(asked, Channel::Pushed, said);
+        d.accept_diagnostics(&"said".into(), asked, Channel::Pushed, said);
         assert_eq!(at(&d), now, "the same of an answer that comes late");
         // What is said the other way is beside it, moves none of it, and is not
         // what a push from before it is measured against.
-        d.accept_diagnostics(d.version, Channel::Pulled, vec![mark(0, 0, 1)]);
+        d.accept_diagnostics(&"said".into(), d.version, Channel::Pulled, vec![mark(0, 0, 1)]);
         assert_eq!(at(&d), [vec![(0, 0, 0, 1)], now.clone()].concat());
-        d.accept_diagnostics(asked + 1, Channel::Pushed, Vec::new());
+        d.accept_diagnostics(&"said".into(), asked + 1, Channel::Pushed, Vec::new());
         assert_eq!(at(&d), [(0, 0, 0, 1)]);
-        d.accept_diagnostics(asked, Channel::Pushed, vec![mark(1, 4, 7)]);
+        d.accept_diagnostics(&"said".into(), asked, Channel::Pushed, vec![mark(1, 4, 7)]);
         assert_eq!(at(&d), [(0, 0, 0, 1)], "older than the last push");
-        d.accept_diagnostics(d.version, Channel::Pulled, Vec::new());
-        d.accept_diagnostics(asked + 1, Channel::Pushed, vec![mark(2, 4, 7), mark(3, 0, 3)]);
+        d.accept_diagnostics(&"said".into(), d.version, Channel::Pulled, Vec::new());
+        d.accept_diagnostics(&"said".into(), asked + 1, Channel::Pushed, vec![mark(2, 4, 7), mark(3, 0, 3)]);
         assert_eq!(at(&d), now);
         // Typed on at the end of one, it does not grow; deleted, it is a point.
         d.apply_edit(&Edit { start: 18, removed: String::new(), inserted: "x".into() });
@@ -2664,6 +2703,7 @@ mod tests {
     #[test]
     fn marks_follow_many_edits_at_once() {
         let mark = |line| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line,
             start_u16: 1,
@@ -2679,8 +2719,8 @@ mod tests {
         };
         let new = || {
             let mut doc = Document::new(None, Rope::from_str(&"\tbad\n".repeat(100)));
-            doc.lsp_open = true;
-            doc.accept_diagnostics(doc.version, Channel::Pushed, (0..100).map(mark).collect());
+            doc.told();
+            doc.accept_diagnostics(&"said".into(), doc.version, Channel::Pushed, (0..100).map(mark).collect());
             doc
         };
         let at = |doc: &Document| -> Vec<_> {
@@ -2708,7 +2748,8 @@ mod tests {
                     let line = roll(lines);
                     let run = if roll(4) == 0 { roll(lines) } else { 0 };
                     Diagnostic {
-                        said: Default::default(),
+                        by: Default::default(),
+            said: Default::default(),
                         line,
                         start_u16: roll(4),
                         end_line: line + run,
@@ -2725,8 +2766,8 @@ mod tests {
                 .collect();
             said.sort_by_key(|item| (item.line, item.start_u16));
             let mut doc = Document::new(Some("/tmp/over.rs".into()), Rope::from_str(&"abcd\n".repeat(lines)));
-            doc.lsp_open = true;
-            doc.accept_diagnostics(doc.version, Channel::Pushed, said);
+            doc.told();
+            doc.accept_diagnostics(&"said".into(), doc.version, Channel::Pushed, said);
             for _ in 0..5 {
                 let place = |item: &Diagnostic| (item.line, item.start_u16, item.end_line, item.end_u16);
                 let all: Vec<_> = doc.diagnostics.get().unwrap().iter().map(place).collect();
@@ -2765,6 +2806,7 @@ mod tests {
     #[test]
     fn the_counts_are_built_with_the_list() {
         let at = |severity| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: 0,
@@ -2878,7 +2920,7 @@ mod tests {
         d.apply_edit(&Edit { start: 4, removed: String::new(), inserted: "x".into() });
         assert!(d.lsp_changes.is_empty());
 
-        d.lsp_open = true;
+        d.told();
         d.lsp_synced = d.version;
         // An insertion is an empty range at a point.
         let at = d.text.line_to_char(1) + 4;

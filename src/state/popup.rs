@@ -192,8 +192,7 @@ pub struct SymbolMark {
 /// One question, as it was actually sent: everything needed to ask it again,
 /// or to ask a different one in the same place.
 ///
-/// The server is named by the language and root it is keyed by rather than
-/// looked up from the path, because which server answered is a fact about the
+/// The server is named rather than looked up from the path, because which server answered is a fact about the
 /// conversation and not about the file name — a `.d.ts` in a JavaScript
 /// project is answered by that project's server (see `workers::lsp::Key`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,7 +203,7 @@ pub struct Asked {
     pub line: usize,
     pub character: usize,
     pub language: crate::syntax::Language,
-    pub root: crate::workers::lsp::Root,
+    pub by: crate::workers::lsp::Key,
 }
 
 /// The overloads the arrows of a popup go through.

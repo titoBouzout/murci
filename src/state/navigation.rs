@@ -315,10 +315,11 @@ impl AppState {
         let mut found: Vec<(&Path, &document::Diagnostic, Option<&Path>)> = Vec::new();
         for doc in self.docs.values() {
             let (Some(path), Some(items)) = (doc.path.as_deref(), doc.diagnostics.get()) else { continue };
-            found.extend(items.iter().map(|item| (path, item, doc.lsp_root.as_deref())));
+            let root = doc.servers.first().and_then(|(_, root)| root.as_deref());
+            found.extend(items.iter().map(|item| (path, item, root)));
         }
-        for (path, ((_, root), items)) in &self.elsewhere {
-            if self.doc_by_path(path).and_then(|id| self.docs.get(id)).is_none_or(|doc| !doc.lsp_open) {
+        for (path, ((_, root), items)) in self.elsewhere.iter().flat_map(|(path, said)| said.iter().map(move |said| (path, said))) {
+            if self.doc_by_path(path).and_then(|id| self.docs.get(id)).is_none_or(|doc| !doc.lsp_open()) {
                 found.extend(items.iter().map(|item| (&**path, item, root.as_deref())));
             }
         }
@@ -858,7 +859,6 @@ impl AppState {
                     // the question; nothing opens these from nothing.
                     palette::Kind::Actions => palette::Palette::actions(
                         self.active_tab_id().unwrap_or(crate::state::tab::TabId(0)),
-                        0,
                         &[],
                     ),
                     palette::Kind::Rename { view, at } => {
@@ -1055,7 +1055,7 @@ impl AppState {
                 // Before the open, because a file already read is announced
                 // inside it and the announcement is what this is for. One
                 // announced already stays where it is.
-                let told = self.doc_by_path(&path).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.lsp_open);
+                let told = self.doc_by_path(&path).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.lsp_open());
                 if let Some(root) = from.filter(|_| !told) {
                     self.senders.insert(path.clone(), root);
                 }

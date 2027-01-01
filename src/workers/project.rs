@@ -7,10 +7,11 @@
 
 use std::path::{Component, Path, PathBuf};
 use crate::syntax::Language;
-use super::lsp::typescript;
+use super::lsp::{typescript, Beside, BESIDE};
 
-/// Something in a folder that says a project starts there.
-enum Mark {
+/// Something in a folder that says a project starts there, or what it uses.
+#[derive(Clone, Copy)]
+pub enum Mark {
     Named(&'static str),
     /// Anything whose name ends like this.
     Ending(&'static str),
@@ -90,14 +91,25 @@ fn tiers(language: Language) -> &'static [Tier] {
 /// Whether there is anything to look for: `false` is an answer of "none"
 /// without asking the disk.
 pub fn has_marks(language: Language) -> bool {
-    !tiers(language).is_empty()
+    !tiers(language).is_empty() || beside(language).next().is_some()
+}
+
+fn beside(language: Language) -> impl Iterator<Item = &'static Beside> {
+    BESIDE.iter().filter(move |beside| beside.languages.contains(&language))
+}
+
+/// The servers beside the main one that the project of a file is set up for.
+pub fn set_up_for(file: &Path, language: Language) -> Vec<&'static str> {
+    let inside = inside(file);
+    let uses = |beside: &&Beside| inside.iter().any(|dir| beside.marks.iter().any(|mark| mark.is_in(dir)));
+    beside(language).filter(uses).map(|beside| beside.known.command).collect()
 }
 
 /// Whether a file of this name coming, going or changing may move the project a
 /// file is in. `node_modules` too: it is where the TypeScript of one is.
 pub fn is_mark(name: &str) -> bool {
     name == "node_modules"
-        || Language::ALL.iter().flat_map(|language| tiers(*language)).flat_map(|tier| tier.marks).any(|mark| match mark {
+        || Language::ALL.iter().flat_map(|language| tiers(*language)).flat_map(|tier| tier.marks).chain(BESIDE.iter().flat_map(|beside| beside.marks)).any(|mark| match mark {
             Named(mark) | Saying(mark, _) => *mark == name,
             Ending(end) => name.ends_with(end),
         })
@@ -116,21 +128,32 @@ fn installed(part: Component) -> bool {
     part.as_os_str().to_str().is_some_and(|part| INSTALLED.contains(&part))
 }
 
-/// The project a file is in, or `None` where nothing says there is one.
-pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
-    // A dependency is in the project it was installed for.
-    let own: PathBuf = file.parent()?.components().take_while(|part| !installed(*part)).collect();
-    // Never above its repository, or a stray mark higher up would make one
-    // project of every repository there. Nor home, nor the root of a disk.
-    let mut inside: Vec<&Path> = Vec::new();
-    for dir in own.ancestors().take_while(|dir| crate::state::worth_showing(dir)) {
-        inside.push(dir);
+/// The folder a file is in, as part of a project: a dependency is in the one it
+/// was installed for.
+fn own_folder(file: &Path) -> PathBuf {
+    file.parent().into_iter().flat_map(Path::components).take_while(|part| !installed(*part)).collect()
+}
+
+/// The folders a file's project may start in, its own first: never above its
+/// repository, or a stray mark higher up would make one project of every
+/// repository there. Nor home, nor the root of a disk.
+fn inside(file: &Path) -> Vec<PathBuf> {
+    let mut inside: Vec<PathBuf> = Vec::new();
+    for dir in own_folder(file).ancestors().take_while(|dir| crate::state::worth_showing(dir)) {
+        inside.push(dir.to_path_buf());
         if dir.join(".git").exists() {
             break;
         }
     }
+    inside
+}
+
+/// The project a file is in, or `None` where nothing says there is one.
+pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
+    let own = own_folder(file);
+    let inside = inside(file);
     let root = tiers(language).iter().find_map(|tier| {
-        let marked = |dir: &&&Path| tier.marks.iter().any(|mark| mark.is_in(dir));
+        let marked = |dir: &&PathBuf| tier.marks.iter().any(|mark| mark.is_in(dir));
         match tier.outermost {
             true => inside.iter().rev().find(marked),
             false => inside.iter().find(marked),
@@ -270,8 +293,20 @@ mod tests {
     }
 
     #[test]
+    fn what_a_project_is_set_up_for_is_read_from_its_files() {
+        let root = tree("project-beside", &[
+            ("biome.json", "{}"),
+            ("py/pyproject.toml", "[project]\n"),
+            ("linted/pyproject.toml", "[tool.ruff.lint]\n"),
+        ]);
+        assert_eq!(set_up_for(&root.join("web/src/a.ts"), Language::TypeScript), ["biome"]);
+        assert_eq!(set_up_for(&root.join("py/a.py"), Language::Python), [""; 0]);
+        assert_eq!(set_up_for(&root.join("linted/a.py"), Language::Python), ["ruff"]);
+    }
+
+    #[test]
     fn the_names_that_move_a_project_are_known() {
-        for name in ["package.json", "Cargo.lock", "node_modules", ".git", "All.sln"] {
+        for name in ["package.json", "Cargo.lock", "node_modules", ".git", "All.sln", "ruff.toml"] {
             assert!(is_mark(name), "{name}");
         }
         assert!(!is_mark("main.rs"));

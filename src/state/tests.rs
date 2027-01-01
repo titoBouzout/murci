@@ -92,7 +92,8 @@
         doc.diagnostics.accept(
             0,
             vec![Diagnostic {
-                said: Default::default(),
+                by: Default::default(),
+            said: Default::default(),
                 line: 0,
                 start_u16: 4,
                 end_line: 0,
@@ -6887,7 +6888,8 @@ delete::file(&a.join("one")).unwrap();
                 doc.version,
                 vec![
                     Diagnostic {
-                        said: Default::default(),
+                        by: Default::default(),
+            said: Default::default(),
                         line: 0,
                         start_u16: 0,
                         end_u16: 3,
@@ -6901,7 +6903,8 @@ delete::file(&a.join("one")).unwrap();
                         page: None,
                     },
                     Diagnostic {
-                        said: Default::default(),
+                        by: Default::default(),
+            said: Default::default(),
                         line: 0,
                         start_u16: 0,
                         end_u16: 3,
@@ -7977,6 +7980,7 @@ delete::file(&a.join("one")).unwrap();
         let (workers, _rx) = Workers::new();
         let (mut state, tab, doc) = folded_state();
         let at = |line, severity| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line,
             start_u16: 4,
@@ -8045,6 +8049,7 @@ delete::file(&a.join("one")).unwrap();
         use crate::state::document::{Diagnostic, Severity};
         let (state, _tab, doc) = folded_state();
         let at = |line| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line,
             start_u16: 0,
@@ -8978,6 +8983,11 @@ delete::file(&a.join("one")).unwrap();
         known_project(state, path, language, None);
     }
 
+    /// The main server of a language in a project.
+    fn by(language: Language, root: Root) -> Key {
+        crate::workers::lsp::Registry::default().key(language, root).expect("a language with a server")
+    }
+
     fn known_project(state: &mut AppState, path: PathBuf, language: Language, root: Root) {
         state.projects.insert((path, language), Found { root: Some(root), ..Found::default() });
     }
@@ -8986,7 +8996,7 @@ delete::file(&a.join("one")).unwrap();
     fn in_project(state: &mut AppState, doc: DocId, root: Root, w: &Workers) {
         let (path, language) = (state.docs[doc].path.clone().expect("a file"), state.docs[doc].language);
         state.projects.entry((path.clone(), language)).or_default();
-        state.apply(Action::ProjectFound { path, language, root }, w);
+        state.apply(Action::ProjectFound { path, language, root, set_up: Vec::new() }, w);
     }
 
     /// The server a document would be announced to; for a language with none,
@@ -10665,14 +10675,14 @@ fn main() { pri
         };
         query(&mut state, Ask::Hover, 4);
         assert!(state.docs[doc].embedded.is_none(), "its project comes first");
-        state.apply(Action::ProjectFound { path: own.clone(), language: Language::JavaScript, root: Some("/js".into()) }, &w);
+        state.apply(Action::ProjectFound { path: own.clone(), language: Language::JavaScript, root: Some("/js".into()), set_up: Vec::new() }, &w);
         let sent = |state: &AppState, kind| state.asks.iter().find(|(_, ask)| ask.kind == kind).map(|(id, ask)| (*id, ask.asked.clone().unwrap())).unwrap();
         let mut named = own.clone().into_os_string();
         named.push(".js");
         let named = PathBuf::from(named);
         let (_, asked) = sent(&state, Ask::Hover);
         assert_eq!((&asked.path, asked.language, asked.line, asked.character), (&named, Language::JavaScript, 4, 0));
-        assert_eq!(asked.root, Some("/js".into()));
+        assert_eq!(asked.by.1, Some("/js".into()));
         assert_eq!(state.docs[doc].embedded.as_ref().unwrap().lines, 3..5);
 
         // What is said of it is in its language, as is the popup.
@@ -10738,9 +10748,10 @@ fn main() { pri
         // Another block is told in the place of this one, and prose is prose.
         query(&mut state, Ask::Hover, 9);
         assert_eq!(state.docs[doc].embedded.as_ref().unwrap().lines, 9..10);
+        let js = state.docs[doc].embedded.as_ref().unwrap().by.clone();
         query(&mut state, Ask::Hover, 0);
         assert_eq!(sent(&state, Ask::Hover).1.path, own);
-        state.apply(Action::LspServerLost { language: Language::JavaScript, root: Some("/js".into()), reopen: false }, &w);
+        state.apply(Action::LspServerLost { by: js, reopen: false }, &w);
         assert!(state.docs[doc].embedded.is_none());
     }
 
@@ -10772,7 +10783,7 @@ fn main() { pri
         assert_eq!(state.docs[doc].text.to_string(), "<script>\nlet m = 1;\n</script>\n<p>\n<script>\nm;\n</script>\n");
 
         // With no server for it, the page's own answers.
-        state.lsp.insert((Language::JavaScript, None), LspStatus::NotInstalled { tried: "typescript-language-server".into(), offer: Some("typescript-language-server".into()) });
+        state.lsp.insert(by(Language::JavaScript, None), LspStatus::NotInstalled { tried: "typescript-language-server".into(), offer: Some("typescript-language-server".into()) });
         assert_eq!(rename(&mut state).1, own);
     }
 
@@ -10882,7 +10893,11 @@ na
     fn complete(state: &mut AppState, view: TabId, at: usize) -> u64 {
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
-        state.file(PendingAsk { auto: true, ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
+        let language = state.docs[doc].language;
+        let server = by(if state.servers.serves(language) { language } else { Language::Rust }, state.docs[doc].lsp_root());
+        let (line, character) = state.docs[doc].lsp_position(at);
+        let asked = popup::Asked { path: PathBuf::new(), line, character, language, by: server };
+        state.file(PendingAsk { auto: true, asked: Some(asked), ..PendingAsk::new(Ask::Complete, view, at, doc, version) })
     }
 
     /// However low the window, the list leaves the line being typed in sight, and
@@ -11041,7 +11056,7 @@ na
             let doc = state.views[&tab].doc;
             state.docs[doc].text = Rope::from_str("use std;\n\nHas\n");
             state.docs[doc].version += 1;
-            state.docs[doc].lsp_open = true;
+            state.docs[doc].told();
             state.docs[doc].lsp_synced = state.docs[doc].version;
             state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 13, cursor: 13, goal_col: None, primary: true }]);
             let request = complete(&mut state, tab, 13);
@@ -11097,7 +11112,7 @@ na
         state.views.get_mut(&tab).unwrap().set_carets(vec![Caret { anchor: 2, cursor: 2, goal_col: None, primary: true }]);
         let request = complete(&mut state, tab, 2);
         let path = state.docs[doc].path.clone().expect("a file");
-        let asked = popup::Asked { path, line: 0, character: 2, language: Language::Rust, root: None };
+        let asked = popup::Asked { path, line: 0, character: 2, language: Language::Rust, by: by(Language::Rust, None) };
         state.asks.get_mut(&request).unwrap().asked = Some(asked);
         state.apply(Action::Edit { tab, op: EditOp::Insert("i".into()) }, &w);
         let waiting: Vec<u64> = state.asks.iter().filter(|(_, ask)| ask.kind == Ask::Complete).map(|(id, _)| *id).collect();
@@ -11197,7 +11212,7 @@ na
     fn a_rename_of_text_that_moved_on_is_refused_whole() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let (was, version) = (state.docs[doc].text.to_string(), state.docs[doc].version);
         let path = state.docs[doc].path.clone().expect("a file");
         let elsewhere = path.with_file_name("not-open.rs");
@@ -11316,10 +11331,11 @@ na
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         state.docs[doc].language = Language::Rust;
-        state.docs[doc].lsp_open = true;
-        state.docs[doc].lsp_root = Some("/nowhere".into());
+        state.docs[doc].told();
+        state.docs[doc].told_in(Some("/nowhere".into()));
         let version = state.docs[doc].version;
         let complaint = document::Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: 0,
@@ -11337,7 +11353,7 @@ na
         state.apply(Action::SetLanguage(Language::PlainText), &w);
         let doc = &state.docs[doc];
         assert_eq!(doc.language, Language::PlainText);
-        assert_ne!(doc.lsp_root.as_deref(), Some(Path::new("/nowhere")));
+        assert_ne!(doc.lsp_root().as_deref(), Some(Path::new("/nowhere")));
         assert!(doc.diagnostics.get().is_none_or(|items| items.is_empty()), "what the old one said goes with it");
     }
 
@@ -11468,7 +11484,7 @@ na
         assert_eq!(palette.rows()[1].caption, "quickfix: import HashMap");
         assert_eq!(palette.selected, 1, "the server's own pick is where it opens");
         let refused = crate::workers::lsp::CodeAction { disabled: Some("no".into()), ..offer("inline", "refactor.inline", true) };
-        let opened = palette::Palette::actions(tab, 0, &[refused.clone(), offer("extract", "refactor.extract", false)]);
+        let opened = palette::Palette::actions(tab, &[palette::OffersOf { answer: 0, server: "one", offers: &[refused.clone(), offer("extract", "refactor.extract", false)] }]);
         assert!(opened.rows()[0].caption.contains("extract") && opened.rows()[1].caption.contains("inline"), "it is after what can be");
         assert_eq!(opened.selected, 0, "never on one it says it cannot do");
         match palette.rows()[1].action() {
@@ -11626,7 +11642,7 @@ na
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let path = crate::testing::temp_path("shared-by-two.ts");
-        let by = |name: &str| (name.to_string(), None);
+        let by = |name: &str| (name.into(), None);
         let say = |state: &mut AppState, name: &str, items: Vec<document::Diagnostic>| {
             let said = document::Channel::Pushed;
             state.apply(Action::Diagnostics { by: by(name), path: path.clone(), version: None, said, items }, &w);
@@ -11868,7 +11884,7 @@ na
         // What the query would have carried: a popup keeps it, and a word in
         // the answer is chased from it.
         let asked = state.docs[doc].path.clone().map(|path| popup::Asked {
-            root: state.query_root(doc, &path, Language::JavaScript),
+            by: by(state.docs[doc].language, state.query_root(doc, &path, state.docs[doc].language)),
             path,
             line: 0,
             character: 3,
@@ -13889,13 +13905,13 @@ fn main(el: DOMElement)
     fn an_install_beside_a_running_server_leaves_its_files_to_the_restart() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs.get_mut(doc).expect("open").lsp_open = true;
-        let key = (Language::Rust, state.docs[doc].lsp_root.clone());
+        state.docs.get_mut(doc).expect("open").told();
+        let key = by(Language::Rust, state.docs[doc].lsp_root());
         state.lsp.insert(key.clone(), LspStatus::Running("another".into()));
         state.apply(Action::OfferInstall { view: tab }, &w);
         assert!(state.docs.iter().any(|(_, d)| d.label.as_deref() == Some("Language servers for Rust")));
         state.apply(Action::InstallFinished { job: Job::Server(Language::Rust), ok: true, stopped: false, detail: String::new() }, &w);
-        assert!(state.docs[doc].lsp_open, "withdrawn from a server that is going");
+        assert!(state.docs[doc].lsp_open(), "withdrawn from a server that is going");
         assert!(state.lsp.contains_key(&key));
     }
 
@@ -13924,7 +13940,7 @@ fn main(el: DOMElement)
             .docs
             .get_mut(state.views[&tab].doc)
             .unwrap()
-            .lsp_open = true;
+            .told();
         state.apply(
             Action::InstallFinished {
                 job: Job::Server(Language::Rust),
@@ -13936,14 +13952,14 @@ fn main(el: DOMElement)
         );
         // Behind the offer it is not on screen, so it waits to be looked at
         // rather than starting a server for a tab nobody is reading.
-        assert!(!state.docs[state.views[&tab].doc].lsp_open);
+        assert!(!state.docs[state.views[&tab].doc].lsp_open());
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
-        assert!(!state.lsp.keys().any(|(language, _)| *language == Language::Rust));
+        assert!(!state.lsp.keys().any(|by| state.servers.languages(&by.0).any(|language| language == Language::Rust)));
         let back = state.win().tabs.iter().position(|t| t.id == tab).unwrap();
         state.apply(Action::SelectTab(back), &w);
         state.sync_showing(&w);
         assert!(
-            state.docs[state.views[&tab].doc].lsp_open,
+            state.docs[state.views[&tab].doc].lsp_open(),
             "the document is open with the server again"
         );
     }
@@ -13963,13 +13979,13 @@ fn main(el: DOMElement)
         state.open_doc_tab(front);
         state.announce_if_shown(hidden, &w);
         state.announce_if_shown(front, &w);
-        assert!(!state.docs[hidden].lsp_open, "a tab nobody is looking at was announced");
-        assert!(state.docs[front].lsp_open);
+        assert!(!state.docs[hidden].lsp_open(), "a tab nobody is looking at was announced");
+        assert!(state.docs[front].lsp_open());
 
         let at = state.win().tabs.iter().position(|t| t.id == behind).unwrap();
         state.apply(Action::SelectTab(at), &w);
         state.sync_showing(&w);
-        assert!(state.docs[hidden].lsp_open, "brought forward and still unannounced");
+        assert!(state.docs[hidden].lsp_open(), "brought forward and still unannounced");
     }
 
     /// Diagnostics are an opinion about a version of the text, and the one
@@ -13980,9 +13996,10 @@ fn main(el: DOMElement)
     fn a_complaint_about_older_text_does_not_replace_one_about_this_text() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let path = state.docs[doc].path.clone().unwrap();
         let complaint = |message: &str| document::Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: 0,
@@ -14087,7 +14104,7 @@ fn main(el: DOMElement)
             removed: String::new(),
             inserted: "y".into(),
         });
-        state.docs[doc].lsp_open = false;
+        state.docs[doc].servers.clear();
         announce(&mut state, doc, &w);
         assert!(state.docs[doc].lsp_changes.is_empty());
         assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
@@ -14111,10 +14128,12 @@ fn main(el: DOMElement)
         let tab = state.active_tab_id().unwrap();
         let version = state.docs[doc].version;
         state.docs[doc].accept_diagnostics(
+            &"said".into(),
             version,
             Default::default(),
             vec![document::Diagnostic {
-                    said: Default::default(),
+                    by: Default::default(),
+            said: Default::default(),
                     line: 0,
                     start_u16: 0,
                     end_u16: 3,
@@ -14209,7 +14228,7 @@ fn main(el: DOMElement)
         );
         assert!(state.asks.is_empty());
         let linked = state.projects.keys().find(|(path, _)| path.ends_with("lib.es5.d.ts")).cloned().expect("looked for");
-        state.apply(Action::ProjectFound { path: linked.0, language: linked.1, root: None }, &w);
+        state.apply(Action::ProjectFound { path: linked.0, language: linked.1, root: None, set_up: Vec::new() }, &w);
         assert_eq!(state.asks.len(), 1, "the linked word was not asked about");
         assert!(!state.win().status.starts_with("no file"));
 
@@ -14239,14 +14258,14 @@ fn main(el: DOMElement)
         let bundle = "x".repeat(5_000);
         state.docs[doc].text = Rope::from_str(&bundle);
         announce(&mut state, doc, &w);
-        assert!(!state.docs[doc].lsp_open);
+        assert!(!state.docs[doc].lsp_open());
         state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), auto: false }, &w);
         assert!(state.asks.is_empty());
         assert!(state.win().status.starts_with("a generated file"));
 
         state.docs[doc].text = Rope::from_str("fn main() {}\n");
         announce(&mut state, doc, &w);
-        assert!(state.docs[doc].lsp_open);
+        assert!(state.docs[doc].lsp_open());
     }
 
     /// A server that dies takes its idea of what is open with it, so the file
@@ -14259,15 +14278,15 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         announce(&mut state, doc, &w);
         let language = state.docs[doc].language;
-        let root = state.docs[doc].lsp_root.clone();
-        assert!(state.docs[doc].lsp_open);
+        let root = state.docs[doc].lsp_root();
+        assert!(state.docs[doc].lsp_open());
 
         state.apply(
-            Action::LspServerLost { language, root: root.clone(), reopen: true },
+            Action::LspServerLost { by: by(language, root.clone()), reopen: true },
             &w,
         );
         assert!(
-            state.docs[doc].lsp_open,
+            state.docs[doc].lsp_open(),
             "the file is announced to the replacement"
         );
 
@@ -14275,11 +14294,11 @@ fn main(el: DOMElement)
         // back to a server that cannot keep it, and the next query announces
         // it — one respawn per question asked, never a loop.
         state.apply(
-            Action::LspServerLost { language, root, reopen: false },
+            Action::LspServerLost { by: by(language, root), reopen: false },
             &w,
         );
         assert!(
-            !state.docs[doc].lsp_open,
+            !state.docs[doc].lsp_open(),
             "a server that keeps crashing is not handed the file again"
         );
     }
@@ -14767,13 +14786,13 @@ fn main(el: DOMElement)
         let gone = Some(PathBuf::from("/nobody/is/here"));
         for root in [&kept, &gone] {
             state.apply(
-                Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: LspStatus::Stopped },
+                Action::LspStatusChanged { by: by(Language::Rust, root.clone()), status: LspStatus::Stopped },
                 &w,
             );
         }
         state.sync_lsp_roots(&w);
-        assert_eq!(state.lsp_status(Language::Rust, &kept), LspStatus::Stopped);
-        assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
+        assert_eq!(state.lsp_status(&by(Language::Rust, kept.clone())), LspStatus::Stopped);
+        assert_eq!(state.lsp_status(&by(Language::Rust, gone.clone())), LspStatus::NotConfigured);
     }
 
     /// A new file ends its lines as the settings say, one that has lines as it
@@ -14825,7 +14844,7 @@ fn main(el: DOMElement)
                 state.views.get_mut(&view).unwrap().set_cursor(20, false);
             }
             state.apply(
-                Action::LspLog { server: "rust-analyzer".into(), language: Language::Rust, root: None, log: Some(log.into()) },
+                Action::LspLog { by: by(Language::Rust, None), server: "rust-analyzer".into(), log: Some(log.into()) },
                 &w,
             );
         }
@@ -14839,7 +14858,7 @@ fn main(el: DOMElement)
             Command::RestartLanguageServer.to_action_for(&state, &Target::None),
             Some(Action::LspServer { op: ServerOp::Restart, .. })
         ));
-        assert_eq!(state.served(view), Some((Language::Rust, None)));
+        assert_eq!(state.served(view), vec![by(Language::Rust, None)]);
     }
 
     /// A server stopped by name stays stopped while its files are looked at,
@@ -14850,21 +14869,21 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         let root = state.folder_for(state.docs[doc].path.as_deref().unwrap());
         state.apply(
-            Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: LspStatus::Stopped },
+            Action::LspStatusChanged { by: by(Language::Rust, root.clone()), status: LspStatus::Stopped },
             &w,
         );
         announce(&mut state, doc, &w);
-        assert!(!state.docs[doc].lsp_open, "showing the file restarted the server");
+        assert!(!state.docs[doc].lsp_open(), "showing the file restarted the server");
         // And the status line, reading a file announced nowhere, says so.
-        assert_eq!(state.doc_lsp_status(&state.docs[doc]), LspStatus::Stopped);
+        assert_eq!(state.doc_server(&state.docs[doc]).unwrap().1, LspStatus::Stopped);
         state.apply(Action::LspQuery { view: tab, kind: Ask::Hover, at: None, auto: false }, &w);
-        assert!(!state.docs[doc].lsp_open, "a question restarted the server");
+        assert!(!state.docs[doc].lsp_open(), "a question restarted the server");
         state.apply(Action::LspServer { view: tab, op: ServerOp::Restart }, &w);
         // What the worker answers a restart with, for every language the
         // server answers for, whether or not it had any files.
-        state.apply(Action::LspServerLost { language: Language::Rust, root: root.clone(), reopen: true }, &w);
-        assert_ne!(state.lsp_status(Language::Rust, &root), LspStatus::Stopped);
-        assert!(state.docs[doc].lsp_open, "the restart announced the file");
+        state.apply(Action::LspServerLost { by: by(Language::Rust, root.clone()), reopen: true }, &w);
+        assert_ne!(state.lsp_status(&by(Language::Rust, root.clone())), LspStatus::Stopped);
+        assert!(state.docs[doc].lsp_open(), "the restart announced the file");
     }
 
     /// A server's question is a dialog of its own answers, and the keyboard
@@ -14947,13 +14966,13 @@ fn main(el: DOMElement)
         let failed = LspStatus::Failed("out of memory".into());
         for (root, status) in [(&one, &running), (&two, &failed)] {
             state.apply(
-                Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status: status.clone() },
+                Action::LspStatusChanged { by: by(Language::Rust, root.clone()), status: status.clone() },
                 &w,
             );
         }
-        assert_eq!(state.lsp_status(Language::Rust, &one), running);
-        assert_eq!(state.lsp_status(Language::Rust, &two), failed);
-        assert_eq!(state.lsp_status(Language::Go, &one), LspStatus::NotConfigured);
+        assert_eq!(state.lsp_status(&by(Language::Rust, one.clone())), running);
+        assert_eq!(state.lsp_status(&by(Language::Rust, two.clone())), failed);
+        assert_eq!(state.lsp_status(&by(Language::Go, one.clone())), LspStatus::NotConfigured);
     }
 
     /// A question to a server that is not installed installs nothing and opens
@@ -14964,8 +14983,7 @@ fn main(el: DOMElement)
         let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
         state.apply(
             Action::LspStatusChanged {
-                language: Language::Rust,
-                root: state.folder_for(&path),
+                by: by(Language::Rust, state.folder_for(&path)),
                 status: LspStatus::NotInstalled { tried: "rust-analyzer".into(), offer: Some("rust-analyzer".into()) },
             },
             &w,
@@ -15099,7 +15117,7 @@ fn main(el: DOMElement)
         state.sync_outlines(&w);
         let again = asking(&state).expect("it asks again");
         assert_ne!(again, request);
-        state.apply(Action::LspNotOpened(state.docs[source].path.clone().unwrap()), &w);
+        state.apply(Action::LspNotOpened { by: by(Language::Markdown, None), path: state.docs[source].path.clone().unwrap() }, &w);
         state.apply(Action::LspReply { request: again, reply: LspReply::Empty }, &w);
         state.sync_outlines(&w);
         assert_eq!(asking(&state), None, "once is enough of the same text");
@@ -15123,7 +15141,7 @@ fn main(el: DOMElement)
         assert!(state.asks.is_empty() && state.unasked.len() == 1);
         let outline = state.docs.iter().find(|(_, d)| d.outline.is_some()).map(|(id, _)| id).unwrap();
         assert!(state.docs[outline].outline.as_ref().unwrap().listed.is_none(), "nothing is known of it yet");
-        state.apply(Action::ProjectFound { path, language, root: None }, &w);
+        state.apply(Action::ProjectFound { path, language, root: None, set_up: Vec::new() }, &w);
         let request = *state.asks.iter().find(|(_, ask)| ask.kind == Ask::Symbols).expect("it asks").0;
         let main = crate::workers::lsp::Symbol { name: "main".into(), detail: String::new(), kind: 12, line: 0, character: 0, end_line: 0, end_character: 12, whole: Default::default(), depth: 0 };
         state.apply(Action::LspReply { request, reply: LspReply::Symbols(vec![main]) }, &w);
@@ -15199,11 +15217,12 @@ fn main(el: DOMElement)
     fn answers(state: &mut AppState, next: &[Ask]) {
         let asked = state.win().popups[0].asked.clone().expect("the popup's own");
         let able = crate::workers::lsp::Abilities { next: next.to_vec(), ..Default::default() };
-        state.able.insert((asked.language, asked.root), std::sync::Arc::new(able));
+        state.able.insert(asked.by, std::sync::Arc::new(able));
     }
 
     fn error_at(start: usize, end: usize, message: &str) -> document::Diagnostic {
         document::Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: start,
@@ -15227,7 +15246,7 @@ fn main(el: DOMElement)
             let (mut state, w, tab) = with_a_file();
             let doc = state.views[&tab].doc;
             let version = state.docs[doc].version;
-            state.docs[doc].accept_diagnostics(version, Default::default(), vec![error_at(3, 7, "wrong")]);
+            state.docs[doc].accept_diagnostics(&"said".into(), version, Default::default(), vec![error_at(3, 7, "wrong")]);
             let request = ask(&mut state, tab, Ask::Hover);
             state.apply(Action::LspReply { request, reply: LspReply::Hover(said.into()) }, &w);
             assert_eq!(state.win().popups.len(), 1);
@@ -15262,7 +15281,7 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         let version = state.docs[doc].version;
         let past = state.docs[doc].line_range(0).1;
-        state.docs[doc].accept_diagnostics(version, Default::default(), vec![error_at(3, 7, "a bad name"), error_at(past, past, "something is missing")]);
+        state.docs[doc].accept_diagnostics(&"said".into(), version, Default::default(), vec![error_at(3, 7, "a bad name"), error_at(past, past, "something is missing")]);
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
         let mut time = 0.0;
@@ -15579,12 +15598,12 @@ fn main(el: DOMElement)
         let other = Some(PathBuf::from("/www/other"));
         // Two languages of one server are one server.
         for language in [Language::TypeScript, Language::JavaScript] {
-            state.lsp.insert((language, other.clone()), LspStatus::Running("tls".into()));
+            state.lsp.insert(by(language, other.clone()), LspStatus::Running("tls".into()));
         }
-        state.lsp.insert((Language::Go, other.clone()), LspStatus::Stopped);
+        state.lsp.insert(by(Language::Go, other.clone()), LspStatus::Stopped);
         state.apply(Action::OpenPalette(palette::Kind::ProjectSymbol { view: tab, asked: Vec::new() }), &w);
         let out = |state: &AppState, root: &Root| {
-            let of = |a: &PendingAsk| a.kind == Ask::Named && a.asked.as_ref().is_some_and(|asked| asked.root == *root);
+            let of = |a: &PendingAsk| a.kind == Ask::Named && a.asked.as_ref().is_some_and(|asked| asked.by.1 == *root);
             state.asks.iter().filter(|(_, a)| of(a)).map(|(id, _)| *id).collect::<Vec<u64>>()
         };
         let mine = server(&state, state.views[&tab].doc).1;
@@ -15615,11 +15634,11 @@ fn main(el: DOMElement)
     fn a_complaint_from_a_server_the_file_is_not_with_is_not_taken() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let path = state.docs[doc].path.clone().unwrap();
         let own = server(&state, doc).0;
         for by in [(own.clone(), Some(PathBuf::from("/elsewhere"))), ("another".into(), None)] {
-            assert!(!state.docs[doc].is_served_by(&by, &state.servers));
+            assert!(!state.docs[doc].is_served_by(&by));
             state.apply(Action::Diagnostics { by, path: path.clone(), version: None, said: Default::default(), items: Vec::new() }, &w);
             assert!(state.docs[doc].diagnostics.get().is_none(), "taken");
         }
@@ -15633,7 +15652,7 @@ fn main(el: DOMElement)
     fn a_server_speaks_in_the_window_its_files_are_in() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let by = server(&state, doc);
         let first = state.window;
         let second = state.open_window();
@@ -15721,13 +15740,13 @@ fn main(el: DOMElement)
         let doc = opened(&mut state, "/www/lib/a.py");
         no_project(&mut state, doc);
         state.notify_lsp_open(doc, &w);
-        let was = state.docs[doc].lsp_root.clone();
+        let was = state.docs[doc].lsp_root();
         state.window = first;
         state.open_doc_tab(doc);
         state.close_window(second, &w);
         let now = state.root_of(&state.docs[doc]);
         assert_ne!(was, now, "the test closes a folder that was the project");
-        assert_eq!((state.docs[doc].lsp_open, &state.docs[doc].lsp_root), (true, &now));
+        assert_eq!((state.docs[doc].lsp_open(), &state.docs[doc].lsp_root()), (true, &now));
         assert_eq!(state.window, first);
     }
 
@@ -16803,11 +16822,11 @@ fn main(el: DOMElement)
             Rope::from_str("fn main() {}\n"),
         ));
         announce(&mut state, doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/a")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/a")));
         state.window = second;
         state.notify_lsp_change(doc, &w);
         assert_eq!(
-            state.docs[doc].lsp_root,
+            state.docs[doc].lsp_root(),
             Some(PathBuf::from("/a")),
             "looking at it from the other window does not move it"
         );
@@ -16885,7 +16904,7 @@ fn main(el: DOMElement)
         // Inside no folder on show, so its own folder — never `/editor/md`,
         // which is a folder somebody else is working in and is exactly where a
         // `pota` file's server used to end up.
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/pota/src/lib")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/pota/src/lib")));
 
         // Now the folder is on the screen. The file is inside it, so that is
         // its project, and the deeper of two nested roots wins.
@@ -16896,7 +16915,7 @@ fn main(el: DOMElement)
             Some(PathBuf::from("/pota/src"))
         );
         state.resync_lsp_roots(&w);
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/pota/src")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/pota/src")));
 
         // A file under none of them is inside none of them, and is rooted at
         // its own folder rather than at anybody else's.
@@ -16926,7 +16945,7 @@ fn main(el: DOMElement)
             .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
         state.open_doc_tab(doc);
         announce(&mut state, doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/x")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/x")));
         assert_eq!(state.query_root(doc, &path, Language::JavaScript), Some(PathBuf::from("/x")));
 
         // A second window, working in a project of its own.
@@ -16935,14 +16954,14 @@ fn main(el: DOMElement)
         state.win_mut().tree.add_root(PathBuf::from("/y"), true);
         state.resync_lsp_roots(&w);
         assert_eq!(
-            state.docs[doc].lsp_root,
+            state.docs[doc].lsp_root(),
             Some(PathBuf::from("/x")),
             "another window's project is not this file's"
         );
 
         // And gone again. The file never moved, so neither does the question.
         state.apply(Action::CloseWindow(second), &w);
-        assert!(state.docs[doc].lsp_open, "the file is still announced");
+        assert!(state.docs[doc].lsp_open(), "the file is still announced");
         assert_eq!(
             state.query_root(doc, &path, Language::JavaScript),
             Some(PathBuf::from("/x")),
@@ -16959,9 +16978,9 @@ fn main(el: DOMElement)
         announce(&mut state, other, &w);
         state.win_mut().tree.add_root(PathBuf::from("/z"), true);
         state.resync_lsp_roots(&w);
-        assert_eq!(state.docs[other].lsp_root, Some(PathBuf::from("/z")));
+        assert_eq!(state.docs[other].lsp_root(), Some(PathBuf::from("/z")));
         assert_eq!(
-            state.docs[doc].lsp_root,
+            state.docs[doc].lsp_root(),
             Some(PathBuf::from("/x")),
             "and the one outside it stays put"
         );
@@ -16969,7 +16988,7 @@ fn main(el: DOMElement)
         // A document announced under a project that has since been closed is
         // still asked of that server: it is the one holding the file. What the
         // windows would say about the path now is not the question.
-        state.docs[doc].lsp_root = Some(PathBuf::from("/gone"));
+        state.docs[doc].told_in(Some(PathBuf::from("/gone")));
         assert_eq!(state.folder_for(&path), Some(PathBuf::from("/x")));
         assert_eq!(state.query_root(doc, &path, Language::JavaScript), Some(PathBuf::from("/gone")));
     }
@@ -17084,7 +17103,7 @@ fn main(el: DOMElement)
         // What the jump says: the server that sent us there.
         state.senders.insert(dep.clone(), PathBuf::from("/project"));
         announce(&mut state, doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/project")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/project")));
 
         // The next time the editor runs as well.
         let tab = state.window_session(state.win()).tabs.remove(0);
@@ -17101,7 +17120,7 @@ fn main(el: DOMElement)
             .insert(Document::new(Some(other.clone()), Rope::from_str("fn y() {}\n")));
         state.open_doc_tab(doc);
         announce(&mut state, doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/elsewhere")));
+        assert_eq!(state.docs[doc].lsp_root(), Some(PathBuf::from("/elsewhere")));
     }
 
     fn opened(state: &mut AppState, path: &str) -> DocId {
@@ -17120,24 +17139,24 @@ fn main(el: DOMElement)
         for project in ["/www/one", "/www/two"] {
             let doc = opened(&mut state, &format!("{project}/src/a.ts"));
             state.notify_lsp_open(doc, &w);
-            assert!(!state.docs[doc].lsp_open, "announced before it is known where to");
+            assert!(!state.docs[doc].lsp_open(), "announced before it is known where to");
             in_project(&mut state, doc, Some(project.into()), &w);
-            assert_eq!(state.docs[doc].lsp_root, Some(project.into()));
+            assert_eq!(state.docs[doc].lsp_root(), Some(project.into()));
             // The folder is not the project, however often it is asked.
             state.resync_lsp_roots(&w);
-            assert_eq!(state.docs[doc].lsp_root, Some(project.into()));
+            assert_eq!(state.docs[doc].lsp_root(), Some(project.into()));
         }
         // Their servers' states outlive their files, as the servers do.
         let running = LspStatus::Running("x".into());
         for root in ["/www/one", "/gone"] {
-            state.apply(Action::LspStatusChanged { language: Language::TypeScript, root: Some(root.into()), status: running.clone() }, &w);
+            state.apply(Action::LspStatusChanged { by: by(Language::TypeScript, Some(root.into())), status: running.clone() }, &w);
         }
         while !state.win().tabs.is_empty() && state.docs.len() > 1 {
             state.apply(Action::CloseTab(0), &w);
         }
         state.sync_lsp_roots(&w);
-        assert_eq!(state.lsp_status(Language::TypeScript, &Some("/www/one".into())), running);
-        assert_eq!(state.lsp_status(Language::TypeScript, &Some("/gone".into())), LspStatus::NotConfigured);
+        assert_eq!(state.lsp_status(&by(Language::TypeScript, Some("/www/one".into()))), running);
+        assert_eq!(state.lsp_status(&by(Language::TypeScript, Some("/gone".into()))), LspStatus::NotConfigured);
     }
 
     /// A question about a file whose project is still being looked for goes
@@ -17157,7 +17176,7 @@ fn main(el: DOMElement)
         assert!(state.unasked.is_empty());
         assert_eq!(state.asks.len(), 1);
         let asked = state.asks.values().next().and_then(|ask| ask.asked.clone()).expect("asked");
-        assert_eq!((asked.root, asked.character), (Some("/www/one".into()), 4));
+        assert_eq!((asked.by.1, asked.character), (Some("/www/one".into()), 4));
     }
 
     /// Typed in meanwhile, the place it was about is another.
@@ -17181,7 +17200,7 @@ fn main(el: DOMElement)
         state.apply(shown_root("/www"), &w);
         let doc = opened(&mut state, "/www/one/a.ts");
         announce(&mut state, doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, Some("/www".into()));
+        assert_eq!(state.docs[doc].lsp_root(), Some("/www".into()));
         let key = (PathBuf::from("/www/one/a.ts"), Language::TypeScript);
 
         let touch = |path: &str| Action::FsChanged(vec![(path.into(), crate::workers::lsp::Touch::Created)]);
@@ -17191,16 +17210,16 @@ fn main(el: DOMElement)
         }
         state.apply(touch("/www/one/package.json"), &w);
         assert!(state.projects[&key].asking);
-        assert!(state.docs[doc].lsp_open, "served by the old one until it is known");
+        assert!(state.docs[doc].lsp_open(), "served by the old one until it is known");
         // Again meanwhile: once more, after the answer.
         state.apply(touch("/www/one/node_modules"), &w);
         in_project(&mut state, doc, Some("/www/one".into()), &w);
         assert!(state.projects[&key].asking);
-        assert_eq!(state.docs[doc].lsp_root, Some("/www/one".into()));
+        assert_eq!(state.docs[doc].lsp_root(), Some("/www/one".into()));
         in_project(&mut state, doc, None, &w);
         assert!(!state.projects[&key].asking);
-        assert_eq!(state.docs[doc].lsp_root, Some("/www".into()));
-        assert!(state.docs[doc].lsp_open);
+        assert_eq!(state.docs[doc].lsp_root(), Some("/www".into()));
+        assert!(state.docs[doc].lsp_open());
 
         // And one nobody saw arrive is found when the file is looked at.
         state.shown_told.clear();
@@ -17226,9 +17245,9 @@ fn main(el: DOMElement)
             state.notify_lsp_open(doc, &w);
             in_project(&mut state, doc, Some(project.into()), &w);
             let root: Root = Some(expected.into());
-            assert_eq!(state.docs[doc].lsp_root, root, "{path}");
-            state.apply(Action::LspServerLost { language: Language::TypeScript, root: root.clone(), reopen: true }, &w);
-            assert_eq!(state.docs[doc].lsp_root, root, "{path} after a crash");
+            assert_eq!(state.docs[doc].lsp_root(), root, "{path}");
+            state.apply(Action::LspServerLost { by: by(Language::TypeScript, root.clone()), reopen: true }, &w);
+            assert_eq!(state.docs[doc].lsp_root(), root, "{path} after a crash");
         }
     }
 
@@ -19891,7 +19910,7 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         state.docs[doc].text = Rope::from_str("use std;\n\nHas\n");
         state.docs[doc].version += 1;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         state.docs[doc].lsp_synced = state.docs[doc].version;
         let caret = Caret { anchor: 13, cursor: 13, goal_col: None, primary: true };
         state.views.get_mut(&tab).unwrap().set_carets(vec![caret]);
@@ -19910,7 +19929,7 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         state.docs[doc].text = Rope::from_str("use std;\n\nHashMap\n");
         state.docs[doc].version += 1;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         state.docs[doc].lsp_synced = state.docs[doc].version;
         state.views.get_mut(&tab).unwrap().set_cursor(17, false);
         let request = complete(&mut state, tab, 17);
@@ -20078,6 +20097,7 @@ fn main(el: DOMElement)
 
     fn complaint(line: usize, severity: Severity, message: &str) -> document::Diagnostic {
         document::Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line,
             start_u16: 0,
@@ -20102,7 +20122,7 @@ fn main(el: DOMElement)
         let here = state.docs[doc].path.clone().unwrap();
         let there = here.with_file_name("never-opened.rs");
         state.docs[doc].language = Language::Rust;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let by = server(&state, doc);
         let say = |state: &mut AppState, path: &Path, items| {
             state.apply(Action::Diagnostics { by: by.clone(), path: path.to_path_buf(), version: None, said: Default::default(), items }, &w);
@@ -20124,7 +20144,7 @@ fn main(el: DOMElement)
         say(&mut state, &there, Vec::new());
         assert_eq!(listed(&mut state).len(), 1);
         say(&mut state, &there, vec![complaint(4, Severity::Error, "bad")]);
-        state.apply(Action::LspStatusChanged { language: Language::Rust, root: by.1.clone(), status: LspStatus::Stopped }, &w);
+        state.apply(Action::LspStatusChanged { by: by.clone(), status: LspStatus::Stopped }, &w);
         assert!(state.elsewhere.is_empty());
     }
 
@@ -20135,7 +20155,7 @@ fn main(el: DOMElement)
         for typed in [false, true] {
             let (mut state, w, tab) = with_a_file();
             let doc = state.views[&tab].doc;
-            state.docs[doc].lsp_open = true;
+            state.docs[doc].told();
             let from = state.docs[doc].path.clone().unwrap();
             let to = from.with_file_name("moved-by-a-test.rs");
             let request = state.next_ask;
@@ -20148,7 +20168,7 @@ fn main(el: DOMElement)
                 typed_into(&mut state, &w, tab);
             }
             state.apply(Action::PathMoved { from, to: to.clone() }, &w);
-            state.docs[doc].lsp_open = true;
+            state.docs[doc].told();
             let text = state.docs[doc].text.to_string();
             let dialog = state.win().dialog.as_ref().expect("the user is asked");
             assert_eq!(dialog.paths, [to.display().to_string()], "named by where it is now");
@@ -20165,7 +20185,7 @@ fn main(el: DOMElement)
     fn a_renamed_module_takes_what_names_it_along() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let path = state.docs[doc].path.clone().unwrap();
         let (from, to) = (path.with_file_name("gone-module.rs"), path.with_file_name("new-module.rs"));
         let rename = ask(&mut state, tab, Ask::Rename);
@@ -20222,11 +20242,11 @@ fn main(el: DOMElement)
         let (gone, kept) = (Some(PathBuf::from("/gone")), Some(PathBuf::from("/kept")));
         for root in [&gone, &kept] {
             let status = LspStatus::Running("rust-analyzer".into());
-            state.apply(Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status }, &w);
+            state.apply(Action::LspStatusChanged { by: by(Language::Rust, root.clone()), status }, &w);
         }
         state.apply(Action::LspRetired(state.servers.key(Language::Rust, gone.clone()).unwrap()), &w);
-        assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
-        assert!(matches!(state.lsp_status(Language::Rust, &kept), LspStatus::Running(_)));
+        assert_eq!(state.lsp_status(&by(Language::Rust, gone.clone())), LspStatus::NotConfigured);
+        assert!(matches!(state.lsp_status(&by(Language::Rust, kept.clone())), LspStatus::Running(_)));
     }
 
     /// What a server drew goes when the file leaves it, and what it says
@@ -20237,7 +20257,7 @@ fn main(el: DOMElement)
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
         state.docs[doc].language = Language::Rust;
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         let request = ask(&mut state, tab, Ask::Hints);
         let hint = crate::workers::lsp::Hint { line: 0, character: 7, label: ": u8".into() };
         state.apply(Action::LspReply { request, reply: LspReply::Hints(vec![hint]) }, &w);
@@ -20246,6 +20266,7 @@ fn main(el: DOMElement)
         state.withdraw(doc, &w);
         assert!(state.views[&tab].hints.is_empty() && state.decoration_epoch != epoch);
         let late = document::Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: 0,
@@ -20263,9 +20284,9 @@ fn main(el: DOMElement)
         assert!(state.docs[doc].diagnostics.get().is_none_or(|items| items.is_empty()));
 
         // An announcement nobody took is made again by the next question.
-        state.docs[doc].lsp_open = true;
-        state.apply(Action::LspNotOpened(path), &w);
-        assert!(!state.docs[doc].lsp_open);
+        state.docs[doc].told();
+        state.apply(Action::LspNotOpened { by: state.docs[doc].servers[0].clone(), path }, &w);
+        assert!(!state.docs[doc].lsp_open());
     }
 
     /// A question put off is put again, but not for as long as it is put off.
@@ -20348,10 +20369,167 @@ fn main(el: DOMElement)
     fn able_file(able: crate::workers::lsp::Abilities) -> (AppState, Workers, TabId, DocId) {
         let (mut state, w, tab) = with_a_file();
         let id = state.views[&tab].doc;
-        state.docs[id].lsp_open = true;
-        let (language, root) = (state.docs[id].language, state.docs[id].lsp_root.clone());
-        state.apply(Action::LspAble { language, root, able: std::sync::Arc::new(able) }, &w);
+        state.docs[id].told();
+        let (language, root) = (state.docs[id].language, state.docs[id].lsp_root());
+        state.apply(Action::LspAble { by: by(language, root), able: std::sync::Arc::new(able) }, &w);
         (state, w, tab, id)
+    }
+
+    /// A Python file in a project set up for ruff, and its two servers.
+    fn served_by_two() -> (AppState, Workers, TabId, DocId, Key, Key) {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("two-servers.py")), Rope::from_str("pri\n")));
+        state.open_doc_tab(doc);
+        let (path, language) = (state.docs[doc].path.clone().unwrap(), state.docs[doc].language);
+        state.projects.entry((path.clone(), language)).or_default();
+        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: vec!["ruff"] }, &w);
+        let tab = state.active_tab_id().unwrap();
+        let servers = state.docs[doc].servers.clone();
+        let [main, beside] = <[Key; 2]>::try_from(servers).expect("its two servers");
+        for (by, answers) in [(&main, vec![Ask::Hover, Ask::Complete, Ask::Actions, Ask::Rename]), (&beside, vec![Ask::Hover, Ask::Complete, Ask::Actions, Ask::Format])] {
+            state.apply(Action::LspStatusChanged { by: by.clone(), status: LspStatus::Running(by.0.to_string()) }, &w);
+            state.apply(Action::LspAble { by: by.clone(), able: std::sync::Arc::new(crate::workers::lsp::Abilities { answers, ..Default::default() }) }, &w);
+        }
+        (state, w, tab, doc, main, beside)
+    }
+
+    /// What one server was asked, of a kind.
+    fn asked_of(state: &AppState, kind: Ask, by: &Key) -> Option<u64> {
+        state.asks.iter().find(|(_, ask)| ask.kind == kind && ask.by() == Some(by)).map(|(id, _)| *id)
+    }
+
+    /// Each says its own about the file, and one that goes takes only that.
+    #[test]
+    fn the_problems_of_each_server_are_kept_apart() {
+        let (mut state, w, _, doc, main, beside) = served_by_two();
+        let path = state.docs[doc].path.clone().unwrap();
+        for (by, message) in [(&main, "a type"), (&beside, "a lint"), (&beside, "another lint")] {
+            let items = vec![error_at(0, 3, message)];
+            state.apply(Action::Diagnostics { by: by.clone(), path: path.clone(), version: None, said: Default::default(), items }, &w);
+        }
+        let said = |state: &AppState| -> Vec<String> {
+            let mut said: Vec<String> = state.docs[doc].diagnostics.get().into_iter().flat_map(|items| items.iter()).map(|item| item.message.clone()).collect();
+            said.sort();
+            said
+        };
+        assert_eq!(said(&state), ["a type", "another lint"]);
+        assert!(state.docs[doc].diagnostics.get().unwrap().iter().all(|item| item.source.is_some()), "each says whose it is");
+        state.apply(Action::LspServerLost { by: main.clone(), reopen: false }, &w);
+        assert_eq!(said(&state), ["another lint"]);
+        assert_eq!(state.docs[doc].servers, std::slice::from_ref(&beside));
+        // Shown again, it is announced to the one it is missing.
+        state.announce_if_shown(doc, &w);
+        assert_eq!(state.docs[doc].servers, [main.clone(), beside.clone()]);
+
+        // Not set up for it any more, it leaves.
+        let language = state.docs[doc].language;
+        state.apply(Action::ProjectFound { path, language, root: Some("/py".into()), set_up: Vec::new() }, &w);
+        assert_eq!(state.docs[doc].servers, [main]);
+        assert!(said(&state).is_empty());
+    }
+
+    /// A question one server answers goes to the first that can.
+    #[test]
+    fn a_question_goes_to_the_server_that_answers_it() {
+        let (mut state, w, view, _, main, beside) = served_by_two();
+        for (kind, by) in [(Ask::Format, &beside), (Ask::Rename, &main), (Ask::Definition, &main)] {
+            state.apply(Action::LspQuery { view, kind, at: None, auto: false }, &w);
+            let asked: Vec<Option<&Key>> = state.asks.values().filter(|ask| ask.kind == kind).map(PendingAsk::by).collect();
+            assert_eq!(asked, [Some(by)], "{kind:?}");
+        }
+    }
+
+    /// Both say what could be typed: whoever is first is shown, the other joins
+    /// it in the order of the servers, and a row is asked about where it came from.
+    #[test]
+    fn the_completions_of_every_server_are_one_list() {
+        let (mut state, w, view, _, main, beside) = served_by_two();
+        state.views.get_mut(&view).unwrap().set_cursor(3, false);
+        state.apply(Action::LspQuery { view, kind: Ask::Complete, at: None, auto: false }, &w);
+        let (first, second) = (asked_of(&state, Ask::Complete, &main).unwrap(), asked_of(&state, Ask::Complete, &beside).unwrap());
+        let reply = |request, names: &[&str]| {
+            let items = names.iter().map(|name| crate::workers::lsp::Completion { documented: true, ..completion(name, name) }).collect();
+            Action::LspReply { request, reply: LspReply::Completions { items, incomplete: false, commits: None } }
+        };
+        state.apply(reply(second, &["print"]), &w);
+        assert_eq!(state.completions().expect("not waiting for the other").items.len(), 1);
+        state.apply(reply(first, &["prior", "prism"]), &w);
+        let list = state.completions().unwrap();
+        assert_eq!(list.items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>(), ["prior", "prism", "print"]);
+        assert_eq!(list.shown.len(), 3);
+        assert_eq!((&list.part_of(1).unwrap().by, &list.part_of(2).unwrap().by), (&main, &beside));
+        assert_eq!(list.row_of(second, 0), Some(2));
+        state.apply(Action::DescribeCompletion { view, index: 2 }, &w);
+        assert!(asked_of(&state, Ask::Describe, &beside).is_some());
+
+        // One with nothing to say takes nothing down.
+        state.apply(Action::LspQuery { view, kind: Ask::Complete, at: None, auto: false }, &w);
+        let (first, second) = (asked_of(&state, Ask::Complete, &main).unwrap(), asked_of(&state, Ask::Complete, &beside).unwrap());
+        state.apply(reply(first, &["print"]), &w);
+        state.apply(Action::LspReply { request: second, reply: LspReply::Empty }, &w);
+        assert!(state.completions().is_some());
+    }
+
+    /// A word is explained by both, in the order of the servers.
+    #[test]
+    fn what_every_server_says_of_a_word_is_one_popup() {
+        let (mut state, w, view, _, main, beside) = served_by_two();
+        state.apply(Action::LspQuery { view, kind: Ask::Hover, at: Some(1), auto: false }, &w);
+        let (first, second) = (asked_of(&state, Ask::Hover, &main).unwrap(), asked_of(&state, Ask::Hover, &beside).unwrap());
+        let text = |state: &AppState| {
+            let popup = state.all_popups().find(|popup| popup.kind == PopupKind::Hover).expect("a popup");
+            state.docs[state.views[&popup.id].doc].text.to_string()
+        };
+        state.apply(Action::LspReply { request: second, reply: LspReply::Hover("a rule".into()) }, &w);
+        assert!(text(&state).contains("a rule"));
+        state.apply(Action::LspReply { request: first, reply: LspReply::Hover("a function".into()) }, &w);
+        let both = text(&state);
+        assert!(both.find("a function").unwrap() < both.find("a rule").unwrap(), "{both}");
+        assert_eq!(state.all_popups().count(), 1);
+
+        // Nothing is said of nothing until the last has answered.
+        state.apply(Action::LspQuery { view, kind: Ask::Hover, at: Some(1), auto: false }, &w);
+        for (by, said) in [(&main, false), (&beside, true)] {
+            let request = asked_of(&state, Ask::Hover, by).unwrap();
+            state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+            assert_eq!(state.win().status.starts_with("no "), said, "{}", state.win().status);
+        }
+    }
+
+    /// What both offer to do is one list, each row with whose it is, and is done
+    /// by that one.
+    #[test]
+    fn what_every_server_offers_to_do_is_one_list() {
+        let (mut state, w, view, _, main, beside) = served_by_two();
+        state.apply(Action::LspQuery { view, kind: Ask::Actions, at: None, auto: false }, &w);
+        let (first, second) = (asked_of(&state, Ask::Actions, &main).unwrap(), asked_of(&state, Ask::Actions, &beside).unwrap());
+        let offer = |title: &str| vec![crate::workers::lsp::CodeAction { title: title.into(), kind: String::new(), preferred: false, disabled: None }];
+        state.apply(Action::LspReply { request: first, reply: LspReply::Actions(offer("extract")) }, &w);
+        state.apply(Action::LspReply { request: second, reply: LspReply::Actions(offer("remove import")) }, &w);
+        let rows: Vec<String> = state.win().palette.as_ref().unwrap().rows().iter().map(|row| row.caption.clone()).collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].starts_with("remove import (ruff"), "{rows:?}");
+        state.apply(Action::LspInvoke { view, answer: second, index: 0 }, &w);
+        assert!(asked_of(&state, Ask::Actions, &beside).is_some());
+    }
+
+    /// A save has every server put right what it can, one after another.
+    #[test]
+    fn a_save_goes_through_every_server() {
+        let (mut state, w, _, _, main, beside) = served_by_two();
+        std::sync::Arc::make_mut(&mut state.format_settings).fix_on_save = true;
+        for by in [&main, &beside] {
+            let able = crate::workers::lsp::Abilities { fix_all: true, answers: vec![Ask::FixAll], ..Default::default() };
+            state.apply(Action::LspAble { by: by.clone(), able: std::sync::Arc::new(able) }, &w);
+        }
+        state.apply(Action::Save { format: true }, &w);
+        for by in [&main, &beside] {
+            assert!(state.saving.is_empty(), "written before {by:?} was done");
+            let request = asked_of(&state, Ask::FixAll, by).expect("asked in its turn");
+            state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        }
+        assert!(asked(&state, Ask::FixAll).is_none());
     }
 
     fn asked(state: &AppState, kind: Ask) -> Option<u64> {
@@ -20468,7 +20646,7 @@ fn main(el: DOMElement)
         let (mut state, w, tab, doc) = able_file(able);
         state.apply(Action::SelectAll { tab }, &w);
         state.apply(Action::Edit { tab, op: EditOp::Insert("aa + bb + cc\n".into()) }, &w);
-        state.docs[doc].lsp_open = true;
+        state.docs[doc].told();
         state.asks.clear();
         let one = |cursor| vec![Caret { anchor: cursor, cursor, goal_col: None, primary: true }];
         state.views.get_mut(&tab).unwrap().set_carets(one(1));
@@ -20572,7 +20750,7 @@ fn main(el: DOMElement)
         let request = complete(&mut state, tab, caret);
         let row = |index| crate::workers::lsp::Completion { index, resolvable: index == 1, ..completion("name", "name") };
         state.apply(Action::LspReply { request, reply: LspReply::Completions { items: vec![row(0), row(1)], incomplete: false, commits: None } }, &w);
-        assert!(state.docs[doc].lsp_open);
+        assert!(state.docs[doc].lsp_open());
         state.apply(Action::DescribeCompletion { view: tab, index: 0 }, &w);
         assert!(asked(&state, Ask::Describe).is_none(), "nothing more is known of it");
         state.apply(Action::DescribeCompletion { view: tab, index: 1 }, &w);
@@ -20771,10 +20949,10 @@ fn main(el: DOMElement)
         let command = |state: &AppState| Command::CheckProject.to_action_for(state, &Target::None);
         assert!(command(&state).is_none(), "its server only knows open files");
         let root = Some(crate::testing::temp_root().to_path_buf());
-        state.docs[doc].lsp_root = root.clone();
+        state.docs[doc].told_in(root.clone());
         let able = crate::workers::lsp::Abilities { check: true, ..Default::default() };
         let language = state.docs[doc].language;
-        state.apply(Action::LspAble { language, root, able: std::sync::Arc::new(able) }, &w);
+        state.apply(Action::LspAble { by: by(language, root), able: std::sync::Arc::new(able) }, &w);
         assert_eq!(state.checks_project(tab), Some(false));
         assert!(matches!(command(&state), Some(Action::CheckProject { .. })));
 
@@ -20783,7 +20961,8 @@ fn main(el: DOMElement)
         let other = crate::testing::temp_root().join("not-open.rs");
         let found = |state: &mut AppState| {
             let error = document::Diagnostic {
-                said: Default::default(), line: 0, start_u16: 0, end_line: 0, end_u16: 1, severity: document::Severity::Error,
+                by: Default::default(),
+            said: Default::default(), line: 0, start_u16: 0, end_line: 0, end_u16: 1, severity: document::Severity::Error,
                 message: "no".into(), source: None, unused: false, deprecated: false, related: Vec::new(), page: None,
             };
             state.apply(Action::Diagnostics { by: by.clone(), path: other.clone(), version: None, said: document::Channel::Pushed, items: vec![error] }, &w);

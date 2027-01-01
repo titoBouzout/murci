@@ -116,11 +116,15 @@ impl AppState {
 
     /// Restart, stop or read the log of the server a view's file talks to.
     pub(super) fn lsp_server(&mut self, view: TabId, op: ServerOp, w: &Workers) {
-        let Some((language, root)) = self.served(view) else {
+        let servers = self.served(view);
+        if servers.is_empty() {
             self.set_status("no language server reads this");
             return;
-        };
-        w.lsp.server(op, language, root);
+        }
+        let names = servers.iter().map(|by| self.name_of_server(by)).collect::<Vec<_>>().join(" and ");
+        for by in servers {
+            w.lsp.server(op, by);
+        }
         if op == ServerOp::Restart {
             // And its projects are looked at afresh: what was installed since
             // may be why it is being restarted.
@@ -128,10 +132,10 @@ impl AppState {
             for (path, language) in known {
                 self.find_project(&path, language, w);
             }
-            self.set_status(format!("restarting the {} language server", language.name()));
+            self.set_status(format!("restarting {names}"));
         }
         if op == ServerOp::Stop {
-            self.set_status(format!("stopped the {} language server, until it is restarted", language.name()));
+            self.set_status(format!("stopped {names}, until restarted"));
         }
     }
 
@@ -214,7 +218,7 @@ impl AppState {
     /// A server's log, in a tab of its own.
     /// Asking again refreshes the tab already showing it rather than opening
     /// another.
-    pub(super) fn show_lsp_log(&mut self, server: String, language: Language, root: Root, log: Option<String>, w: &Workers) {
+    pub(super) fn show_lsp_log(&mut self, by: Key, server: String, log: Option<String>, w: &Workers) {
         let Some(log) = log else {
             self.set_status(format!("{server} has not run here"));
             return;
@@ -225,14 +229,14 @@ impl AppState {
         };
         // Named by the server, which several languages may share, and by its
         // project: two projects run two servers, and one's log is not the other's.
-        let title = match root.as_deref().and_then(|r| r.file_name()) {
+        let title = match by.1.as_deref().and_then(|r| r.file_name()) {
             Some(project) => format!("{server} log: {}", project.to_string_lossy()),
             None => format!("{server} log"),
         };
         let showing = self
             .docs
             .iter()
-            .find(|(_, d)| d.server_log.as_ref().is_some_and(|(s, _, r)| *s == server && *r == root))
+            .find(|(_, d)| d.server_log.as_ref().is_some_and(|(s, whose)| *s == server && whose.1 == by.1))
             .map(|(id, _)| id);
         let id = match showing {
             Some(id) => {
@@ -242,7 +246,7 @@ impl AppState {
             }
             None => {
                 let mut document = Document::composed(title, text, Language::PlainText, Vec::new());
-                document.server_log = Some((server, language, root));
+                document.server_log = Some((server, by));
                 let id = self.docs.insert(document);
                 self.open_doc_tab(id);
                 id
@@ -263,7 +267,8 @@ impl AppState {
         let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.language)) else {
             return;
         };
-        match self.served(view).map(|(language, root)| self.lsp_status(language, &root)) {
+        let missing = self.served(view).into_iter().map(|by| self.lsp_status(&by)).find(|status| matches!(status, LspStatus::NotInstalled { .. }));
+        match missing {
             Some(LspStatus::NotInstalled { offer, .. }) => self.install_server(language, offer.as_deref(), w),
             _ => self.show_servers(language, None, w),
         }
@@ -284,6 +289,11 @@ impl AppState {
         }
     }
 
+    /// Whether a server is one of these, or would be were it installed.
+    fn may_be(&self, by: &Key, names: &HashSet<&str>) -> bool {
+        self.servers.specs(&by.0).iter().any(|spec| names.contains(spec.name.as_str()))
+    }
+
     fn start_install(&mut self, language: Language, plan: crate::workers::lsp::Plan, w: &Workers) {
         let job = shelf::Job::Server(language);
         self.running_jobs.insert(job);
@@ -297,11 +307,13 @@ impl AppState {
             }
         }
         self.set_status(format!("installing {}", plan.command));
+        let brought = plan.servers();
         let running = self
             .lsp
             .iter()
-            .filter(|((served, _), status)| plan.languages().contains(served) && matches!(status, LspStatus::Starting(_) | LspStatus::Running(_)))
-            .map(|(key, _)| key.clone())
+            .filter(|(_, status)| matches!(status, LspStatus::Starting(_) | LspStatus::Running(_)))
+            .filter(|(by, _)| self.may_be(by, &brought))
+            .map(|(by, _)| by.clone())
             .collect();
         crate::workers::install::run(&w.actions, &w.fs, &w.lsp, language, plan, running);
     }
@@ -310,13 +322,13 @@ impl AppState {
     /// installs each, with the shelf above to run one — or, after an install
     /// that `failed`, why it did, what it printed, and the way to try again.
     pub(super) fn show_servers(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, w: &Workers) {
-        let servers = crate::workers::lsp::candidates(language);
+        let servers: Vec<_> = crate::workers::lsp::known_for(language).collect();
         if servers.is_empty() {
             self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
         let plans = crate::workers::lsp::install_plans(language, &self.external);
-        let served = self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::Running(_)));
+        let served = self.lsp.iter().any(|(by, status)| matches!(status, LspStatus::Running(_)) && self.servers.languages(&by.0).any(|of| of == language));
         let title = match served {
             true => format!("Language servers for {}", language.name()),
             false => format!("No language server for {}", language.name()),
@@ -578,31 +590,32 @@ impl AppState {
         // One already running has to go for the new one to be looked for, and
         // one given up on has to be forgiven. A restart does both and hands the
         // files back itself: once for the languages sharing the server.
-        let mut restarted = HashSet::new();
-        let looked_for: Vec<(Language, Root)> = self
+        let brought = plan.as_ref().map_or_else(HashSet::new, |plan| plan.servers());
+        let concerned: Vec<(Key, bool)> = self
             .lsp
             .iter()
-            .filter(|((served, _), status)| {
-                languages.contains(served) && !matches!(status, LspStatus::NotInstalled { .. } | LspStatus::NotConfigured)
-            })
-            .map(|(key, _)| key.clone())
+            .filter(|(by, _)| self.may_be(by, &brought))
+            .map(|(by, status)| (by.clone(), matches!(status, LspStatus::NotInstalled { .. } | LspStatus::NotConfigured)))
             .collect();
-        for (served, root) in &looked_for {
-            let first = self.servers.key(*served, None);
-            if restarted.insert((first, root)) {
-                w.lsp.server(ServerOp::Restart, *served, root.clone());
+        for (by, is_missing) in &concerned {
+            match is_missing {
+                true => drop(self.lsp.remove(by)),
+                false => w.lsp.server(ServerOp::Restart, by.clone()),
             }
         }
-        self.lsp.retain(|key, _| !languages.contains(&key.0) || looked_for.contains(key));
-        let docs: Vec<DocId> = self
+        // What was told to one that could not start is told again.
+        let restarted = |by: &Key| concerned.iter().any(|(other, is_missing)| other == by && !is_missing);
+        let waiting: Vec<(DocId, Vec<Key>)> = self
             .docs
             .iter()
-            .filter(|(_, d)| languages.contains(&d.language) && d.path.is_some())
-            .filter(|(_, d)| !looked_for.contains(&(d.language, self.served_root(d))))
-            .map(|(id, _)| id)
+            .filter(|(_, doc)| doc.path.is_some())
+            .map(|(id, doc)| (id, self.servers_of(doc).into_iter().filter(|by| self.may_be(by, &brought) && !restarted(by)).collect()))
+            .filter(|(_, servers): &(DocId, Vec<Key>)| !servers.is_empty())
             .collect();
-        for id in docs {
-            self.withdraw(id, w);
+        for (id, servers) in waiting {
+            for by in &servers {
+                self.leave_server(id, by, w);
+            }
             self.announce_if_shown(id, w);
         }
     }

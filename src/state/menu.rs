@@ -115,8 +115,7 @@ impl AppState {
             Action::LayOut { view } => ever(self.can_lay_out(*view)),
             Action::LspQuery { view, kind, .. } => ever(!self.server_declines(*view, *kind)),
             Action::LspServer { view, op: ServerOp::Stop } => {
-                let status = self.served(*view).and_then(|key| self.lsp.get(&key));
-                now(matches!(status, Some(LspStatus::Running(_) | LspStatus::Starting(_))))
+                now(self.served(*view).iter().any(|by| matches!(self.lsp_status(by), LspStatus::Running(_) | LspStatus::Starting(_))))
             }
             Action::ReopenClosedTab => now(!self.win().closed.is_empty()),
             Action::CloseOtherTabs { keep, .. } => {
@@ -172,10 +171,11 @@ impl AppState {
             || self.format_settings.language_server && self.could_ask_server(view) && !self.server_declines(view, Ask::Format)
     }
 
-    /// Whether the server of this view has said it does not answer this. One
+    /// Whether every server of this view has said it does not answer this. One
     /// that has not started has said nothing.
     fn server_declines(&self, view: TabId, kind: Ask) -> bool {
-        self.served(view).and_then(|key| self.able.get(&key)).is_some_and(|able| able.declines.contains(&kind))
+        let servers = self.served(view);
+        !servers.is_empty() && servers.iter().all(|by| self.able.get(by).is_some_and(|able| able.declines.contains(&kind)))
     }
 }
 
@@ -312,7 +312,7 @@ mod tests {
             assert_eq!(offers(&state, command.clone(), &text), Offer::Yes);
         }
         let able = crate::workers::lsp::Abilities { declines: vec![Ask::Declaration, Ask::Naming], ..Default::default() };
-        state.able.insert(state.served(view).unwrap(), std::sync::Arc::new(able));
+        state.able.insert(state.served(view).remove(0), std::sync::Arc::new(able));
         for command in asks {
             assert_eq!(offers(&state, command, &text), Offer::Never);
         }

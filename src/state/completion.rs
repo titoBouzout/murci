@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 use crate::state::document::DocId;
 use crate::state::tab::TabId;
-use crate::workers::lsp::{Completion, Span};
+use crate::workers::lsp::{Completion, Key, Span};
 
 /// The list a view has up, and where it is being typed.
 pub struct Session {
@@ -36,23 +36,21 @@ pub struct Session {
     /// one must not type into the tab behind it.
     pub view: TabId,
     pub doc: DocId,
-    /// The question these rows answer, which is what the rest of one is asked
-    /// for by.
-    pub answer: u64,
+    /// The question these rows answer, put to every server that could.
+    pub round: u64,
+    /// What each of them said, in the order they are asked.
+    pub parts: Vec<Part>,
     /// What the rows replace, each by what the server said of it (`over`): one
     /// for nearly every list, and more where TypeScript has a name that needs
     /// brackets take the dot before it.
     pub runs: Vec<Run>,
-    /// Every row the server sent, in the order it sent them.
+    /// Every row they sent, in the order of `parts` and then theirs.
     pub items: Vec<Completion>,
     /// Indices into `items`, best match first: what is actually on screen.
     /// Recomputed by [`Session::refilter`] when the text changes.
     pub shown: Vec<u32>,
     /// Which of `shown` is in force, as a position in that list.
     pub selected: usize,
-    /// The server said its list was partial (`isIncomplete`): it wants asking
-    /// again as more is typed, rather than the rows being narrowed here.
-    pub incomplete: bool,
     /// The document version and the caret `shown` was computed for. Anything
     /// else on screen means the list is about text that is no longer there,
     /// and it is dropped rather than drawn.
@@ -61,12 +59,24 @@ pub struct Session {
     /// The caret the server answered about: it was told of what is typed up to
     /// there, and may have left out the names that do not go on from it.
     pub answered_at: usize,
-    /// What accepts a row that does not say for itself, where the list did.
-    pub commits: Option<Vec<char>>,
     /// The page about each row rested on so far, by its place in `items`: a
     /// view like a popup's, or none where there is nothing to say. They go when
     /// the list does.
     pub described: HashMap<usize, Option<TabId>>,
+}
+
+/// One server's answer.
+pub struct Part {
+    /// The request it answers, which is what the rest of a row is asked for by.
+    pub answer: u64,
+    pub by: Key,
+    /// How many rows it has.
+    pub rows: usize,
+    /// It said its list was partial (`isIncomplete`): it wants asking again as
+    /// more is typed, rather than the rows being narrowed here.
+    pub incomplete: bool,
+    /// What accepts a row that does not say for itself, where the list did.
+    pub commits: Option<Vec<char>>,
 }
 
 /// What a row replaces, up to the caret and past it.
@@ -93,6 +103,50 @@ impl Session {
         self.runs.iter().map(|run| run.start).max().unwrap_or(self.at)
     }
 
+    /// The place in `parts` of whose row this is.
+    fn whose(&self, index: usize) -> usize {
+        let ends = self.parts.iter().scan(0, |end, part| {
+            *end += part.rows;
+            Some(*end)
+        });
+        ends.take_while(|end| *end <= index).count()
+    }
+
+    /// The answer a row was in.
+    pub fn part_of(&self, index: usize) -> Option<&Part> {
+        self.parts.get(self.whose(index))
+    }
+
+    /// Where a row is, by the answer it was in and its place there.
+    pub fn row_of(&self, answer: u64, sent: usize) -> Option<usize> {
+        let at = self.parts.iter().position(|part| part.answer == answer)?;
+        let before = self.rows_before(at);
+        let rows = self.items.get(before..before + self.parts[at].rows)?;
+        Some(before + rows.iter().position(|item| item.index == sent)?)
+    }
+
+    fn rows_before(&self, part: usize) -> usize {
+        self.parts[..part].iter().map(|part| part.rows).sum()
+    }
+
+    pub fn incomplete(&self) -> bool {
+        self.parts.iter().any(|part| part.incomplete)
+    }
+
+    /// Put another server's answer with the others, `at` its place among them.
+    pub fn add(&mut self, at: usize, part: Part, items: Vec<Completion>, runs: Vec<Run>) {
+        let before = self.rows_before(at);
+        let moved = |(row, page)| (if row < before { row } else { row + part.rows }, page);
+        self.described = std::mem::take(&mut self.described).into_iter().map(moved).collect();
+        self.parts.insert(at, part);
+        self.items.splice(before..before, items);
+        for run in runs {
+            if !self.runs.iter().any(|had| had.over == run.over) {
+                self.runs.push(run);
+            }
+        }
+    }
+
     /// Put the rows the prefix matches in front, best first.
     ///
     /// Cost is one pass over the rows the server sent plus a sort of the ones
@@ -116,6 +170,8 @@ impl Session {
         matched.sort_by(|(a_score, a), (b_score, b)| {
             b_score
                 .cmp(a_score)
+                // What one server sorts by says nothing of another's.
+                .then_with(|| if self.parts.len() > 1 { self.whose(*a as usize).cmp(&self.whose(*b as usize)) } else { std::cmp::Ordering::Equal })
                 .then_with(|| self.items[*a as usize].sort.cmp(&self.items[*b as usize].sort))
                 .then(a.cmp(b))
         });

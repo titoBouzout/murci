@@ -81,8 +81,6 @@ pub(super) struct Ears {
     pub(super) key: Key,
     /// What is running, by the name it was started under.
     pub(super) command: String,
-    /// One it answers for, to ask for its log by.
-    pub(super) language: Option<Language>,
     /// The process this reads, so nothing it says is taken for a
     /// replacement's.
     pub(super) pid: u32,
@@ -101,17 +99,13 @@ pub(super) struct Ears {
 
 impl Ears {
     fn work(&self, what: &str) -> Work {
-        work(&self.command, what, self.language, &self.key.1)
+        work(&self.command, what, &self.key)
     }
 }
 
 /// What a server is at, as its row says it.
-pub(super) fn work(command: &str, what: &str, language: Option<Language>, root: &Root) -> Work {
-    let work = Work::new(format!("{command}: {what}")).passing();
-    match language {
-        Some(language) => work.of_server(language, root.clone()),
-        None => work,
-    }
+pub(super) fn work(command: &str, what: &str, key: &Key) -> Work {
+    Work::new(format!("{command}: {what}")).passing().of_server(key.clone())
 }
 
 /// Whether a server that is gone was ended for want of memory. Waits.

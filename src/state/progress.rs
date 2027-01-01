@@ -22,9 +22,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
-use crate::syntax::Language;
 use crate::user::settings::Background;
-use crate::workers::lsp::Root;
+use crate::workers::lsp::Key;
 
 /// The next task id. Never reused, so a late word from a finished job cannot
 /// land on a running one.
@@ -51,7 +50,7 @@ pub struct Work {
     passing: bool,
     stop: Option<Stop>,
     /// The language server doing it, whose log says more.
-    pub server: Option<(Language, Root)>,
+    pub server: Option<Key>,
 }
 
 impl Work {
@@ -80,8 +79,8 @@ impl Work {
         self.stopped_by(move || flag.store(true, Ordering::Relaxed))
     }
 
-    pub fn of_server(mut self, language: Language, root: Root) -> Work {
-        self.server = Some((language, root));
+    pub fn of_server(mut self, by: Key) -> Work {
+        self.server = Some(by);
         self
     }
 

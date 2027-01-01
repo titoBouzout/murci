@@ -12,7 +12,7 @@ use crate::state::groups::{Edge, GroupId};
 use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::{Ask, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
+use crate::workers::lsp::{Ask, Key, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -803,7 +803,7 @@ pub enum Action {
     LspServer { view: TabId, op: ServerOp },
     /// A server's recent log, by the name it is started under, asked for
     /// by `ServerOp::Log`; `None` when it has not run in that project.
-    LspLog { server: String, language: Language, root: Root, log: Option<String> },
+    LspLog { by: Key, server: String, log: Option<String> },
     /// A server asks for something it wrote to be given a name.
     LspRenameAt { path: PathBuf, line: usize, character: usize },
     /// A server asking the user something (`window/showMessageRequest`), with
@@ -1420,16 +1420,15 @@ pub enum Action {
         detail: String,
     },
     /// The project a file is in, or none: what `FsHandle::find_project` found.
-    ProjectFound { path: PathBuf, language: Language, root: Root },
-    /// What a server is doing, filed against every language it answers for
-    /// in the project it was started for.
-    LspStatusChanged { language: Language, root: Root, status: LspStatus },
+    /// With the servers beside its main one it is set up for.
+    ProjectFound { path: PathBuf, language: Language, root: Root, set_up: Vec<&'static str> },
+    /// What a server is doing.
+    LspStatusChanged { by: Key, status: LspStatus },
     /// A server nobody was using has been let go of: nothing runs there now.
-    LspRetired(crate::workers::lsp::Key),
-    /// What a server can be asked unasked, from what it said it can do. Per
-    /// language and project, like the status, and read to decide whether a
-    /// keystroke, a save or a rest is worth a round trip.
-    LspAble { language: Language, root: Root, able: std::sync::Arc<crate::workers::lsp::Abilities> },
+    LspRetired(Key),
+    /// What a server can be asked unasked, from what it said it can do: read to
+    /// decide whether a keystroke, a save or a rest is worth a round trip.
+    LspAble { by: Key, able: std::sync::Arc<crate::workers::lsp::Abilities> },
     /// A server died with documents announced to it — tsserver runs out of
     /// heap on a big enough project and node aborts. Nothing on our side
     /// noticed before: the documents stayed marked as announced, so every
@@ -1442,12 +1441,12 @@ pub enum Action {
     /// faster than it can start (see `MAX_CRASHES`): re-announcing then is a
     /// respawn loop, and the file is left for the next query to announce.
     /// An announcement no server was there to take.
-    LspNotOpened(PathBuf),
+    LspNotOpened { by: Key, path: PathBuf },
     /// Something a server wants the user to know.
     LspSaid { by: crate::workers::lsp::Key, text: String },
     /// The user is back from another program.
     Returned,
-    LspServerLost { language: Language, root: Option<PathBuf>, reopen: bool },
+    LspServerLost { by: Key, reopen: bool },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has
     /// moved on since is dropped, never shown.

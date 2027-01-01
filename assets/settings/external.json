@@ -35,6 +35,15 @@
   // pip package of the Python server pylsp.
   "pylsp": "python-lsp-server",
 
+  // pip package of the Python linter ruff.
+  "ruff": "ruff",
+
+  // npm package of the linter biome.
+  "biome": "@biomejs/biome",
+
+  // npm package of the linter oxlint.
+  "oxlint": "oxlint",
+
   // pip package of the Python server jedi-language-server.
   "jedi_language_server": "jedi-language-server",
 

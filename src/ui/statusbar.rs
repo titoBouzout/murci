@@ -856,7 +856,7 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
         super::tooltip::on(state, &response, hint);
         response.clicked().then_some(Action::RunCommand(command))
     };
-    let status = state.doc_lsp_status(doc);
+    let Some((_, status)) = state.doc_server(doc) else { return actions };
     // A missing server is the one status you can do something about, and since
     // the sidebar no longer carries a list of servers this is the only place
     // that offers it: not a dim fact you may click, but a button naming what
@@ -1057,6 +1057,7 @@ mod tests {
         state.docs[doc].diagnostics.accept(version, Vec::new().into());
         assert_eq!(counts(&said(&state)), [pair(WARNING, ""), pair(ERROR, "")]);
         let at = |severity| Diagnostic {
+            by: Default::default(),
             said: Default::default(),
             line: 0,
             start_u16: 0,
@@ -1146,11 +1147,12 @@ mod tests {
         let doc = state.view(state.active_tab_id().unwrap()).unwrap().doc;
         let long = "something went wrong while nobody was looking at it ".repeat(12);
         state.docs[doc].syntax = Some("Markdown".into());
+        state.docs[doc].language = crate::syntax::Language::Markdown;
         state.docs[doc].git_branch = Some("a-branch-with-a-name-somebody-thought-about".into());
         state.apply(Action::LanguageToolMissing(true), &w);
         state.apply(Action::Status(long.clone()), &w);
-        let language = state.docs[doc].language;
-        state.apply(Action::LspStatusChanged { language, root: None, status: LspStatus::Failed(long.clone()) }, &w);
+        let by = state.servers_of(&state.docs[doc]).remove(0);
+        state.apply(Action::LspStatusChanged { by, status: LspStatus::Failed(long.clone()) }, &w);
         let ctx = egui::Context::default();
         crate::ui::icon::install(&ctx, &Default::default(), &[]);
         ctx.all_styles_mut(|style| {

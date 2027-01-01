@@ -3920,8 +3920,8 @@ fn decoration_watch(
     let wanted = [
         (Ask::Hints, view.prefs.inlay_hints(settings), about, DECORATION_REST),
         (Ask::Tokens, view.prefs.semantic_colors(settings), about, DECORATION_REST),
-        (Ask::Blocks, able.is_some_and(|able| able.blocks) && view.prefs.folding(settings), whole, WHOLE_FILE_REST),
-        (Ask::Colors, able.is_some_and(|able| able.colors) && settings.color_preview, whole, WHOLE_FILE_REST),
+        (Ask::Blocks, able.as_ref().is_some_and(|able| able.blocks) && view.prefs.folding(settings), whole, WHOLE_FILE_REST),
+        (Ask::Colors, able.as_ref().is_some_and(|able| able.colors) && settings.color_preview, whole, WHOLE_FILE_REST),
     ];
     let mut actions = Vec::new();
     for (kind, on, about, rest) in wanted {

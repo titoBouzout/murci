@@ -352,7 +352,7 @@ fn asks_for(state: &AppState, popup: &Popup) -> Vec<(&'static str, Ask)> {
     // of four buttons that can only say no.
     // They are asked where the popup's own question was, so one that is no
     // server's answer has nowhere to ask them.
-    let able = popup.asked.as_ref().and_then(|asked| state.able.get(&(asked.language, asked.root.clone())));
+    let able = popup.asked.as_ref().and_then(|asked| state.able.get(&asked.by));
     let label = |kind: Ask| if kind == Ask::TypeDefinition { "type" } else { kind.label() };
     able.map(|able| able.next.iter().map(|&kind| (label(kind), kind)).collect()).unwrap_or_default()
 }

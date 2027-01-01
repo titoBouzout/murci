@@ -2,7 +2,8 @@
 
 use super::*;
 use super::found::plural;
-use crate::workers::lsp::{Key, Overloads, Signature};
+use std::sync::Arc;
+use crate::workers::lsp::{Abilities, Overloads, Registry, ServerId, Signature, ASKED_OF_ALL};
 use popup::Others;
 
 /// Whether an answer is TypeScript not saying what a type is. It does so for
@@ -30,6 +31,10 @@ const WIDEN_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200
 /// What a save asks for before it writes, in order: what changes the text, and
 /// then what lays the result out.
 const BEFORE_A_SAVE: [Ask; 4] = [Ask::FixAll, Ask::OrganizeImports, Ask::BeforeSave, Ask::Format];
+
+/// One of those, and the server it is asked of: none for the layout, which finds
+/// its own.
+pub(super) type Step = (Ask, Option<Key>);
 
 /// One edit a file: what is said of it more than once was all worked out from
 /// the same text. Not across a file being moved or deleted in between. What goes
@@ -109,23 +114,26 @@ impl AppState {
 
     /// Whether the server of a language was looked for and is not installed.
     fn is_missing(&self, language: Language) -> bool {
-        self.lsp.iter().any(|((of, _), status)| *of == language && matches!(status, LspStatus::NotInstalled { .. }))
+        let Some((main, _)) = self.servers.key(language, None) else { return true };
+        self.lsp.iter().any(|((id, _), status)| *id == main && matches!(status, LspStatus::NotInstalled { .. }))
     }
 
-    /// The block the caret of a view is in, and the project its server is of.
-    /// The primary caret, as with every question.
-    pub(super) fn block_under(&self, view: TabId) -> Option<(crate::syntax::embed::Block, Root)> {
+    /// The block the caret of a view is in, and its server: only the main one,
+    /// since a linter has no file there to read its rules for. The primary
+    /// caret, as with every question.
+    pub(super) fn block_under(&self, view: TabId) -> Option<(crate::syntax::embed::Block, Key)> {
         let editor = self.views.get(&view)?;
         let doc = self.docs.get(editor.doc)?;
         let block = self.block_at(doc, editor.cursor())?;
         let root = self.query_root(editor.doc, doc.path.as_deref()?, block.language);
-        Some((block, root))
+        let by = self.servers.key(block.language, root)?;
+        Some((block, by))
     }
 
-    /// What the server asked about the caret can be asked.
-    fn able_here(&self, view: TabId) -> Option<&crate::workers::lsp::Abilities> {
+    /// What the servers asked about the caret can be asked.
+    fn able_here(&self, view: TabId) -> Option<Arc<Abilities>> {
         match self.block_under(view) {
-            Some((block, root)) => self.able.get(&(block.language, root)).map(|able| &**able),
+            Some((_, by)) => self.able.get(&by).cloned(),
             None => self.able(view),
         }
     }
@@ -192,15 +200,28 @@ impl AppState {
         reply
     }
 
-    /// What the server a document is announced to can be asked unasked.
-    pub(super) fn able_of(&self, doc: &Document) -> Option<&crate::workers::lsp::Abilities> {
-        let served = doc.lsp_open.then(|| (doc.language, doc.lsp_root.clone()))?;
-        self.able.get(&served).map(|able| &**able)
+    /// What the servers a document is announced to can be asked unasked.
+    pub(super) fn able_of(&self, doc: &Document) -> Option<Arc<Abilities>> {
+        Abilities::of_all(doc.servers.iter().filter_map(|by| self.able.get(by)))
     }
 
     /// The same for a view's.
-    pub fn able(&self, view: TabId) -> Option<&crate::workers::lsp::Abilities> {
+    pub fn able(&self, view: TabId) -> Option<Arc<Abilities>> {
         self.able_of(self.doc_of(view)?)
+    }
+
+    /// Which of these a question is put to: the first that says it answers it,
+    /// or that has not said yet, or every one of those where the answers can be
+    /// put together. Where none does, the first says why not.
+    fn put_to(&self, kind: Ask, mut servers: Vec<Key>) -> Vec<Key> {
+        let answers = |by: &Key| self.able.get(by).is_none_or(|able| able.answers.contains(&kind));
+        if servers.len() > 1 && servers.iter().any(answers) {
+            servers.retain(answers);
+        }
+        if !ASKED_OF_ALL.contains(&kind) {
+            servers.truncate(1);
+        }
+        servers
     }
 
     /// How long a question a save waits behind may take.
@@ -208,45 +229,80 @@ impl AppState {
         save.then(|| std::time::Duration::from_millis(self.format_settings.timeout_ms))
     }
 
+    /// What a save does first, in order: each server's part of a step before the
+    /// next step.
+    fn steps_of_save(&self, view: TabId) -> Vec<Step> {
+        let servers = self.doc_of(view).map_or(&[][..], |doc| &doc.servers);
+        let of = |kind: Ask, by: &Key| {
+            let Some(able) = self.able.get(by) else { return false };
+            match kind {
+                Ask::FixAll => self.format_settings.fix_on_save && able.fix_all,
+                Ask::OrganizeImports => self.format_settings.organize_imports_on_save && able.organize_imports,
+                _ => able.before_save,
+            }
+        };
+        BEFORE_A_SAVE
+            .into_iter()
+            .flat_map(|kind| match kind {
+                Ask::Format => vec![(kind, None)],
+                _ => servers.iter().filter(|by| of(kind, by)).map(|by| (kind, Some(by.clone()))).collect(),
+            })
+            .collect()
+    }
+
     /// The next step of a save, `after` one that is over however it ended, and
     /// the write when there is none left.
-    pub(super) fn save_on(&mut self, view: TabId, after: Option<Ask>, w: &Workers) {
-        let done = after.and_then(|kind| BEFORE_A_SAVE.iter().position(|step| *step == kind)).map_or(0, |at| at + 1);
-        if !BEFORE_A_SAVE[done..].iter().any(|step| self.before_a_save(view, *step, w)) {
+    pub(super) fn save_on(&mut self, view: TabId, after: Option<Step>, w: &Workers) {
+        let steps = self.steps_of_save(view);
+        let turn = |kind: Ask| BEFORE_A_SAVE.iter().position(|step| *step == kind);
+        let done = after.and_then(|after| {
+            // A server gone since is no longer among them.
+            let same = steps.iter().position(|step| *step == after);
+            same.or_else(|| steps.iter().rposition(|(kind, _)| turn(*kind) <= turn(after.0)))
+        });
+        let left = done.map_or(0, |at| at + 1);
+        if !steps.into_iter().skip(left).any(|step| self.before_a_save(view, step, w)) {
             self.write_now(view, w);
         }
     }
 
     /// Start one of them, and whether there was anything to start.
-    fn before_a_save(&mut self, view: TabId, step: Ask, w: &Workers) -> bool {
+    fn before_a_save(&mut self, view: TabId, (step, to): Step, w: &Workers) -> bool {
         let Some(id) = self.views.get(&view).map(|v| v.doc) else { return false };
-        let Some(doc) = self.docs.get(id).filter(|doc| !doc.read_only) else { return false };
-        let (able, settings) = (self.able_of(doc), &self.format_settings);
-        let wanted = match step {
-            Ask::FixAll => settings.fix_on_save && able.is_some_and(|able| able.fix_all),
-            Ask::OrganizeImports => settings.organize_imports_on_save && able.is_some_and(|able| able.organize_imports),
-            Ask::BeforeSave => able.is_some_and(|able| able.before_save),
-            // The project's own tool first, and the server only where nothing
-            // here matches the file: `lay_out_with` is the one place that
-            // order is decided, so a save and the Format command cannot come
-            // to different answers about the same file.
-            _ => {
-                if !settings.is_on_save(self.syntax_of(id)) {
-                    return false;
-                }
-                // Already being laid out, by name: the save is what comes after.
-                if let Some(job) = self.formats.values_mut().find(|job| job.doc == id) {
-                    job.save = true;
-                    return true;
-                }
-                return self.lay_out_with(view, true, w);
-            }
-        };
-        if wanted {
-            let detail = self.ask_detail(view, step, None);
-            self.lsp_query(view, Question { auto: true, detail, save: true, ..Question::about(step) }, w);
+        if self.docs.get(id).is_none_or(|doc| doc.read_only) {
+            return false;
         }
-        wanted
+        // The project's own tool first, and the server only where nothing
+        // here matches the file: `lay_out_with` is the one place that
+        // order is decided, so a save and the Format command cannot come
+        // to different answers about the same file.
+        if to.is_none() {
+            if !self.format_settings.is_on_save(self.syntax_of(id)) {
+                return false;
+            }
+            // Already being laid out, by name: the save is what comes after.
+            if let Some(job) = self.formats.values_mut().find(|job| job.doc == id) {
+                job.save = true;
+                return true;
+            }
+            return self.lay_out_with(view, true, w);
+        }
+        let detail = self.ask_detail(view, step, None);
+        self.lsp_query(view, Question { auto: true, detail, save: true, to, ..Question::about(step) }, w);
+        true
+    }
+
+    /// What comes after an answer whose changes are made, or that had none: the
+    /// save waiting on it, or the next server the same was asked of.
+    fn go_on(&mut self, ask: &PendingAsk, w: &Workers) {
+        if ask.save {
+            return self.save_on(ask.view, Some(ask.step()), w);
+        }
+        let mut rest = ask.rest.iter().cloned();
+        if let Some(to) = rest.next() {
+            let detail = self.ask_detail(ask.view, ask.kind, None);
+            self.lsp_query(ask.view, Question { auto: true, detail, to: Some(to), rest: rest.collect(), ..Question::about(ask.kind) }, w);
+        }
     }
 
     /// Ask a server about a view's caret.
@@ -262,13 +318,13 @@ impl AppState {
     /// see [`linked_place`], which is what makes a word inside an answer
     /// something that can be asked about in its turn.
     pub(super) fn lsp_query(&mut self, view: TabId, ask: Question, w: &Workers) {
-        let Question { kind, at, auto, detail, save, chase } = ask;
+        let Question { kind, at, auto, detail, save, chase, to, mut rest } = ask;
         // A save waiting on this question has to happen whatever becomes of
         // the question: there is no server, the file is not one, the answer
         // never comes. So every way out of here goes through this.
         let give_up = |state: &mut AppState, w: &Workers| {
             if save {
-                state.save_on(view, Some(kind), w);
+                state.save_on(view, Some((kind, to.clone())), w);
             }
         };
         let Some(editor) = self.views.get(&view) else {
@@ -308,14 +364,14 @@ impl AppState {
             && !self.project_known(path, *language, w)
         {
             if save {
-                return self.save_on(view, Some(kind), w);
+                return give_up(self, w);
             }
             self.unasked.retain(|unasked| unasked.view != view || unasked.question.kind != kind);
-            let question = Question { kind, at: Some(pos), auto, detail, save, chase };
+            let question = Question { kind, at: Some(pos), auto, detail, save, chase, to, rest };
             self.unasked.push(Unasked { path: path.clone(), language: *language, view, version, question });
             return;
         }
-        let (path, language, line, character, root) = match self.askable(doc_id, place) {
+        let (path, language, line, character, servers) = match self.askable(doc_id, place) {
             Ok(askable) => askable,
             Err(why) => {
                 give_up(self, w);
@@ -323,19 +379,32 @@ impl AppState {
             }
         };
 
+        let mut servers = match &to {
+            Some(to) => vec![to.clone()],
+            None => self.put_to(kind, servers),
+        };
         // Nothing to wait for: it answers no question before it has started,
         // and a save must not take as long as that.
-        if save && matches!(self.lsp_status(language, &root), LspStatus::Starting(_)) {
-            return self.save_on(view, Some(kind), w);
+        if save && servers.iter().any(|by| matches!(self.lsp_status(by), LspStatus::Starting(_))) {
+            return give_up(self, w);
         }
-
         // A question about a file the server was never told about is a
         // question about whatever is on disk, or an error. It normally is
         // announced already and this does nothing; after a server crashed it
         // is how the file gets back onto its replacement.
         self.notify_lsp_open(doc_id, w);
+        // What changes the file is each one's to change, one after another.
+        if kind.only().is_some() && to.is_none() && !save {
+            let others = self.docs.get(doc_id).map(|doc| doc.servers.clone()).unwrap_or_default();
+            let can = |by: &Key| self.able.get(by).is_some_and(|able| able.answers.contains(&kind));
+            rest = others.into_iter().filter(|by| can(by) && !servers.contains(by)).collect();
+        }
         let path = match block {
-            Some(block) => self.tell_embedded(doc_id, block, root.clone(), w).unwrap_or(path),
+            Some(block) => {
+                servers.truncate(1);
+                let Some(by) = servers.first().cloned() else { return give_up(self, w) };
+                self.tell_embedded(doc_id, block, by, w).unwrap_or(path)
+            }
             None => path,
         };
 
@@ -346,19 +415,9 @@ impl AppState {
         // merely ignored.
         //
         // Each server is asked for its own part of what is declared.
-        let elsewhere = |ask: &PendingAsk| kind == Ask::Named && ask.asked.as_ref().is_some_and(|asked| asked.root != root);
+        let elsewhere = |ask: &PendingAsk| kind == Ask::Named && ask.asked.as_ref().is_some_and(|asked| !servers.contains(&asked.by));
         self.call_off(|_, ask| ask.kind == kind && ask.view == view && !elsewhere(ask), w);
 
-        // The root goes with the question, because the answer keeps it: a popup
-        // remembers the question it answered, down to which server was asked
-        // (see [`popup::Asked`]).
-        let sent = popup::Asked {
-            path: path.clone(),
-            line,
-            character,
-            language,
-            root: root.clone(),
-        };
         let footing = match kind {
             Ask::Rename | Ask::Actions | Ask::OrganizeImports | Ask::AddImports | Ask::FixAll | Ask::Lenses => Footing::Texts(self.texts()),
             _ => match detail {
@@ -366,22 +425,38 @@ impl AppState {
                 _ => Footing::Alone,
             },
         };
-        let asked = Some(sent);
         let narrowed = match &detail {
             Detail::Name(query) if kind == Ask::Symbols => Some(query.clone()),
             _ => None,
         };
-        let request = self.file(PendingAsk { footing, auto, save, chase, asked, narrowed, ..PendingAsk::new(kind, view, pos, doc_id, version) });
-        // A server that never answers must not leave a growing map behind.
-        // Only the newest few can still be interesting — and the ones let go
-        // of here are let go of at the server too. Never one somebody asked:
-        // there is one of a kind per view, and they are waiting for it.
-        self.call_off(|id, ask| ask.auto && id + 32 <= request, w);
         let patience = match kind {
             Ask::Widen => Some(WIDEN_PATIENCE),
             _ => self.patience(save),
         };
-        w.lsp.query(request, kind, path, language, root, line, character, detail, patience);
+        // The server goes with the question, because the answer keeps it: a
+        // popup remembers the question it answered, down to which server was
+        // asked (see [`popup::Asked`]).
+        let round = if servers.len() > 1 { self.next_ask } else { 0 };
+        for by in servers {
+            let asked = Some(popup::Asked { path: path.clone(), line, character, language, by: by.clone() });
+            let request = self.file(PendingAsk {
+                footing: footing.clone(),
+                auto,
+                save,
+                chase: chase.clone(),
+                asked,
+                narrowed: narrowed.clone(),
+                round,
+                rest: rest.clone(),
+                ..PendingAsk::new(kind, view, pos, doc_id, version)
+            });
+            // A server that never answers must not leave a growing map behind.
+            // Only the newest few can still be interesting — and the ones let go
+            // of here are let go of at the server too. Never one somebody asked:
+            // there is one of a kind per view, and they are waiting for it.
+            self.call_off(|id, ask| ask.auto && id + 32 <= request, w);
+            w.lsp.query(request, kind, path.clone(), by, line, character, detail.clone(), patience);
+        }
         if !auto {
             self.set_status(waiting_for(kind));
         }
@@ -422,13 +497,13 @@ impl AppState {
         }
     }
 
-    /// Where a question goes — the file, the position, and the project whose
-    /// server is asked — or why it cannot go anywhere.
+    /// Where a question may go — the file, the position, and the servers there are
+    /// to ask — or why it cannot go anywhere.
     pub(super) fn askable(
         &self,
         doc: DocId,
         place: Option<(PathBuf, Language, usize, usize)>,
-    ) -> Result<(PathBuf, Language, usize, usize, Root), Refusal> {
+    ) -> Result<(PathBuf, Language, usize, usize, Vec<Key>), Refusal> {
         let Some((path, language, line, character)) = place else {
             return Err(Refusal::NoFile);
         };
@@ -439,13 +514,22 @@ impl AppState {
         if own_file.is_some_and(|d| self.lsp_settings.is_generated(&d.text)) {
             return Err(Refusal::Generated);
         }
-        let root = self.query_root(doc, &path, language);
-        match self.lsp_status(language, &root) {
-            LspStatus::NotInstalled { .. } => return Err(Refusal::NotInstalled),
-            LspStatus::Stopped => return Err(Refusal::Stopped),
-            _ => {}
+        let all = self.query_servers(doc, &path, language);
+        let there = |by: &&Key| !matches!(self.lsp_status(by), LspStatus::NotInstalled { .. } | LspStatus::Stopped);
+        let mut servers: Vec<Key> = all.iter().filter(there).cloned().collect();
+        if servers.is_empty() {
+            return Err(match all.first().map(|by| self.lsp_status(by)) {
+                Some(LspStatus::Stopped) => Refusal::Stopped,
+                Some(_) => Refusal::NotInstalled,
+                None => Refusal::NoServer(language),
+            });
         }
-        Ok((path, language, line, character, root))
+        // One that failed is only asked where nobody else can be.
+        let works = |by: &Key| !matches!(self.lsp_status(by), LspStatus::Failed(_));
+        if servers.iter().any(works) {
+            servers.retain(works);
+        }
+        Ok((path, language, line, character, servers))
     }
 
     /// Answer a question no server can be asked, as [`Refusal::response`] says.
@@ -607,21 +691,21 @@ impl AppState {
         let doc = self.docs.get(id)?;
         let (line, character) = doc.lsp_position(pos);
         let told = doc.embedded.as_ref().filter(|told| told.lines.contains(&line) && self.block_at(doc, pos).is_some());
-        let (path, language, root) = match told {
-            Some(told) => (doc.embedded_path()?, told.language, told.root.clone()),
+        let (path, language, by) = match told {
+            Some(told) => (doc.embedded_path()?, told.language, told.by.clone()),
             None => {
                 let path = doc.path.clone()?;
-                let root = self.query_root(id, &path, doc.language);
-                (path, doc.language, root)
+                let by = self.query_servers(id, &path, doc.language).into_iter().next()?;
+                (path, doc.language, by)
             }
         };
-        Some(popup::Asked { path, line, character, language, root })
+        Some(popup::Asked { path, line, character, language, by })
     }
 
     /// Have the server of a block of code know it as it is, and what it knows
     /// it by.
-    fn tell_embedded(&mut self, id: DocId, block: crate::syntax::embed::Block, root: Root, w: &Workers) -> Option<PathBuf> {
-        if self.docs.get_mut(id)?.tell_embedded(block, root, w) {
+    fn tell_embedded(&mut self, id: DocId, block: crate::syntax::embed::Block, by: Key, w: &Workers) -> Option<PathBuf> {
+        if self.docs.get_mut(id)?.tell_embedded(block, by, w) {
             self.sync_lsp_roots(w);
         }
         self.docs.get(id)?.embedded_path()
@@ -706,22 +790,17 @@ impl AppState {
         let palette::Kind::ProjectSymbol { view, asked } = &palette.kind else { return };
         let (view, query) = (*view, palette.query().to_string());
         let answered = |by: &Key| asked.iter().any(|answer| answer.by == *by && answer.sent == query);
-        let own = self.served(view).and_then(|(language, root)| self.servers.key(language, root));
-        let mut others: Vec<(Key, Language)> = self
-            .lsp
-            .iter()
-            .filter(|(_, status)| matches!(status, LspStatus::Running(_)))
-            .filter_map(|((language, root), _)| Some((self.servers.key(*language, root.clone())?, *language)))
-            .filter(|(by, _)| Some(by) != own.as_ref())
-            .collect();
-        others.sort_by(|(a, _), (b, _)| a.cmp(b));
-        others.dedup_by(|(a, _), (b, _)| a == b);
+        let own = self.put_to(Ask::Named, self.served(view)).into_iter().next();
+        let can = |by: &Key| self.able.get(by).is_none_or(|able| able.answers.contains(&Ask::Named));
+        let running = self.lsp.iter().filter(|(_, status)| matches!(status, LspStatus::Running(_))).map(|(by, _)| by);
+        let mut others: Vec<Key> = running.filter(|by| Some(*by) != own.as_ref() && can(by)).cloned().collect();
+        others.sort();
         let due = |state: &AppState, by: &Key| !answered(by) && !state.asking_symbols(view, by);
-                let others: Vec<(Key, Language)> = others.into_iter().filter(|(by, _)| due(self, by)).collect();
+                let others: Vec<Key> = others.into_iter().filter(|by| due(self, by)).collect();
         // With no server of its own, that is only worth saying where nobody
         // else can answer.
         let own_due = own.as_ref().map_or(asked.is_empty() && others.is_empty(), |by| due(self, by));
-        let sent = own.iter().filter(|_| own_due).chain(others.iter().map(|(by, _)| by)).cloned().collect::<Vec<_>>();
+        let sent = own.iter().filter(|_| own_due).chain(&others).cloned().collect::<Vec<_>>();
         if let Some(palette::Kind::ProjectSymbol { asked, .. }) = self.win_mut().palette.as_mut().map(|p| &mut p.kind) {
             for by in sent {
                 match asked.iter_mut().find(|answer| answer.by == by) {
@@ -735,23 +814,18 @@ impl AppState {
             let question = Question { auto, detail: Detail::Name(query.clone()), ..Question::about(Ask::Named) };
             self.lsp_query(view, question, w);
         }
-        for ((_, root), language) in others {
-            // No place in it: the root is there only to say whose server is asked.
-            let sent = popup::Asked { path: root.clone().unwrap_or_default(), line: 0, character: 0, language, root };
+        for by in others {
+            // No place in it: only which server is asked matters.
+            let language = self.servers.languages(&by.0).next().unwrap_or_default();
+            let sent = popup::Asked { path: by.1.clone().unwrap_or_default(), line: 0, character: 0, language, by };
             let request = self.file_ask(Ask::Named, &sent, Asking { view, anchor: 0, doc, chase: None }, true);
-            w.lsp.query(request, Ask::Named, sent.path, language, sent.root, 0, 0, Detail::Name(query.clone()), None);
+            w.lsp.query(request, Ask::Named, sent.path, sent.by, 0, 0, Detail::Name(query.clone()), None);
         }
-    }
-
-    /// The server a question went to.
-    fn answerer(&self, ask: &PendingAsk) -> Option<Key> {
-        let asked = ask.asked.as_ref()?;
-        self.servers.key(asked.language, asked.root.clone())
     }
 
     /// Whether a server still owes this view an answer about what it declares.
     fn asking_symbols(&self, view: TabId, by: &Key) -> bool {
-        self.asks.values().any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none() && self.answerer(ask).as_ref() == Some(by))
+        self.asks.values().any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none() && ask.by() == Some(by))
     }
 
     /// One server's answer for the palette that asked, in whichever window
@@ -763,7 +837,7 @@ impl AppState {
             _ => (Vec::new(), None),
         };
         let folders = self.folders();
-        let by = self.answerer(ask);
+        let by = ask.by().cloned();
         let still = self.asks.values().any(|other| other.kind == Ask::Named && other.view == ask.view && other.chase.is_none());
         let showing = self.windows.iter_mut().find_map(|win| match win.palette.as_mut() {
             Some(palette) if matches!(palette.kind, palette::Kind::ProjectSymbol { view, .. } if view == ask.view) => Some((win.id, palette)),
@@ -838,7 +912,7 @@ impl AppState {
     fn chase_builtin(&mut self, chase: Chase, w: &Workers) {
         let from = self.addressed(chase.from.clone(), w);
         let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
-        w.lsp.query(request, Ask::Named, from.path, from.language, from.root, 0, 0, Detail::Builtins, None);
+        w.lsp.query(request, Ask::Named, from.path, from.by, 0, 0, Detail::Builtins, None);
     }
 
     /// What the project declares under this name, when the declaration the
@@ -864,8 +938,7 @@ impl AppState {
             request,
             Ask::Named,
             from.path,
-            from.language,
-            from.root,
+            from.by,
             0,
             0,
             Detail::Name(word),
@@ -893,7 +966,7 @@ impl AppState {
             line,
             character,
             language: chase.from.language,
-            root: chase.from.root.clone(),
+            by: chase.from.by.clone(),
         };
         // Not a step: its answer is the popup, and sending it round the chase
         // again would be an answer nothing recognises.
@@ -939,8 +1012,9 @@ impl AppState {
         if !self.servers.serves(sent.language) {
             return;
         }
+        let sent = self.answered_by(kind, sent);
         let request = self.file_ask(kind, &sent, about, auto);
-        w.lsp.query(request, kind, sent.path, sent.language, sent.root, sent.line, sent.character, Detail::None, None);
+        w.lsp.query(request, kind, sent.path, sent.by, sent.line, sent.character, Detail::None, None);
     }
 
     /// A place, with the server that is asked about it: the one that has been
@@ -950,12 +1024,24 @@ impl AppState {
         if let Some(doc) = target {
             self.notify_lsp_open(doc, w);
         }
-        let announced = target
-            .and_then(|doc| self.docs.get(doc))
-            .filter(|doc| doc.lsp_open)
-            .map(|doc| (doc.language, doc.lsp_root.clone()));
-        let (language, root) = announced.unwrap_or((at.language, at.root));
-        popup::Asked { language, root, ..at }
+        // One of those it was told to, the one whose answer this is before any.
+        let announced = target.and_then(|doc| self.docs.get(doc)).filter(|doc| doc.lsp_open() && !doc.is_served_by(&at.by));
+        let (language, by) = announced.and_then(|doc| Some((doc.language, doc.servers.first()?.clone()))).unwrap_or((at.language, at.by));
+        popup::Asked { language, by, ..at }
+    }
+
+    /// The same, put to another of the file's servers where that one says it
+    /// does not answer this.
+    fn answered_by(&self, kind: Ask, at: popup::Asked) -> popup::Asked {
+        if self.able.get(&at.by).is_none_or(|able| able.answers.contains(&kind)) {
+            return at;
+        }
+        let servers = self.doc_by_path(&at.path).and_then(|doc| self.docs.get(doc)).map(|doc| doc.servers.clone()).unwrap_or_default();
+        let can = |by: &Key| self.able.get(by).is_some_and(|able| able.answers.contains(&kind));
+        match servers.into_iter().find(can) {
+            Some(by) => popup::Asked { by, ..at },
+            None => at,
+        }
     }
 
     /// File a question about a place rather than about a view, and say which
@@ -1002,7 +1088,7 @@ impl AppState {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             // Changed by the very command this save was waiting for.
             if ask.save && matches!(reply, LspReply::Done) && self.views.contains_key(&ask.view) {
-                return self.save_on(ask.view, Some(ask.kind), w);
+                return self.save_on(ask.view, Some(ask.step()), w);
             }
             self.save_anyway(&ask, w);
             // Changed by what was asked for, where that was a command.
@@ -1015,6 +1101,11 @@ impl AppState {
             // Closed while it was being laid out, with another view of it
             // still up: the save was asked for all the same.
             self.save_anyway(&ask, w);
+            return;
+        }
+        // Nothing from one of several is no answer yet, nor any after another
+        // had something.
+        if matches!(reply, LspReply::Empty | LspReply::Failed(_)) && self.others_answer(&ask) {
             return;
         }
         // More about an answer that is being held.
@@ -1149,21 +1240,27 @@ impl AppState {
             // idea of a word.
             LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
             LspReply::Actions(offers) => {
-                self.offered = Some(Offered { answer: request, footing: ask.footing.clone(), asked: ask.asked.clone() });
                 // Asked for one kind, which some servers answer with others.
-                if let Some(only) = ask.kind.only() {
+                let only = ask.kind.only().map(|only| {
                     let wanted = |kind: &str| kind.strip_prefix(only).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-                    return match offers.iter().position(|offer| wanted(&offer.kind) && offer.disabled.is_none()) {
-                        Some(index) => self.invoke(ask.view, request, index, false, (ask.kind, ask.save), w),
-                        None if ask.save => self.save_on(ask.view, Some(ask.kind), w),
-                        None => self.nothing_to_say(&ask),
-                    };
+                    offers.iter().position(|offer| wanted(&offer.kind) && offer.disabled.is_none())
+                });
+                let none = offers.iter().all(|offer| offer.disabled.is_some());
+                if none && self.others_answer(&ask) {
+                    return;
                 }
-                if offers.iter().all(|offer| offer.disabled.is_some()) {
-                    return self.nothing_to_say(&ask);
+                let added = ask.round != 0 && self.offered.iter().any(|before| before.round == ask.round);
+                if !added {
+                    self.offered.clear();
                 }
-                let palette = palette::Palette::actions(ask.view, request, &offers);
-                self.win_mut().palette = Some(palette);
+                self.offered.push(Offered { answer: request, round: ask.round, footing: ask.footing.clone(), asked: ask.asked.clone(), offers });
+                match only {
+                    Some(Some(index)) => self.invoke(ask.view, request, index, false, &ask, w),
+                    Some(None) if ask.save || !ask.rest.is_empty() => self.go_on(&ask, w),
+                    Some(None) => self.nothing_to_say(&ask),
+                    None if none => self.nothing_to_say(&ask),
+                    None => self.list_offers(ask.view, added),
+                }
             }
             LspReply::Signature(calls) => self.open_signature(&ask, calls, w),
             // A rename's answer, a formatter's, or a fix's: all three are a
@@ -1176,9 +1273,7 @@ impl AppState {
                         self.apply_lsp_edits(ask.doc, edits, w);
                     }
                 }
-                if ask.save {
-                    self.save_on(ask.view, Some(ask.kind), w);
-                }
+                self.go_on(&ask, w);
             }
             LspReply::Edits(fixes) if ask.kind == Ask::Format && self.lay_out_narrowly(&ask, &fixes, w) => {}
             LspReply::Edits(mut fixes) => {
@@ -1195,9 +1290,7 @@ impl AppState {
                     }
                 }
                 self.apply_fixes(fixes, &ask.footing, w);
-                if ask.save {
-                    self.save_on(ask.view, Some(ask.kind), w);
-                }
+                self.go_on(&ask, w);
             }
             LspReply::EditsTo(fixes, stop) => {
                 let run = self.run_of_stop(&ask, &fixes, &stop);
@@ -1216,10 +1309,9 @@ impl AppState {
                 let made = self.apply_fixes(fixes, &ask.footing, w);
                 match ask.footing {
                     Footing::Offer { answer, index, .. } if made => {
-                        self.invoke(ask.view, answer, index, true, (ask.kind, ask.save), w)
+                        self.invoke(ask.view, answer, index, true, &ask, w)
                     }
-                    _ if ask.save => self.save_on(ask.view, Some(ask.kind), w),
-                    _ => {}
+                    _ => self.go_on(&ask, w),
                 }
             }
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
@@ -1251,7 +1343,7 @@ impl AppState {
             // It has nothing to add, or no time to say so: the text answers.
             LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Widen => self.widen(ask.view, Vec::new()),
             // A step of a save that came to nothing is over all the same.
-            LspReply::Empty | LspReply::Done if ask.save => self.save_on(ask.view, Some(ask.kind), w),
+            LspReply::Empty | LspReply::Done if ask.save || !ask.rest.is_empty() => self.go_on(&ask, w),
             // Nothing to lay out where a key was pressed.
             LspReply::Empty if ask.kind == Ask::Typed => {}
             // Asked by an accepted completion, and answered above.
@@ -1323,9 +1415,7 @@ impl AppState {
                 if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
                     return;
                 }
-                if ask.save {
-                    self.save_on(ask.view, Some(ask.kind), w);
-                }
+                self.go_on(&ask, w);
                 // The pointer asked, so nobody is waiting to be told it failed:
                 // a server restarted under a resting pointer must not leave
                 // the status line saying so.
@@ -1336,13 +1426,50 @@ impl AppState {
         }
     }
 
+    /// Whether the other servers asked the same have answered, or still may.
+    fn others_answer(&self, ask: &PendingAsk) -> bool {
+        let listed = || self.windows.iter().filter_map(|win| win.completion.as_ref()).any(|list| list.round == ask.round);
+        let heard = || self.heard.as_ref().is_some_and(|heard| heard.round == ask.round && !heard.parts.is_empty());
+        ask.round != 0 && (self.is_still_asked(ask.round) || heard() || self.offered.iter().any(|offered| offered.round == ask.round) || listed())
+    }
+
+    /// List what the servers offer to do: in the list that is up, where it was
+    /// `added` to, and nowhere once that has been closed.
+    fn list_offers(&mut self, view: TabId, added: bool) {
+        let name = |offered: &Offered| offered.asked.as_ref().map_or(String::new(), |asked| self.name_of_server(&asked.by));
+        let names: Vec<String> = self.offered.iter().map(name).collect();
+        let lists: Vec<palette::OffersOf> = self
+            .offered
+            .iter()
+            .zip(&names)
+            .map(|(offered, server)| palette::OffersOf { answer: offered.answer, server, offers: &offered.offers })
+            .collect();
+        if !added {
+            let palette = palette::Palette::actions(view, &lists);
+            self.win_mut().palette = Some(palette);
+            return;
+        }
+        let rows = palette::Palette::action_rows(view, &lists);
+        if let Some(palette) = self.win_mut().palette.as_mut().filter(|palette| matches!(palette.kind, palette::Kind::Actions)) {
+            palette.set_rows(rows);
+        }
+    }
+
+    /// What a server is called: the one running, or the first to be tried.
+    pub fn name_of_server(&self, by: &Key) -> String {
+        match self.lsp.get(by) {
+            Some(LspStatus::Running(command)) => command.clone(),
+            _ => self.servers.best(by).to_string(),
+        }
+    }
+
     /// Hold a hover's answer until the server says more, `at` a place. Still a
     /// hover to everything else: what calls one off calls this off.
     fn hold(&mut self, mut ask: PendingAsk, markdown: String, kind: Ask, at: popup::Asked, w: &Workers) {
         ask.hovered = Some(markdown);
         ask.asked = Some(at.clone());
         let request = self.file(ask);
-        w.lsp.query(request, kind, at.path, at.language, at.root, at.line, at.character, Detail::None, None);
+        w.lsp.query(request, kind, at.path, at.by, at.line, at.character, Detail::None, None);
     }
 
     /// Hover a type where it is declared, for one TypeScript would not resolve
@@ -1407,12 +1534,12 @@ impl AppState {
     /// is dropped rather than applied, which is what the version in there is
     /// for.
     pub(super) fn lsp_invoke(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) {
-        self.invoke(view, answer, index, false, (Ask::Actions, false), w);
+        self.invoke(view, answer, index, false, &PendingAsk::new(Ask::Actions, view, 0, DocId::default(), 0), w);
     }
 
     /// The offer, or with `edited` only the command that follows its edit. On
     /// behalf of the question it answers, whose save may be waiting for it.
-    fn invoke(&mut self, view: TabId, answer: u64, index: usize, edited: bool, (kind, save): (Ask, bool), w: &Workers) {
+    fn invoke(&mut self, view: TabId, answer: u64, index: usize, edited: bool, behalf: &PendingAsk, w: &Workers) {
         let Some(editor) = self.views.get(&view) else {
             return;
         };
@@ -1421,26 +1548,25 @@ impl AppState {
         let Some(doc) = self.docs.get(doc_id) else {
             return;
         };
-        let (Some(path), version, language) = (doc.path.clone(), doc.version, doc.language) else {
+        let (Some(path), version) = (doc.path.clone(), doc.version) else {
             return;
         };
-        let offered = self.offered.as_ref().filter(|offered| offered.answer == answer);
+        let offered = self.offered.iter().find(|offered| offered.answer == answer);
         let texts = match offered.map(|offered| &offered.footing) {
             Some(Footing::Texts(texts)) => texts.clone(),
             _ => Vec::new(),
         };
-        let of_block = offered.and_then(|offered| offered.asked.clone()).filter(|asked| self.host_of(&asked.path) == Some(doc_id));
-        let (path, language, root) = match of_block {
-            Some(popup::Asked { path, language, root, .. }) => (path, language, root),
-            None => {
-                let root = self.query_root(doc_id, &path, language);
-                (path, language, root)
-            }
+        let asked = offered.and_then(|offered| offered.asked.clone());
+        let of_block = asked.as_ref().filter(|asked| self.host_of(&asked.path) == Some(doc_id)).map(|asked| asked.path.clone());
+        let Some(by) = asked.as_ref().map(|asked| asked.by.clone()) else {
+            return self.set_status("that offer is no longer on the table");
         };
+        let path = of_block.unwrap_or(path);
         let anchor = anchor.min(doc.len_chars());
         let footing = Footing::Offer { answer, index, texts };
-        let request = self.file(PendingAsk { footing, auto: save, save, quiet: Some(w.fs.quiet()), ..PendingAsk::new(kind, view, anchor, doc_id, version) });
-        w.lsp.invoke(request, answer, index, edited, path, language, root, self.patience(save));
+        let (kind, save, rest) = (behalf.kind, behalf.save, behalf.rest.clone());
+        let request = self.file(PendingAsk { footing, auto: save, save, rest, asked, quiet: Some(w.fs.quiet()), ..PendingAsk::new(kind, view, anchor, doc_id, version) });
+        w.lsp.invoke(request, answer, index, edited, path, by, self.patience(save));
     }
 
     /// Ask what call the caret is in, if the typing is the kind that changes
@@ -1641,10 +1767,8 @@ impl AppState {
         // the file holds when it lands. Between the two, a notification about
         // this path is about a file we are in the middle of writing.
         let state = doc.history.state();
-        if let Some(able) = self.able_of(doc)
-            && able.will_save
-        {
-            w.lsp.will_save(path.clone(), doc.language, doc.lsp_root.clone());
+        for by in doc.servers.iter().filter(|by| self.able.get(*by).is_some_and(|able| able.will_save)) {
+            w.lsp.will_save(path.clone(), by.clone());
         }
         self.next_save += 1;
         let (text, encoding) = (doc.text.clone(), doc.encoding);
@@ -2114,20 +2238,21 @@ impl AppState {
     /// The server that can look through the project a view's file is in, and
     /// whether it is at it.
     pub fn checks_project(&self, view: TabId) -> Option<bool> {
-        let doc = self.doc_of(view)?;
-        self.able_of(doc).filter(|able| able.check && doc.lsp_open && doc.lsp_root.is_some())?;
-        let by = self.servers.key(doc.language, doc.lsp_root.clone())?;
-        Some(self.checked.get(&by) == Some(&true))
+        Some(self.checked.get(self.checker(view)?) == Some(&true))
+    }
+
+    fn checker(&self, view: TabId) -> Option<&Key> {
+        self.doc_of(view)?.servers.iter().find(|by| by.1.is_some() && self.able.get(*by).is_some_and(|able| able.check))
     }
 
     pub(super) fn check_project(&mut self, view: TabId, w: &Workers) {
-        let (Some(running), Some(doc)) = (self.checks_project(view), self.doc_of(view)) else {
+        let path = self.doc_of(view).and_then(|doc| doc.path.clone());
+        let (Some(running), Some(by), Some(path)) = (self.checks_project(view), self.checker(view).cloned(), path) else {
             return self.set_status("this file's language server only checks the files that are open");
         };
-        let (Some(path), language, root) = (doc.path.clone(), doc.language, doc.lsp_root.clone()) else { return };
         match running {
-            true => w.lsp.uncheck(language, root),
-            false => w.lsp.check(path, language, root, self.find_settings.ignore.clone()),
+            true => w.lsp.uncheck(by),
+            false => w.lsp.check(path, by, self.find_settings.ignore.clone()),
         }
     }
 
@@ -2161,8 +2286,9 @@ impl AppState {
 
     /// The errors and warnings known of in a server's project, open or not.
     fn problems_of(&self, by: &Key) -> (usize, usize) {
-        let open = self.docs.values().filter(|doc| doc.is_served_by(by, &self.servers)).filter_map(|doc| doc.diagnostics.get()).flat_map(|items| items.iter());
-        let rest = self.elsewhere.values().filter(|(whose, _)| whose == by).flat_map(|(_, items)| items);
+        let served = self.docs.values().filter(|doc| doc.is_served_by(by)).filter_map(|doc| doc.diagnostics.get());
+        let open = served.flat_map(|items| items.iter()).filter(|item| item.by == by.0);
+        let rest = self.elsewhere.values().filter_map(|said| said.get(by)).flatten();
         open.chain(rest).fold((0, 0), |(errors, warnings), item| match item.severity {
             document::Severity::Error => (errors + 1, warnings),
             document::Severity::Warning => (errors, warnings + 1),
@@ -2172,7 +2298,10 @@ impl AppState {
 
     /// Forget what a server said about files it was not told of.
     pub(super) fn forget_elsewhere(&mut self, by: &Key) {
-        self.elsewhere.retain(|_, (whose, _)| whose != by);
+        self.elsewhere.retain(|_, said| {
+            said.remove(by);
+            !said.is_empty()
+        });
     }
 
     /// An edit after a move names the file by where it will be. A buffer is
@@ -2321,7 +2450,7 @@ impl AppState {
     /// around for the life of the process.
     pub(super) fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
         let config = std::sync::Arc::new(config);
-        let servers = std::sync::Arc::new(crate::workers::lsp::Registry::of(&config));
+        let servers = Arc::new(Registry::of(&config));
         // The files of a language served by others now leave those they were
         // with first, while it is still known who that is.
         let changed: HashSet<Language> = servers.changed(&self.servers).collect();
@@ -2330,8 +2459,9 @@ impl AppState {
         for id in &moved {
             self.withdraw(*id, w);
         }
-        self.lsp.retain(|(language, _), _| !changed.contains(language));
-        self.able.retain(|(language, _), _| !changed.contains(language));
+        let same = |id: &ServerId| servers.specs(id) == self.servers.specs(id);
+        self.lsp.retain(|(id, _), _| same(id));
+        self.able.retain(|(id, _), _| same(id));
         w.lsp.settings(config.clone(), servers.clone());
         (self.lsp_settings, self.servers) = (config, servers);
         for id in moved {
@@ -2365,18 +2495,33 @@ impl AppState {
         })
     }
 
-    /// The server a question about `path` belongs to whatever its project is:
-    /// the one it is announced to, or the one whose answer, with no file of its
-    /// own, `doc` is.
-    fn asked_of(&self, doc: DocId, path: &Path, language: Language) -> Option<Root> {
-        if let Some(document) = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| document.lsp_open && !document.hosts(language)) {
-            return Some(document.lsp_root.clone());
+    /// The servers there are to ask about `path`, by [`query_root`](Self::query_root).
+    fn query_servers(&self, doc: DocId, path: &Path, language: Language) -> Vec<Key> {
+        let open = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| !document.hosts(language));
+        match (open, self.answer_shown(doc)) {
+            (Some(document), _) if document.lsp_open() => document.servers.clone(),
+            (_, Some(asked)) => vec![asked.by.clone()],
+            _ => self.servers_at(Some(path), language, &self.query_root(doc, path, language)),
         }
+    }
+
+    /// The project a question about `path` belongs to whatever the disk says:
+    /// that of the servers it is announced to, or of the one whose answer, with
+    /// no file of its own, `doc` is.
+    fn asked_of(&self, doc: DocId, path: &Path, language: Language) -> Option<Root> {
+        if let Some(document) = self.doc_by_path(path).and_then(|id| self.docs.get(id)).filter(|document| document.lsp_open() && !document.hosts(language)) {
+            return Some(document.lsp_root());
+        }
+        self.answer_shown(doc).map(|asked| asked.by.1.clone())
+    }
+
+    /// What was asked where a document with no file of its own is the answer.
+    fn answer_shown(&self, doc: DocId) -> Option<&popup::Asked> {
         if self.docs.get(doc).is_none_or(|doc| doc.path.is_some()) {
             return None;
         }
         let answers = |popup: &&popup::Popup| self.views.get(&popup.id).is_some_and(|view| view.doc == doc);
-        self.all_popups().find(answers).and_then(|popup| popup.asked.as_ref()).map(|asked| asked.root.clone())
+        self.all_popups().find(answers).and_then(|popup| popup.asked.as_ref())
     }
 
     /// File the server's answer about where a name is used, in the view that
@@ -2554,23 +2699,44 @@ impl AppState {
             let end = item.over.filter(|over| over.end_line == line).map_or(caret, |over| doc.char_of_lsp(line, over.end_character + since));
             runs.push(completion::Run { over: item.over, start, tail: doc.text.slice(caret..end.max(caret)).to_string() });
         }
+        let Some(by) = ask.by().cloned() else { return };
+        let part = completion::Part { answer, by, rows: items.len(), incomplete, commits };
+        let typed = |from: usize| doc.text.slice(from..caret).to_string();
+        // Beside what the other servers asked have said, where that is still up.
+        let place = self.place_of_server(doc_id, &part.by);
+        let (version, window) = (doc.version, self.window_of_view(ask.view));
+        let list = window.and_then(|window| self.win_by(window)).and_then(|win| win.completion.as_ref());
+        if let Some(list) = list.filter(|list| ask.round != 0 && list.round == ask.round && (list.version, list.at) == (version, caret)) {
+            let at = list.parts.iter().filter(|other| self.place_of_server(doc_id, &other.by) < place).count();
+            let typed: Vec<(usize, String)> = list.runs.iter().chain(&runs).map(|run| (run.start, typed(run.start))).collect();
+            if let Some(list) = window.and_then(|window| self.win_by_mut(window)).and_then(|win| win.completion.as_mut()) {
+                let pick = list.picked().map(|row| (list.selected > 0, list.items[row].label.clone()));
+                list.add(at, part, items, runs);
+                list.refilter(|from| typed.iter().find(|(start, _)| *start == from).map(|(_, typed)| typed.clone()).unwrap_or_default());
+                if let Some((true, label)) = pick
+                    && let Some(at) = list.shown.iter().position(|row| list.items[*row as usize].label == label)
+                {
+                    list.selected = at;
+                }
+            }
+            return;
+        }
         let mut session = completion::Session {
             view: ask.view,
             doc: doc_id,
-            answer,
+            round: ask.round,
+            parts: vec![part],
             runs,
             items,
             shown: Vec::new(),
             selected: 0,
-            incomplete,
-            version: doc.version,
+            version,
             at: caret,
             answered_at: caret,
-            commits,
             described: HashMap::new(),
         };
-        session.refilter(|from| doc.text.slice(from..caret).to_string());
-        let Some(window) = self.window_of_view(ask.view) else { return };
+        session.refilter(typed);
+        let Some(window) = window else { return };
         // Walked while a longer answer was coming: the pick stays on its name.
         let before = self.win_by(window).and_then(|win| win.completion.as_ref());
         let walked = before.filter(|list| list.view == ask.view && (list.version, list.at) == (session.version, caret) && list.selected > 0);
@@ -2605,19 +2771,19 @@ impl AppState {
     fn carry_question(&mut self, view: TabId, doc: DocId, version: u64, caret: usize) -> bool {
         // One splice, so one caret: a letter at several moves the text above
         // the one asked about as well.
-        let out = self.asks.values_mut().find(|ask| {
+        let out = self.asks.values_mut().filter(|ask| {
             ask.kind == Ask::Complete
                 && ask.view == view
                 && ask.doc == doc
                 && ask.version + 1 == version
                 && ask.anchor + 1 == caret
         });
-        if let Some(ask) = out {
-            ask.version = version;
-            ask.anchor = caret;
-            return true;
+        let mut carried = false;
+        for ask in out {
+            (ask.version, ask.anchor) = (version, caret);
+            carried = true;
         }
-        false
+        carried
     }
 
     /// Whether a name in the list that is up goes on from what is typed.
@@ -2664,8 +2830,9 @@ impl AppState {
             return false;
         };
         let Some(row) = list.item() else { return false };
-        let able = self.able_here(view).map(|able| &able.commit);
-        if !row.commits.as_ref().or(list.commits.as_ref()).or(able).is_some_and(|commits| commits.contains(&typed)) {
+        let Some(part) = list.picked().and_then(|row| list.part_of(row)) else { return false };
+        let able = self.able.get(&part.by).map(|able| &able.commit);
+        if !row.commits.as_ref().or(part.commits.as_ref()).or(able).is_some_and(|commits| commits.contains(&typed)) {
             return false;
         }
         // One that brings its brackets has typed this one already.
@@ -2743,11 +2910,12 @@ impl AppState {
                 session.version = version;
                 session.at = caret;
             }
+            self.carry_question(view, doc_id, version, caret);
             self.close_popups_of_pages(w);
             // The server said its list was partial, so a longer prefix is a
             // different list and only it knows what is in it. What there is
             // stays up until it says.
-            if short || self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
+            if short || self.win().completion.as_ref().is_some_and(|c| c.incomplete()) {
                 return self.lsp_query(view, Question { auto: true, ..Question::about(Ask::Complete) }, w);
             }
             // Narrowed to nothing: the word being typed is not one the server
@@ -2844,10 +3012,14 @@ impl AppState {
         let doc_id = session.doc;
         let at = session.at;
         let item = match index {
-            Some(row) => session.shown.get(row).and_then(|i| session.items.get(*i as usize)),
-            None => session.item(),
+            Some(row) => session.shown.get(row).map(|i| *i as usize),
+            None => session.picked(),
         };
-        let Some((item, run)) = item.and_then(|item| Some((item, session.run(item)?))) else {
+        let found = item.and_then(|row| {
+            let item = session.items.get(row)?;
+            Some((item, session.run(item)?, session.part_of(row)?))
+        });
+        let Some((item, run, part)) = found else {
             return;
         };
         let back = at.saturating_sub(run.start);
@@ -2862,7 +3034,7 @@ impl AppState {
         let select = if past { Vec::new() } else { select };
         let goes_on = item.goes_on && !past;
         let extra = item.extra.clone();
-        let rest = (item.resolvable && extra.is_empty()).then_some((session.answer, item.index));
+        let rest = (item.resolvable && extra.is_empty()).then_some((part.answer, part.by.clone(), item.index));
         let separators = self.settings_for(self.syntax_of(doc_id)).word_separators.clone();
         let Some(document) = self.docs.get(doc_id) else {
             return;
@@ -2965,7 +3137,7 @@ impl AppState {
         // Asked before the server hears of the edit, which is the text the row
         // is about; what it says is put in when it comes. A name typed in full
         // still wants its import.
-        let asked = rest.and_then(|(answer, index)| self.ask_the_rest(view, answer, index, w));
+        let asked = rest.and_then(|(answer, by, index)| self.ask_of_row(view, Ask::Resolve, answer, by, index, w));
         if edits.is_empty() {
             return;
         }
@@ -3021,22 +3193,18 @@ impl AppState {
         }
     }
 
-    /// Ask for what accepting a row does elsewhere in the file, which is its
-    /// import: most servers work that out for one row and not for the list.
-    fn ask_the_rest(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) -> Option<u64> {
-        self.ask_of_row(view, Ask::Resolve, answer, index, w)
-    }
-
-    /// Ask more about one row of the list `answer` was.
-    fn ask_of_row(&mut self, view: TabId, kind: Ask, answer: u64, index: usize, w: &Workers) -> Option<u64> {
+    /// Ask more about one row of the list `answer` was: what it is, or what
+    /// accepting it does elsewhere in the file, which is its import. Most
+    /// servers work that out for one row and not for the list.
+    fn ask_of_row(&mut self, view: TabId, kind: Ask, answer: u64, by: Key, index: usize, w: &Workers) -> Option<u64> {
         let editor = self.views.get(&view)?;
         let doc = editor.doc;
-        let asked = self.asked_about(doc, editor.cursor())?;
+        let asked = popup::Asked { by: by.clone(), ..self.asked_about(doc, editor.cursor())? };
         let version = self.docs.get(doc).filter(|doc| doc.is_told())?.version;
-        let popup::Asked { path, language, root, .. } = asked.clone();
+        let path = asked.path.clone();
         let footing = Footing::Row { answer, index };
         let request = self.file(PendingAsk { footing, auto: true, asked: Some(asked), ..PendingAsk::new(kind, view, 0, doc, version) });
-        w.lsp.resolve(request, kind, answer, index, path, language, root);
+        w.lsp.resolve(request, kind, answer, index, path, by);
         Some(request)
     }
 
@@ -3045,13 +3213,14 @@ impl AppState {
     pub(super) fn describe_completion(&mut self, view: TabId, index: usize, w: &Workers) {
         let Some(session) = self.completions().filter(|session| session.view == view) else { return };
         let Some(row) = session.items.get(index).filter(|_| !session.described.contains_key(&index)) else { return };
-        let (answer, sent) = (session.answer, row.index);
+        let Some((answer, by)) = session.part_of(index).map(|part| (part.answer, part.by.clone())) else { return };
+        let sent = row.index;
         // What the list says of it already is all there is.
         if !row.documented && !row.resolvable {
             return self.keep_description(answer, sent, None, w);
         }
         self.call_off(|_, ask| ask.kind == Ask::Describe && ask.view == view, w);
-        self.ask_of_row(view, Ask::Describe, answer, sent, w);
+        self.ask_of_row(view, Ask::Describe, answer, by, sent, w);
     }
 
     fn completion_described(&mut self, ask: &PendingAsk, reply: LspReply, w: &Workers) {
@@ -3072,8 +3241,7 @@ impl AppState {
     /// `sent` is its place in what the server sent.
     fn keep_description(&mut self, answer: u64, sent: usize, page: Option<Document>, w: &Workers) {
         let of = |win: &Window| {
-            let list = win.completion.as_ref().filter(|list| list.answer == answer)?;
-            Some((win.id, list.items.iter().position(|item| item.index == sent)?))
+            Some((win.id, win.completion.as_ref()?.row_of(answer, sent)?))
         };
         let Some((window, row)) = self.windows.iter().find_map(of) else { return };
         let page = page.map(|page| {
@@ -3173,7 +3341,7 @@ impl AppState {
                 let detail = self.ask_detail(view, kind, at);
                 self.lsp_query(
                     view,
-                    Question { kind, at, auto, detail, save: false, chase: None },
+                    Question { at, auto, detail, ..Question::about(kind) },
                     w,
                 )
     }
@@ -3245,11 +3413,19 @@ impl AppState {
                 }
     }
 
-    pub(super) fn diagnostics(&mut self, by: &crate::workers::lsp::Key, path: PathBuf, version: Option<u64>, said: document::Channel, items: Vec<document::Diagnostic>) {
+    pub(super) fn diagnostics(&mut self, by: &crate::workers::lsp::Key, path: PathBuf, version: Option<u64>, said: document::Channel, mut items: Vec<document::Diagnostic>) {
+                // Whose word it is, where several have theirs about the file and
+                // this one does not say.
+                if self.doc_by_path(&path).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.servers.len() > 1) {
+                    let name = self.name_of_server(by);
+                    for item in &mut items {
+                        item.source.get_or_insert_with(|| name.clone());
+                    }
+                }
                 // Not once the file has left that server: one on its way then
                 // would never be taken back.
                 if let Some(id) = self.doc_by_path(&path)
-                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.is_served_by(by, &self.servers)) {
+                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.is_served_by(by)) {
                         // The version the server was talking about, when it
                         // said: `Derived` then drops the answer that lost a
                         // race — a publish for text three keystrokes ago
@@ -3259,18 +3435,26 @@ impl AppState {
                         // A server that says nothing gets the benefit of the
                         // doubt, as it always has: for those, the newest
                         // publish is the best answer there is.
-                        doc.accept_diagnostics(version.unwrap_or(doc.version), said, items);
-                        self.elsewhere.remove(&path);
+                        doc.accept_diagnostics(&by.0, version.unwrap_or(doc.version), said, items);
+                        self.take_back(&path, by);
                     } else if items.is_empty() {
                         // Only its own words are its to take back.
-                        if self.elsewhere.get(&path).is_some_and(|(whose, _)| whose == by) {
-                            self.elsewhere.remove(&path);
-                        }
+                        self.take_back(&path, by);
                     } else if said == document::Channel::Pushed && self.host_of(&path).is_none() {
                         // Not of a block of code in Markdown: half of an
                         // example is no mistake.
-                        self.elsewhere.insert(path, (by.clone(), items));
+                        self.elsewhere.entry(path).or_default().insert(by.clone(), items);
                     }
+    }
+
+    /// Forget what a server said of a file it was not told of.
+    pub(super) fn take_back(&mut self, path: &Path, by: &Key) {
+        if let Some(said) = self.elsewhere.get_mut(path) {
+            said.remove(by);
+            if said.is_empty() {
+                self.elsewhere.remove(path);
+            }
+        }
     }
 
     /// Only where there is something to report. A report about nothing
@@ -3457,55 +3641,50 @@ impl AppState {
         }
     }
 
+    /// Take a document off one of its servers.
+    pub(super) fn leave_server(&mut self, id: DocId, by: &Key, w: &Workers) {
+        if let Some(doc) = self.docs.get_mut(id) {
+            doc.leave(by, w);
+        }
+        self.undecorate(&[id]);
+    }
+
     /// Nobody took the announcement: the next question makes it again.
-    pub(super) fn lsp_not_opened(&mut self, path: &Path) {
+    pub(super) fn lsp_not_opened(&mut self, by: &Key, path: &Path) {
         if let Some(doc) = self.doc_by_path(path).and_then(|id| self.docs.get_mut(id)) {
-            doc.unannounced();
+            doc.unannounced(by);
         } else if let Some(doc) = self.host_of(path).and_then(|id| self.docs.get_mut(id)) {
             doc.embedded = None;
         }
     }
 
-    pub(super) fn lsp_server_lost(&mut self, language: Language, root: Option<PathBuf>, reopen: bool, w: &Workers) {
+    pub(super) fn lsp_server_lost(&mut self, by: &Key, reopen: bool, w: &Workers) {
                 // The server that knew about these documents is gone, so they
-                // are not announced anywhere any more — say so first, or
+                // are not announced to it any more — say so first, or
                 // `notify_lsp_open` would take them for already announced and
                 // the replacement would never hear of them.
                 //
                 // Bounded by the documents that are open, per the fourth rule:
                 // a crash never walks the project.
-                let lost: Vec<DocId> = self
-                    .docs
-                    .iter()
-                    .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
-                    .map(|(id, _)| id)
-                    .collect();
                 for doc in self.docs.values_mut() {
-                    doc.embedded.take_if(|told| told.language == language && told.root == root);
+                    doc.embedded.take_if(|told| told.by == *by);
                 }
+                // Its squiggles go too: they were its opinion of a file it no
+                // longer has.
+                let lost: Vec<DocId> = self.docs.iter_mut().filter_map(|(id, doc)| doc.unannounced(by).then_some(id)).collect();
                 self.undecorate(&lost);
-                for id in &lost {
-                    if let Some(doc) = self.docs.get_mut(*id) {
-                        doc.unannounced();
-                        // Its squiggles were that server's opinion of a file
-                        // it no longer has.
-                        doc.forget_diagnostics();
-                    }
-                }
                 if reopen {
-                    // Brought back, which is what a restart of a server stopped
-                    // by name is: per language, so every language it answers
-                    // for comes back, not only the one it was restarted from.
-                    if self.lsp_status(language, &root) == LspStatus::Stopped {
-                        self.lsp.remove(&(language, root.clone()));
+                    // Stopped by name or given up on, it is brought back: that
+                    // is what its restart is.
+                    if matches!(self.lsp_status(by), LspStatus::Stopped | LspStatus::Failed(_)) {
+                        self.lsp.remove(by);
                     }
-                    // And the files of this server that were announced nowhere
+                    // And the files of this server that were not announced to it
                     // — its last process gave up on them — come back with it.
                     let idle: Vec<DocId> = self
                         .docs
                         .iter()
-                        .filter(|(id, d)| d.language == language && !d.lsp_open && !lost.contains(id))
-                        .filter(|(_, d)| d.path.is_some() && self.served_root(d) == root)
+                        .filter(|(id, d)| d.path.is_some() && !lost.contains(id) && self.servers_of(d).contains(by))
                         .map(|(id, _)| id)
                         .collect();
                     for id in lost.into_iter().chain(idle) {
@@ -3516,9 +3695,19 @@ impl AppState {
 }
 
 impl PendingAsk {
+    /// The server that was asked.
+    pub(super) fn by(&self) -> Option<&Key> {
+        self.asked.as_ref().map(|asked| &asked.by)
+    }
+
+    /// The step of a save this is, where one waits on it.
+    pub(super) fn step(&self) -> Step {
+        (self.kind, self.by().cloned())
+    }
+
     /// The project whose server was asked.
     fn root(&self) -> Root {
-        self.asked.as_ref()?.root.clone()
+        self.by()?.1.clone()
     }
 }
 

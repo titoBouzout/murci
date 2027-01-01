@@ -1397,11 +1397,11 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     let _ = actions.send(Action::NamesFound { view, from, found });
                 }
                 FsRequest::FindProject { path, language } => {
-                    let root = {
+                    let (root, set_up) = {
                         let _turn = take(&turn);
-                        super::project::of(&path, language)
+                        (super::project::of(&path, language), super::project::set_up_for(&path, language))
                     };
-                    let _ = actions.send(Action::ProjectFound { path, language, root });
+                    let _ = actions.send(Action::ProjectFound { path, language, root, set_up });
                 }
                 _ => {}
             }

@@ -27,7 +27,7 @@ pub mod typescript;
 pub use install::{install_plans, installable, Plan, ARCHIVE};
 #[cfg(test)]
 pub use install::PlanStep;
-pub use registry::{candidates, release_bin_dirs, Registry};
+pub use registry::{known_for, release_bin_dirs, Beside, Registry, BESIDE};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -51,7 +51,7 @@ pub enum LspStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerQuestion {
     /// The server, as the registry spells it.
-    pub server: String,
+    pub server: ServerId,
     /// The command that is running for it: what its dialog is titled by.
     pub command: String,
     pub root: Root,
@@ -766,6 +766,18 @@ pub const IN_MENUS: [Ask; 16] = [
     Ask::Subtypes, Ask::Naming, Ask::Actions, Ask::Lenses, Ask::OrganizeImports, Ask::AddImports, Ask::FixAll, Ask::Format,
 ];
 
+/// What is asked about a file, which is put only to the servers that say they
+/// answer it where it has several.
+pub const ASKABLE: [Ask; 31] = [
+    Ask::Hover, Ask::Definition, Ask::Declaration, Ask::TypeDefinition, Ask::Implementation, Ask::References, Ask::Callers, Ask::Callees,
+    Ask::Supertypes, Ask::Subtypes, Ask::Naming, Ask::Rename, Ask::Actions, Ask::Lenses, Ask::OrganizeImports, Ask::AddImports, Ask::FixAll,
+    Ask::Format, Ask::Complete, Ask::Signature, Ask::Symbols, Ask::Named, Ask::Occurrences, Ask::Hints, Ask::Tokens, Ask::Typed, Ask::Link,
+    Ask::Widen, Ask::Blocks, Ask::Colors, Ask::Spell,
+];
+
+/// What is asked of every server that can, and its answers put together.
+pub const ASKED_OF_ALL: [Ask; 3] = [Ask::Hover, Ask::Complete, Ask::Actions];
+
 /// What a server can be asked without anybody having asked for it by name, so
 /// that a question it does not answer is never put. Read off what it says it
 /// can do, and said again when that changes.
@@ -793,25 +805,57 @@ pub struct Abilities {
     pub next: Vec<Ask>,
     /// Which of [`IN_MENUS`] it says it does not answer.
     pub declines: Vec<Ask>,
+    /// Which of [`ASKABLE`] it says it does, which is what one of several
+    /// is picked by.
+    pub answers: Vec<Ask>,
     /// Whether it can be asked about files nobody has open.
     pub check: bool,
+}
+
+impl Abilities {
+    /// What these servers can be asked between them.
+    pub fn of_all<'a>(all: impl IntoIterator<Item = &'a Arc<Abilities>>) -> Option<Arc<Abilities>> {
+        fn add<T: Copy + PartialEq>(to: &mut Vec<T>, more: &[T]) {
+            let new: Vec<T> = more.iter().filter(|one| !to.contains(one)).copied().collect();
+            to.extend(new);
+        }
+        all.into_iter().cloned().reduce(|a, b| {
+            let mut both = Abilities::clone(&a);
+            add(&mut both.complete, &b.complete);
+            add(&mut both.commit, &b.commit);
+            add(&mut both.signature, &b.signature);
+            add(&mut both.typed, &b.typed);
+            add(&mut both.next, &b.next);
+            add(&mut both.answers, &b.answers);
+            both.declines.retain(|kind| b.declines.contains(kind));
+            both.will_save |= b.will_save;
+            both.before_save |= b.before_save;
+            both.organize_imports |= b.organize_imports;
+            both.fix_all |= b.fix_all;
+            both.widen |= b.widen;
+            both.blocks |= b.blocks;
+            both.colors |= b.colors;
+            both.check |= b.check;
+            Arc::new(both)
+        })
+    }
 }
 
 /// The project a file belongs to — the root that holds it, or `None`
 /// for a file that is under no root at all.
 pub type Root = Option<PathBuf>;
 
-/// Which server a file talks to: the argv and the project, and neither alone.
+/// Which server a file talks to: which it is and the project, and neither alone.
 ///
 /// Not the project alone, because two languages in one folder are two servers.
 /// Not the language, because one server answers for several of them
-/// ([`Registry::key`]) — and keying by the language started one process per
+/// ([`Registry::keys`]) — and keying by the language started one process per
 /// language, each of which had never been told about the other's files.
-/// And not the argv alone, because two windows on two projects want two
+/// And not the server alone, because two windows on two projects want two
 /// servers of the same kind, each rooted where its own project is, or the
 /// second project's imports resolve against the first one's.
 ///
-/// The key travels with every message, and a document's is decided once — when
+/// The key travels with every message, and a document's are decided once — when
 /// it is announced — so the file that was opened keeps talking to the server it
 /// was opened on.
 pub type Key = (ServerId, Root);
@@ -822,8 +866,8 @@ pub fn on_sidebar(root: &Path, folders: &[PathBuf]) -> bool {
     folders.iter().any(|folder| root.starts_with(folder) || folder.starts_with(root))
 }
 
-/// Which server, as [`Registry::key`] spells it: what there is to try, by name.
-pub type ServerId = String;
+/// Which server, as [`Registry`] spells it: what there is to try, by name.
+pub type ServerId = Arc<str>;
 
 pub enum LspMessage {
     /// Every root still worth a server, declared rather than diffed: the
@@ -844,8 +888,7 @@ pub enum LspMessage {
         request: u64,
         kind: Ask,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         line: usize,
         character: usize,
         /// What this kind of question needs beyond the position. `None` for
@@ -864,8 +907,7 @@ pub enum LspMessage {
         answer: u64,
         index: usize,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
     },
     /// Run one of the code actions a server offered, by its number in the
     /// answer it came in.
@@ -885,22 +927,20 @@ pub enum LspMessage {
         /// Only the command of an offer whose edit has been made.
         edited: bool,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         /// As in [`LspMessage::Query`].
         patience: Option<Duration>,
     },
     DidOpen {
+        to: Key,
         path: PathBuf,
         language: Language,
-        root: Root,
         version: u64,
         text: Rope,
     },
     DidChange {
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         version: u64,
         text: Rope,
         /// The splices that got the text here, in the coordinates the server
@@ -940,25 +980,22 @@ pub enum LspMessage {
         registry: Arc<Registry>,
     },
     /// A file is about to be written, for the servers that want to know.
-    WillSave { path: PathBuf, language: Language, root: Root },
+    WillSave { path: PathBuf, to: Key },
     DidSave {
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         /// What was saved, for a server that asks for it with the news.
         text: Rope,
     },
     DidClose {
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
     },
-    /// Restart, stop or read the log of the server this language in this
-    /// project talks to.
-    Server { op: ServerOp, language: Language, root: Root },
+    /// Restart, stop or read the log of a server.
+    Server { op: ServerOp, to: Key },
     /// Stop these for their own files to be replaced, dropping `held` once the
     /// last of them has ended.
-    Release { servers: Vec<(Language, Root)>, held: Sender<()> },
+    Release { servers: Vec<Key>, held: Sender<()> },
     /// What the user picked in answer to a server's `showMessageRequest`, by
     /// title, or `None` when they dismissed it.
     Answer { asked: ServerQuestion, choice: Option<String> },
@@ -972,8 +1009,8 @@ pub enum LspMessage {
     Deleted(Vec<PathBuf>),
     Created(Vec<PathBuf>),
     /// Look through the project a file is in, past what no search goes into.
-    Check { path: PathBuf, language: Language, root: Root, skip: Vec<String> },
-    Uncheck { language: Language, root: Root },
+    Check { path: PathBuf, to: Key, skip: Vec<String> },
+    Uncheck { to: Key },
     /// Whether the edits a server asked for (`workspace/applyEdit`) were made.
     Applied { asked: ServerQuestion, applied: bool },
     Shutdown,
@@ -1102,11 +1139,11 @@ impl LspHandle {
     pub fn roots(&self, roots: Vec<Root>, on_show: Vec<PathBuf>) {
         let _ = self.tx.send(LspMessage::Roots { roots, on_show });
     }
-    pub fn did_open(&self, path: PathBuf, language: Language, root: Root, version: u64, text: Rope) {
+    pub fn did_open(&self, to: Key, path: PathBuf, language: Language, version: u64, text: Rope) {
         let _ = self.tx.send(LspMessage::DidOpen {
+            to,
             path,
             language,
-            root,
             version,
             text,
         });
@@ -1114,16 +1151,14 @@ impl LspHandle {
     pub fn did_change(
         &self,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         version: u64,
         text: Rope,
         changes: Option<Vec<Change>>,
     ) {
         let _ = self.tx.send(LspMessage::DidChange {
             path,
-            language,
-            root,
+            to,
             version,
             text,
             changes,
@@ -1146,11 +1181,11 @@ impl LspHandle {
     pub fn settings(&self, config: Arc<crate::user::lsp::Lsp>, registry: Arc<Registry>) {
         let _ = self.tx.send(LspMessage::Settings { config, registry });
     }
-    pub fn did_save(&self, path: PathBuf, language: Language, root: Root, text: Rope) {
-        let _ = self.tx.send(LspMessage::DidSave { path, language, root, text });
+    pub fn did_save(&self, path: PathBuf, to: Key, text: Rope) {
+        let _ = self.tx.send(LspMessage::DidSave { path, to, text });
     }
-    pub fn did_close(&self, path: PathBuf, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::DidClose { path, language, root });
+    pub fn did_close(&self, path: PathBuf, to: Key) {
+        let _ = self.tx.send(LspMessage::DidClose { path, to });
     }
     #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
     pub fn query(
@@ -1158,8 +1193,7 @@ impl LspHandle {
         request: u64,
         kind: Ask,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         line: usize,
         character: usize,
         detail: Detail,
@@ -1169,8 +1203,7 @@ impl LspHandle {
             request,
             kind,
             path,
-            language,
-            root,
+            to,
             line,
             character,
             detail,
@@ -1179,12 +1212,11 @@ impl LspHandle {
     }
     /// Ask for the rest of the completion at `index` of the answer to
     /// `answer`.
-    #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
-    pub fn resolve(&self, request: u64, kind: Ask, answer: u64, index: usize, path: PathBuf, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::Resolve { request, kind, answer, index, path, language, root });
+    pub fn resolve(&self, request: u64, kind: Ask, answer: u64, index: usize, path: PathBuf, to: Key) {
+        let _ = self.tx.send(LspMessage::Resolve { request, kind, answer, index, path, to });
     }
-    pub fn will_save(&self, path: PathBuf, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::WillSave { path, language, root });
+    pub fn will_save(&self, path: PathBuf, to: Key) {
+        let _ = self.tx.send(LspMessage::WillSave { path, to });
     }
     /// Run the code action at `index` of the answer to `answer`.
     #[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
@@ -1195,8 +1227,7 @@ impl LspHandle {
         index: usize,
         edited: bool,
         path: PathBuf,
-        language: Language,
-        root: Root,
+        to: Key,
         patience: Option<Duration>,
     ) {
         let _ = self.tx.send(LspMessage::Invoke {
@@ -1205,17 +1236,16 @@ impl LspHandle {
             index,
             edited,
             path,
-            language,
-            root,
+            to,
             patience,
         });
     }
-    pub fn server(&self, op: ServerOp, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::Server { op, language, root });
+    pub fn server(&self, op: ServerOp, to: Key) {
+        let _ = self.tx.send(LspMessage::Server { op, to });
     }
     /// Stop these servers and wait for them to be gone: Windows replaces no
     /// program that is running. Not for the UI thread.
-    pub fn release(&self, servers: Vec<(Language, Root)>) {
+    pub fn release(&self, servers: Vec<Key>) {
         let (held, gone) = crossbeam_channel::bounded(1);
         let _ = self.tx.send(LspMessage::Release { servers, held });
         // Nothing is ever sent: it ends when whoever has the other end lets go.
@@ -1235,11 +1265,11 @@ impl LspHandle {
     pub fn deleted(&self, paths: Vec<PathBuf>) {
         let _ = self.tx.send(LspMessage::Deleted(paths));
     }
-    pub fn check(&self, path: PathBuf, language: Language, root: Root, skip: Vec<String>) {
-        let _ = self.tx.send(LspMessage::Check { path, language, root, skip });
+    pub fn check(&self, path: PathBuf, to: Key, skip: Vec<String>) {
+        let _ = self.tx.send(LspMessage::Check { path, to, skip });
     }
-    pub fn uncheck(&self, language: Language, root: Root) {
-        let _ = self.tx.send(LspMessage::Uncheck { language, root });
+    pub fn uncheck(&self, to: Key) {
+        let _ = self.tx.send(LspMessage::Uncheck { to });
     }
     pub fn created(&self, paths: Vec<PathBuf>) {
         let _ = self.tx.send(LspMessage::Created(paths));
@@ -1274,6 +1304,11 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    /// The stand-in of a project.
+    fn to(root: Root) -> Key {
+        ("stand-in".into(), root)
+    }
+
     /// What `lsp.json` says for a stand-in to be a language's one server.
     fn said(language: Language, name: &str, args: &[&str]) -> crate::user::lsp::Lsp {
         let args = args.iter().map(|arg| arg.to_string()).collect();
@@ -1306,14 +1341,13 @@ mod tests {
     /// it and reopening the files. And an ordinary message still parses.
     #[test]
     fn a_header_promising_more_than_can_be_read_ends_the_conversation() {
-        let key: Key = ("test-server".to_string(), None);
+        let key: Key = ("test-server".into(), None);
         let plumbing = |pid| {
             let (supervisor, heard) = crossbeam_channel::unbounded::<LspMessage>();
             let (actions, actions_rx) = crossbeam_channel::unbounded::<Action>();
             let (writer, writer_rx) = crossbeam_channel::unbounded::<String>();
             let ears = Ears {
                 command: "server".into(),
-                language: None,
                 key: key.clone(),
                 pid,
                 supervisor,
@@ -1474,7 +1508,7 @@ mod tests {
         // A language nobody has a server for has no key at all, and so cannot
         // collide with one that has.
         assert_eq!(id(Language::PlainText), None);
-        assert_eq!(registry.languages("").count(), 0);
+        assert_eq!(registry.languages(&"".into()).count(), 0);
     }
 
     /// What a server says it does with a `didChange`, in both spellings the
@@ -1524,16 +1558,16 @@ mod tests {
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let body = answering(STUCK);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-stuck", &body) else { return };
-        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
+        handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("a\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
-        let ask = |request| handle.query(request, Ask::Lenses, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
+        let ask = |request| handle.query(request, Ask::Lenses, path.clone(), to(None), 0, 0, Detail::None, None);
         let said = |start: &str| match wait(10_000, &|a| matches!(a, Action::Diagnostics { items, .. } if items.iter().any(|item| item.message.starts_with(start)))) {
             Some(Action::Diagnostics { items, .. }) => items[0].message.clone(),
             _ => panic!("never said: {start}"),
         };
         ask(1);
         let held = said("held ");
-        handle.did_save(path.clone(), Language::Html, None, Rope::from_str("a\n"));
+        handle.did_save(path.clone(), to(None), Rope::from_str("a\n"));
         handle.cancel(1);
         assert_eq!(said("$/cancelRequest").rsplit(' ').next(), held.rsplit(' ').next(), "called off, and no word of the save before it");
 
@@ -1620,8 +1654,8 @@ mod tests {
             ));
             let name = format!("murci-lsp-naming-{n}");
             let Some((handle, path, wait)) = stand_in(Language::Html, &name, &body) else { return };
-            handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("name\n"));
-            handle.query(1, Ask::Naming, path, Language::Html, None, 0, 0, Detail::None, None);
+            handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("name\n"));
+            handle.query(1, Ask::Naming, path, to(None), 0, 0, Detail::None, None);
             let answer = wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. }));
             let Some(Action::LspReply { reply, .. }) = answer else { panic!("no answer to {n}") };
             assert_eq!(matches!(reply, LspReply::Failed(_)), refused, "{n}: {reply:?}");
@@ -1645,7 +1679,7 @@ mod tests {
 "#,
         );
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-unheard-of", &body) else { return };
-        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("name\n"));
+        handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("name\n"));
         // Nor listed as work that went wrong: it is a question less to ask.
         let ended = std::cell::Cell::new(false);
         let refused = |request: u64, kind: Ask| {
@@ -1657,12 +1691,12 @@ mod tests {
             assert!(why.ends_with(&format!("does not answer {}", kind.label())), "{why}");
         };
         // Held while it starts, of a server that never said it has them.
-        handle.query(1, Ask::Hints, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
-        handle.query(2, Ask::Declaration, path.clone(), Language::Html, None, 0, 0, Detail::None, None);
+        handle.query(1, Ask::Hints, path.clone(), to(None), 0, 0, Detail::None, None);
+        handle.query(2, Ask::Declaration, path.clone(), to(None), 0, 0, Detail::None, None);
         refused(1, Ask::Hints);
         refused(2, Ask::Declaration);
         // Known by now: the stand-in would answer it a second time.
-        handle.query(3, Ask::Declaration, path, Language::Html, None, 0, 0, Detail::None, None);
+        handle.query(3, Ask::Declaration, path, to(None), 0, 0, Detail::None, None);
         refused(3, Ask::Declaration);
         assert!(!ended.get());
         handle.shutdown();
@@ -1686,14 +1720,14 @@ mod tests {
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let body = answering(SAME);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-unchanged", &body) else { return };
-        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a b\n"));
+        handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("a b\n"));
         let said = |of: u64| {
             let answer = wait(10_000, &|a| matches!(a, Action::Diagnostics { version: Some(version), .. } if *version == of));
             let Some(Action::Diagnostics { items, .. }) = answer else { panic!("nothing about {of}") };
             items.iter().map(|item| (item.start_u16, item.end_u16, item.message.clone())).collect::<Vec<_>>()
         };
         assert_eq!(said(1), [(2, 3, "here".to_string())]);
-        handle.did_change(path.clone(), Language::Html, None, 2, Rope::from_str("a b\n"), None);
+        handle.did_change(path.clone(), to(None), 2, Rope::from_str("a b\n"), None);
         assert_eq!(said(2), [(2, 3, "here".to_string())]);
         handle.shutdown();
     }
@@ -1726,9 +1760,9 @@ mod tests {
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let body = answering(LATE);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-saved-early", &body) else { return };
-        let save = || handle.did_save(path.clone(), Language::Html, None, Rope::from_str("ab\n"));
-        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
-        handle.did_change(path.clone(), Language::Html, None, 2, Rope::from_str("ab\n"), None);
+        let save = || handle.did_save(path.clone(), to(None), Rope::from_str("ab\n"));
+        handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("a\n"));
+        handle.did_change(path.clone(), to(None), 2, Rope::from_str("ab\n"), None);
         save();
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
         save();
@@ -1736,9 +1770,9 @@ mod tests {
         let Some(Action::Diagnostics { items, .. }) = saved else { panic!("no word of the save") };
         assert_eq!(items[0].message, "didOpen didChange didSave");
 
-        handle.query(1, Ask::Actions, path.clone(), Language::Html, None, 0, 0, Detail::Run(Span::default()), None);
+        handle.query(1, Ask::Actions, path.clone(), to(None), 0, 0, Detail::Run(Span::default()), None);
         assert!(matches!(wait(10_000, &|a| matches!(a, Action::LspReply { request: 1, .. })), Some(Action::LspReply { reply: LspReply::Actions(_), .. })));
-        handle.invoke(2, 1, 0, false, path.clone(), Language::Html, None, None);
+        handle.invoke(2, 1, 0, false, path.clone(), to(None), None);
         let made = wait(10_000, &|a| matches!(a, Action::LspReply { request: 2, .. }));
         assert!(matches!(made, Some(Action::LspReply { reply: LspReply::Edits(_), .. })), "worked out, and no command after it");
         handle.shutdown();
@@ -2378,12 +2412,9 @@ while True:
             Some(path.clone()),
             Rope::from_str("one = 1\ntwo = 2\nthree = 3\n"),
         );
-        doc.lsp_open = true;
+        doc.told();
         doc.lsp_synced = doc.version;
-        handle.did_open(
-            path.clone(),
-            Language::Toml,
-            None,
+        handle.did_open(to(None), path.clone(), Language::Toml,
             doc.version,
             doc.text.clone(),
         );
@@ -2412,8 +2443,7 @@ while True:
         assert_eq!(changes.len(), 4, "one change per splice");
         handle.did_change(
             path.clone(),
-            Language::Toml,
-            None,
+            to(None),
             doc.version,
             doc.text.clone(),
             Some(changes),
@@ -2421,7 +2451,7 @@ while True:
 
         // The hover is answered with the file as the server has it, and the
         // query flushes the changes ahead of itself.
-        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0, Detail::None, None);
+        handle.query(7, Ask::Hover, path, to(None), 0, 0, Detail::None, None);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let reply = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2468,7 +2498,7 @@ while True:
         // Straight to the question: no `did_open`, because nothing here is
         // showing that file. The echo server answers a hover with the text it
         // was given, so the answer *is* whether it was given any.
-        handle.query(9, Ask::Hover, path, Language::Yaml, None, 0, 0, Detail::None, None);
+        handle.query(9, Ask::Hover, path, to(None), 0, 0, Detail::None, None);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let reply = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2567,7 +2597,7 @@ while True:
                 Err(_) => panic!("nothing came"),
             }
         };
-        handle.did_open(path.clone(), Language::Php, None, 3, Rope::from_str("x y\n"));
+        handle.did_open(to(None), path.clone(), Language::Php, 3, Rope::from_str("x y\n"));
 
         // Pushed and pulled come apart, the unreadable one lost, and being
         // turned away the first time is asked again.
@@ -2582,22 +2612,22 @@ while True:
         assert!(heard.contains(&(Channel::Pulled, "pulled None".to_string(), false)), "{heard:?}");
 
         // The rest of a row is asked for by its place in the answer.
-        handle.query(1, Ask::Complete, path.clone(), Language::Php, None, 0, 1, Detail::None, None);
+        handle.query(1, Ask::Complete, path.clone(), to(None), 0, 1, Detail::None, None);
         let listed = wait(&mut |action| matches!(action, Action::LspReply { request: 1, .. }));
         let Action::LspReply { reply: LspReply::Completions { items, .. }, .. } = listed else { panic!("no list") };
         assert!(!items[0].resolvable && items[1].resolvable);
-        handle.resolve(2, Ask::Resolve, 1, items[1].index, path.clone(), Language::Php, None);
+        handle.resolve(2, Ask::Resolve, 1, items[1].index, path.clone(), to(None));
         let rest = wait(&mut |action| matches!(action, Action::LspReply { request: 2, .. }));
         let Action::LspReply { reply: LspReply::Resolved(edits), .. } = rest else { panic!("no import") };
         assert_eq!(edits[0].1, "import 5\n");
         // One of a list since replaced is nothing to add, not a failure.
-        handle.resolve(3, Ask::Resolve, 99, 0, path.clone(), Language::Php, None);
+        handle.resolve(3, Ask::Resolve, 99, 0, path.clone(), to(None));
         let gone = wait(&mut |action| matches!(action, Action::LspReply { request: 3, .. }));
         assert!(matches!(gone, Action::LspReply { reply: LspReply::Empty, .. }));
 
         // An edit it asks for says which text it is for, and it hears whether
         // that was still the text.
-        handle.query(4, Ask::Hover, path.clone(), Language::Php, None, 0, 1, Detail::None, None);
+        handle.query(4, Ask::Hover, path.clone(), to(None), 0, 1, Detail::None, None);
         let wanted = wait(&mut |action| matches!(action, Action::LspApplyEdit { .. }));
         let Action::LspApplyEdit { asked, fixes } = wanted else { unreachable!() };
         assert!(matches!(&fixes[..], [Fix::Edit { version: Some(3), .. }]), "{fixes:?}");
@@ -2632,11 +2662,11 @@ while True:
         config.servers.insert("mute".into(), other.servers["mute"].clone());
         let handle = spawn(tx);
         tell(&handle, config.clone());
-        let failed = |language: Language, within: u64| {
+        let failed = |name: &str, within: u64| {
             let until = std::time::Instant::now() + Duration::from_secs(within);
             while let Ok(action) = rx.recv_deadline(until) {
-                if let Action::LspStatusChanged { language: of, status: LspStatus::Failed(why), .. } = action
-                    && of == language
+                if let Action::LspStatusChanged { by, status: LspStatus::Failed(why) } = action
+                    && *by.0 == *name
                 {
                     return Some(why);
                 }
@@ -2644,15 +2674,15 @@ while True:
             None
         };
         let java = dir.join("X.java");
-        handle.did_open(java.clone(), Language::Java, None, 1, Rope::from_str("class X {}\n"));
-        assert_eq!(failed(Language::Java, 15).as_deref(), Some("no project here"));
-        handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
-        assert_eq!(failed(Language::Java, 1), None, "started again");
+        handle.did_open(("refuses".into(), None), java.clone(), Language::Java, 1, Rope::from_str("class X {}\n"));
+        assert_eq!(failed("refuses", 15).as_deref(), Some("no project here"));
+        handle.did_open(("refuses".into(), None), java, Language::Java, 1, Rope::from_str("class X {}\n"));
+        assert_eq!(failed("refuses", 1), None, "started again");
 
         config.answer_timeout_ms = 200;
         tell(&handle, config);
         let c = dir.join("x.c");
-        handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
+        handle.query(8, Ask::Format, c, ("mute".into(), None), 0, 0, Detail::None, Some(Duration::from_millis(50)));
         let asked = std::time::Instant::now();
         let reply = loop {
             match rx.recv_timeout(Duration::from_secs(10)) {
@@ -2663,7 +2693,7 @@ while True:
         };
         assert!(matches!(&reply, LspReply::Failed(why) if why.contains("still starting")), "{reply:?}");
         assert!(asked.elapsed() < Duration::from_secs(5));
-        assert!(failed(Language::C, 15).is_some(), "one that never answers is given up on");
+        assert!(failed("mute", 15).is_some(), "one that never answers is given up on");
         handle.shutdown();
     }
 
@@ -2746,14 +2776,11 @@ while True:
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn_with(tx, Language::Lua, &[&script.to_string_lossy()]);
         let path = dir.join("x.lua");
-        handle.did_open(
-            path.clone(),
-            Language::Lua,
-            None,
+        handle.did_open(to(None), path.clone(), Language::Lua,
             1,
             Rope::from_str("function f() end\n"),
         );
-        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9, Detail::None, None);
+        handle.query(42, Ask::Hover, path, to(None), 0, 9, Detail::None, None);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let hover = loop {
@@ -2795,7 +2822,7 @@ while True:
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn_with(tx, Language::Go, &[&script.to_string_lossy()]);
         let path = dir.join("x.go");
-        let open = || handle.did_open(path.clone(), Language::Go, None, 1, Rope::from_str("package x\n"));
+        let open = || handle.did_open(to(None), path.clone(), Language::Go, 1, Rope::from_str("package x\n"));
         let wait = |want: &dyn Fn(&Action) -> bool| {
             let deadline = std::time::Instant::now() + Duration::from_secs(15);
             loop {
@@ -2811,13 +2838,13 @@ while True:
             }
         };
         let running = |a: &Action| {
-            matches!(a, Action::LspStatusChanged { language: Language::Go, status: LspStatus::Running(_), .. })
+            matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })
         };
         open();
         wait(&running);
 
         let log = loop {
-            handle.server(ServerOp::Log, Language::Go, None);
+            handle.server(ServerOp::Log, to(None));
             let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
             let log = log.expect("a running server has a log");
             if log.contains("hello") && log.contains("noted") {
@@ -2829,13 +2856,13 @@ while True:
 
         // A question the server never answers — the stand-in ignores what it
         // does not know — is failed when the server goes, not left owed.
-        handle.query(7, Ask::Definition, path.clone(), Language::Go, None, 0, 0, Detail::None, None);
-        handle.server(ServerOp::Restart, Language::Go, None);
+        handle.query(7, Ask::Definition, path.clone(), to(None), 0, 0, Detail::None, None);
+        handle.server(ServerOp::Restart, to(None));
         let owed = wait(&|a| matches!(a, Action::LspReply { request: 7, .. }));
         assert!(matches!(owed, Action::LspReply { reply: LspReply::Failed(_), .. }));
         let Action::LspProcessEnded(pid) = wait(&|a| matches!(a, Action::LspProcessEnded(_))) else { unreachable!() };
         let lost = wait(&|a| matches!(a, Action::LspServerLost { .. }));
-        assert!(matches!(lost, Action::LspServerLost { language: Language::Go, reopen: true, .. }));
+        assert!(matches!(lost, Action::LspServerLost { reopen: true, .. }));
         // The killed process is reaped, not left in the process table.
         if cfg!(target_os = "linux") {
             let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
@@ -2859,18 +2886,18 @@ while True:
         }
         // Stopped, its log is still there to read: a server that is gone is
         // the one whose log is wanted.
-        handle.server(ServerOp::Stop, Language::Go, None);
+        handle.server(ServerOp::Stop, to(None));
         wait(&|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Stopped, .. }));
-        handle.server(ServerOp::Log, Language::Go, None);
+        handle.server(ServerOp::Log, to(None));
         let Action::LspLog { log, .. } = wait(&|a| matches!(a, Action::LspLog { .. })) else { unreachable!() };
         assert!(log.is_some_and(|log| log.contains("hello from stderr")));
 
         // Released for its files to be replaced, it is gone by the time the
         // answer comes, and one that does not run holds nobody up.
-        handle.server(ServerOp::Restart, Language::Go, None);
+        handle.server(ServerOp::Restart, to(None));
         open();
         wait(&running);
-        handle.release(vec![(Language::Go, None), (Language::PlainText, None)]);
+        handle.release(vec![(to(None)), (to(None))]);
         if cfg!(target_os = "linux") {
             let Action::LspProcessEnded(pid) = wait(&|a| matches!(a, Action::LspProcessEnded(_))) else { unreachable!() };
             assert!(!std::path::PathBuf::from(format!("/proc/{pid}")).exists());
@@ -2889,7 +2916,7 @@ while True:
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn_with(tx, Language::Ruby, &["-c", "exit(1)"]);
         let path = crate::testing::temp_root().join("x.rb");
-        let open = || handle.did_open(path.clone(), Language::Ruby, None, 1, Rope::from_str("x = 1\n"));
+        let open = || handle.did_open(to(None), path.clone(), Language::Ruby, 1, Rope::from_str("x = 1\n"));
         let starts = |within: Duration| {
             let until = std::time::Instant::now() + within;
             let mut started = 0;
@@ -2913,7 +2940,7 @@ while True:
         open();
         assert_eq!(starts(Duration::from_millis(500)), (0, 0), "started again after giving up");
         // Asked about by name, it says why there is no answer.
-        handle.query(5, Ask::Hover, path.clone(), Language::Ruby, None, 0, 0, Detail::None, None);
+        handle.query(5, Ask::Hover, path.clone(), to(None), 0, 0, Detail::None, None);
         let reply = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(Action::LspReply { request: 5, reply }) => break reply,
@@ -2922,7 +2949,7 @@ while True:
             }
         };
         assert!(matches!(&reply, LspReply::Failed(why) if why.contains("keeps failing")), "{reply:?}");
-        handle.server(ServerOp::Restart, Language::Ruby, None);
+        handle.server(ServerOp::Restart, to(None));
         open();
         assert_eq!(starts(Duration::from_secs(10)).0, 1, "a restart forgives it");
         handle.shutdown();
@@ -3058,7 +3085,7 @@ while True:
         let body = answering(THOROUGH);
         let Some((handle, dir, wait)) = stand_in(Language::Markdown, "murci-lsp-thorough", &body) else { return };
         let path = dir.with_file_name("x.md");
-        handle.did_open(path.clone(), Language::Markdown, None, 1, Rope::from_str("a bcdefgh\n"));
+        handle.did_open(to(None), path.clone(), Language::Markdown, 1, Rope::from_str("a bcdefgh\n"));
         let elsewhere = wait(20_000, &|a| matches!(a, Action::Diagnostics { items, .. } if !items.is_empty()));
         assert!(matches!(elsewhere, Some(Action::Diagnostics { path: at, .. }) if at != path));
 
@@ -3067,7 +3094,7 @@ while True:
             _ => panic!("no answer to {request}"),
         };
         let ask = |request, kind, detail| {
-            handle.query(request, kind, path.clone(), Language::Markdown, None, 0, 4, detail, None);
+            handle.query(request, kind, path.clone(), to(None), 0, 4, detail, None);
             answer(request)
         };
         let LspReply::Related(callers) = ask(1, Ask::Callers, Detail::None) else { panic!("no callers") };
@@ -3082,7 +3109,7 @@ while True:
         let run = Span { line: 0, character: 0, end_line: 1, end_character: 0 };
         let LspReply::Actions(offers) = ask(5, Ask::OrganizeImports, Detail::Run(run)) else { panic!("no offers") };
         assert_eq!(offers[0].kind, "source.organizeImports", "asked for by kind");
-        handle.invoke(6, 5, 0, false, path.clone(), Language::Markdown, None, None);
+        handle.invoke(6, 5, 0, false, path.clone(), to(None), None);
         let LspReply::Edits(fixes) = answer(6) else { panic!("the edit was not asked for") };
         assert!(matches!(&fixes[..], [Fix::Edit { edits, .. }] if edits[0].1 == "n3"), "{fixes:?}");
 
@@ -3148,8 +3175,8 @@ while True:
         let body = answering(LATE);
         let Some((handle, dir, wait)) = stand_in(Language::Cpp, "murci-lsp-late", &body) else { return };
         let path = dir.with_file_name("x.cpp");
-        handle.did_open(path.clone(), Language::Cpp, None, 1, Rope::from_str("a bcdefgh\n"));
-        let able = |widen: bool| match wait(20_000, &|a| matches!(a, Action::LspAble { language: Language::Cpp, able, .. } if able.widen == widen)) {
+        handle.did_open(to(None), path.clone(), Language::Cpp, 1, Rope::from_str("a bcdefgh\n"));
+        let able = |widen: bool| match wait(20_000, &|a| matches!(a, Action::LspAble { able, .. } if able.widen == widen)) {
             Some(Action::LspAble { able, .. }) => able,
             _ => panic!("never said: {widen}"),
         };
@@ -3161,7 +3188,7 @@ while True:
             _ => panic!("no answer to {request}"),
         };
         let ask = |request, kind, detail| {
-            handle.query(request, kind, path.clone(), Language::Cpp, None, 0, 4, detail, None);
+            handle.query(request, kind, path.clone(), to(None), 0, 4, detail, None);
             answer(request)
         };
         let LspReply::Holding(spans) = ask(1, Ask::Widen, Detail::Places(vec![(0, 2), (0, 4)])) else { panic!("nothing holds it") };
@@ -3172,7 +3199,7 @@ while True:
         let LspReply::Completions { items, .. } = ask(3, Ask::Complete, Detail::None) else { panic!("no list") };
         assert!(items[0].documented && !items[0].resolvable && items[1].resolvable);
         let described = |request, index| {
-            handle.resolve(request, Ask::Describe, 3, index, path.clone(), Language::Cpp, None);
+            handle.resolve(request, Ask::Describe, 3, index, path.clone(), to(None));
             match answer(request) {
                 LspReply::Described(said) => said,
                 other => panic!("{other:?}"),
@@ -3183,7 +3210,7 @@ while True:
 
         let LspReply::Actions(lenses) = ask(6, Ask::Lenses, Detail::None) else { panic!("no lenses") };
         assert_eq!(lenses.iter().map(|lens| lens.title.as_str()).collect::<Vec<_>>(), ["2 references"]);
-        handle.invoke(7, 6, 0, false, path.clone(), Language::Cpp, None, None);
+        handle.invoke(7, 6, 0, false, path.clone(), to(None), None);
         let shown = answer(7);
         assert!(matches!(&shown, LspReply::Locations(places) if places[0].line == 8), "{shown:?}");
 
@@ -3195,7 +3222,7 @@ while True:
         };
         assert_eq!(on(8, lines(0, 3)), [1]);
         assert_eq!(on(9, lines(5, 20)), [9], "of the same answer");
-        handle.did_change(path.clone(), Language::Cpp, None, 2, Rope::from_str("b\n"), None);
+        handle.did_change(path.clone(), to(None), 2, Rope::from_str("b\n"), None);
         assert_eq!(on(10, lines(0, 3)), [2], "and again once the text is another");
         handle.shutdown();
     }
@@ -3210,18 +3237,18 @@ while True:
             .replace("'```lua\\nfunction f()\\n```'", "'opened %d args %d' % (opened, args)");
         let Some((handle, path, wait)) = stand_in(Language::CSharp, "murci-lsp-held", &body) else { return };
         let hover = |request, want: &str| {
-            handle.query(request, Ask::Hover, path.clone(), Language::CSharp, None, 0, 0, Detail::None, None);
+            handle.query(request, Ask::Hover, path.clone(), to(None), 0, 0, Detail::None, None);
             let reply = wait(20_000, &|action| matches!(action, Action::LspReply { request: r, .. } if *r == request));
             let Some(Action::LspReply { reply: LspReply::Hover(said), .. }) = reply else { panic!("no answer: {want}") };
             assert!(said.contains(want), "{want}: {said}");
         };
-        handle.did_open(path.clone(), Language::CSharp, None, 1, Rope::from_str("x\n"));
+        handle.did_open(to(None), path.clone(), Language::CSharp, 1, Rope::from_str("x\n"));
         hover(1, "opened 1 args 1");
 
         let script = path.with_file_name("server.py").display().to_string();
         tell(&handle, said(Language::CSharp, "stand-in", &[&script, "more"]));
-        wait(20_000, &|action| matches!(action, Action::LspNotOpened(_) | Action::LspServerLost { .. })).expect("its files handed back");
-        handle.did_open(path.clone(), Language::CSharp, None, 2, Rope::from_str("x\n"));
+        wait(20_000, &|action| matches!(action, Action::LspNotOpened { .. } | Action::LspServerLost { .. })).expect("its files handed back");
+        handle.did_open(to(None), path.clone(), Language::CSharp, 2, Rope::from_str("x\n"));
         hover(2, "opened 1 args 2");
     }
 
@@ -3248,7 +3275,7 @@ while True:
         let script = path.with_file_name("server.py").display().to_string();
         let limited = |server_memory_percent| tell(&handle, crate::user::lsp::Lsp { server_memory_percent, ..said(Language::Html, "stand-in", &[&script]) });
         limited(0);
-        handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("x\n"));
+        handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("x\n"));
         assert!(wait(1_500, &|a| matches!(a, Action::LspServerLost { .. })).is_none(), "started again");
         limited(90);
         assert!(wait(10_000, &|a| matches!(a, Action::LspServerLost { .. })).is_some(), "left under the old limit");
@@ -3262,9 +3289,9 @@ while True:
         let mute = FAKE_SERVER.replace("elif method == 'textDocument/hover':", "elif method == 'never':");
         let Some((handle, path, wait)) = stand_in(Language::Css, "murci-lsp-slow", &mute) else { return };
         let ask = |request, kind, patience| {
-            handle.query(request, kind, path.clone(), Language::Css, None, 0, 0, Detail::None, patience);
+            handle.query(request, kind, path.clone(), to(None), 0, 0, Detail::None, patience);
         };
-        handle.did_open(path.clone(), Language::Css, None, 1, Rope::from_str("a\n"));
+        handle.did_open(to(None), path.clone(), Language::Css, 1, Rope::from_str("a\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
         for request in 0..4 {
             ask(request, Ask::Format, Some(Duration::from_millis(50)));
@@ -3300,7 +3327,7 @@ while True:
         )).replace("'capabilities': {}", "'capabilities': {'inlayHintProvider': True}");
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-fatal", &body) else { return };
         let run = |line| Detail::Run(Span { line, character: 0, end_line: line + 1, end_character: 0 });
-        let ask = |request, kind, path: &PathBuf, detail| handle.query(request, kind, path.clone(), Language::Html, None, 0, 0, detail, None);
+        let ask = |request, kind, path: &PathBuf, detail| handle.query(request, kind, path.clone(), to(None), 0, 0, detail, None);
         let reply = |request| match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
             Some(Action::LspReply { reply, .. }) => reply,
             _ => panic!("{request} was never answered"),
@@ -3308,7 +3335,7 @@ while True:
         let other = path.with_file_name("other");
         let open = || {
             for path in [&path, &other] {
-                handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\nb\n"));
+                handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("a\nb\n"));
             }
         };
         open();
@@ -3329,7 +3356,7 @@ while True:
         ask(50, Ask::Hints, &other, run(0));
         assert!(matches!(reply(50), LspReply::Hints(_)), "another file lost its hints");
         // Opened again, it is asked again.
-        handle.did_close(path.clone(), Language::Html, None);
+        handle.did_close(path.clone(), to(None));
         open();
         ask(60, Ask::Hints, &path, run(0));
         assert!(matches!(reply(60), LspReply::Failed(why) if !why.contains("died of this")));
@@ -3354,13 +3381,13 @@ while True:
     fn an_announcement_nobody_takes_is_said() {
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-dying", "exit(1)\n") else { return };
-        let open = || handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("a\n"));
+        let open = || handle.did_open(to(None), path.clone(), Language::Html, 1, Rope::from_str("a\n"));
         for _ in 0..=MAX_CRASHES {
             open();
             wait(10_000, &|a| matches!(a, Action::LspServerLost { .. })).expect("it died");
         }
         open();
-        assert!(wait(5_000, &|a| matches!(a, Action::LspNotOpened(at) if *at == path)).is_some());
+        assert!(wait(5_000, &|a| matches!(a, Action::LspNotOpened { path: at, .. } if *at == path)).is_some());
         handle.shutdown();
     }
 
@@ -3376,18 +3403,18 @@ while True:
             handle.roots(if open { vec![shown, Some(root.clone())] } else { vec![shown] }, vec![folder.clone()]);
         };
         declare(true);
-        handle.did_open(path.clone(), Language::Json, Some(root.clone()), 1, Rope::from_str("{}\n"));
+        handle.did_open(to(Some(root.clone())), path.clone(), Language::Json, 1, Rope::from_str("{}\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
         let ended = |a: &Action| matches!(a, Action::LspProcessEnded(_));
         assert!(wait(2_500, &ended).is_none(), "gone with its file open");
-        handle.did_close(path.clone(), Language::Json, Some(root.clone()));
+        handle.did_close(path.clone(), to(Some(root.clone())));
         declare(false);
         assert!(wait(1_000, &ended).is_none(), "gone with its last file");
         assert!(wait(10_000, &ended).is_some(), "kept for a project nobody is in");
         assert!(wait(1_000, &|a| matches!(a, Action::LspRetired((_, of)) if *of == Some(root.clone()))).is_some());
         // And back when a file of it is.
         declare(true);
-        handle.did_open(path, Language::Json, Some(root), 1, Rope::from_str("{}\n"));
+        handle.did_open(to(Some(root)), path, Language::Json, 1, Rope::from_str("{}\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs again");
         handle.shutdown();
     }
@@ -3403,10 +3430,10 @@ while True:
             .replace("TOLD", &format!("{:?}", told.display().to_string()));
         let Some((handle, path, wait)) = stand_in(Language::Bash, "murci-lsp-leaving", &body) else { return };
         crate::workers::delete::file(&told).ok();
-        handle.did_open(path.clone(), Language::Bash, None, 1, Rope::from_str("{}\n"));
+        handle.did_open(to(None), path.clone(), Language::Bash, 1, Rope::from_str("{}\n"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
-        handle.did_close(path.with_file_name("never-opened"), Language::Bash, None);
-        handle.server(ServerOp::Stop, Language::Bash, None);
+        handle.did_close(path.with_file_name("never-opened"), to(None));
+        handle.server(ServerOp::Stop, to(None));
         let until = std::time::Instant::now() + Duration::from_secs(5);
         let mut heard = String::new();
         while !heard.contains("exit") && std::time::Instant::now() < until {
@@ -3491,12 +3518,12 @@ while True:
             std::fs::write(root.join(name), text).unwrap();
         }
         let (path, home) = (root.join("open.py"), Some(root.clone()));
-        handle.did_open(path.clone(), Language::Python, home.clone(), 1, Rope::from_str("open"));
+        handle.did_open(to(home.clone()), path.clone(), Language::Python, 1, Rope::from_str("open"));
         let able = wait(20_000, &|a| matches!(a, Action::LspAble { .. }));
         assert!(matches!(able, Some(Action::LspAble { able, .. }) if able.check));
 
         let run = || {
-            handle.check(path.clone(), Language::Python, home.clone(), vec!["skipped".into()]);
+            handle.check(path.clone(), to(home.clone()), vec!["skipped".into()]);
             let heard = std::cell::RefCell::new(Vec::new());
             let over = wait(20_000, &|a| {
                 if let Action::Diagnostics { path, items, said: crate::state::document::Channel::Pushed, .. } = a {
@@ -3513,9 +3540,9 @@ while True:
         assert_eq!(run().0, Ended::Whole { missed: 1 }, "and again");
 
         std::fs::write(root.join("bad.py"), "hang").unwrap();
-        handle.check(path.clone(), Language::Python, home.clone(), Vec::new());
+        handle.check(path.clone(), to(home.clone()), Vec::new());
         std::thread::sleep(Duration::from_millis(300));
-        handle.uncheck(Language::Python, home.clone());
+        handle.uncheck(to(home.clone()));
         assert!(matches!(
             wait(10_000, &|a| matches!(a, Action::ProjectChecked { checking: Checking::Over(_), .. })),
             Some(Action::ProjectChecked { checking: Checking::Over(Ended::Stopped), .. })
@@ -3523,13 +3550,13 @@ while True:
 
         let lines = Span { line: 0, character: 0, end_line: 9, end_character: 0 };
         let ask = |request: u64| {
-            handle.query(request, Ask::Tokens, path.clone(), Language::Python, home.clone(), 0, 0, Detail::Run(lines), None);
+            handle.query(request, Ask::Tokens, path.clone(), to(home.clone()), 0, 0, Detail::Run(lines), None);
             match wait(10_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)) {
                 Some(Action::LspReply { reply, .. }) => reply,
                 _ => panic!("no answer to {request}"),
             }
         };
-        let change = |version| handle.did_change(path.clone(), Language::Python, home.clone(), version, Rope::from_str("open"), None);
+        let change = |version| handle.did_change(path.clone(), to(home.clone()), version, Rope::from_str("open"), None);
         let lengths = |reply| match reply {
             LspReply::Tokens(tokens) => tokens.iter().map(|token| token.length).collect::<Vec<_>>(),
             _ => panic!("no colours"),
@@ -3563,9 +3590,9 @@ while True:
         let Some((handle, dir, wait)) = stand_in(Language::Html, "murci-lsp-halves", &body) else { return };
         let home = dir.parent().map(Path::to_path_buf);
         let path = dir.with_file_name("open.html");
-        handle.did_open(path.clone(), Language::Html, home.clone(), 1, Rope::from_str("a"));
+        handle.did_open(to(home.clone()), path.clone(), Language::Html, 1, Rope::from_str("a"));
         wait(10_000, &|a| matches!(a, Action::LspStatusChanged { status: LspStatus::Running(_), .. })).expect("it runs");
-        handle.check(path, Language::Html, home, Vec::new());
+        handle.check(path, to(home), Vec::new());
         let said = wait(10_000, &|a| matches!(a, Action::Diagnostics { .. } | Action::ProjectChecked { checking: Checking::Over(_), .. }));
         let Some(Action::Diagnostics { path, items, .. }) = said else { panic!("nothing was said of it") };
         assert_eq!((path.file_name().and_then(|name| name.to_str()), items[0].message.as_str()), (Some("half.html"), "half"));

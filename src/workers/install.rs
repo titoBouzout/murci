@@ -18,7 +18,7 @@ use crate::state::progress::{Ended, Work};
 use crate::state::shelf::Job;
 use crate::syntax::Language;
 use crate::workers::fs::FsHandle;
-use crate::workers::lsp::{LspHandle, Plan, Root, ServerOp};
+use crate::workers::lsp::{Key, LspHandle, Plan, ServerOp};
 use crate::workers::program;
 
 /// Run a plan, step by step, streaming output back for `language`.
@@ -29,7 +29,7 @@ use crate::workers::program;
 /// `running` are the servers it brings that run now. One that had to stop is
 /// started again here when the install fails; when it does not, whoever hears
 /// of it does so.
-pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<(Language, Root)>) {
+pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: Language, plan: Plan, running: Vec<Key>) {
     let (actions, fs, lsp) = (actions.clone(), fs.clone(), lsp.clone());
     crate::workers::start("install", move || {
             let cancel = Arc::new(AtomicBool::new(false));
@@ -40,8 +40,8 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: L
                 lsp.release(running);
             };
             let done = plan.carry_out(&fs, let_go, || steps(&actions, language, &plan, &cancel));
-            for (language, root) in stopped.into_iter().filter(|_| done.is_err()) {
-                lsp.server(ServerOp::Restart, language, root);
+            for by in stopped.into_iter().filter(|_| done.is_err()) {
+                lsp.server(ServerOp::Restart, by);
             }
             task.finish(Ended::of(&done, &cancel));
             let _ = actions.send(Action::InstallFinished {
@@ -110,7 +110,7 @@ mod tests {
     #[ignore = "downloads servers; run by `make downloads`"]
     fn what_is_installed_answers() {
         use std::io::{Read, Write};
-        use crate::workers::lsp::{candidates, install_plans};
+        use crate::workers::lsp::{known_for, install_plans};
         const PACKAGES: [&str; 2] = ["pyright-langserver", "jedi-language-server"];
         let (actions, _heard) = crossbeam_channel::unbounded();
         let mut silent = Vec::new();
@@ -121,7 +121,7 @@ mod tests {
                     silent.push(format!("{}: {why}", plan.command));
                     continue;
                 }
-                let known = candidates(language).iter().find(|known| known.command == plan.command).unwrap();
+                let known = known_for(language).find(|known| known.command == plan.command).unwrap();
                 let program = crate::user::server_bin_dirs().iter().find_map(|dir| program::executable_in(dir, known.command, program::ENDINGS)).unwrap();
                 let workspace = crate::testing::temp_path("workspace");
                 let mut command = program::quiet(program);

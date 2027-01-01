@@ -534,6 +534,13 @@ fn written(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// What one server offers to do: the request it answered, and its name.
+pub struct OffersOf<'a> {
+    pub answer: u64,
+    pub server: &'a str,
+    pub offers: &'a [crate::workers::lsp::CodeAction],
+}
+
 impl Palette {
     /// The one door: whatever a palette is made of, its matches are worked out
     /// here, so a palette that exists has a list that agrees with it.
@@ -979,16 +986,26 @@ impl Palette {
     /// source is: `quickfix: add missing import`. It is part of the caption so
     /// that typing `refactor` narrows to the refactors, and dim so that six
     /// rows beginning the same way do not read as six identical rows.
-    pub fn actions(
-        view: crate::state::tab::TabId,
-        answer: u64,
-        offers: &[crate::workers::lsp::CodeAction],
-    ) -> Palette {
-        let (can, cannot): (Vec<_>, Vec<_>) = offers.iter().enumerate().partition(|(_, offer)| offer.disabled.is_none());
-        let rows: Vec<Row> = can
-            .iter()
-            .chain(&cannot)
-            .map(|&(index, offer)| {
+    ///
+    /// Of several servers, each with its name on its rows.
+    pub fn actions(view: crate::state::tab::TabId, lists: &[OffersOf]) -> Palette {
+        // The server's own pick is where the list opens, so Enter on it is the
+        // fix it would have chosen. Nothing preferred opens at the top, and
+        // neither opens on one that cannot be done.
+        let preferred = |row: &Row| {
+            let Value::Offer { answer, index, .. } = &row.value else { return false };
+            lists.iter().any(|list| list.answer == *answer && list.offers.get(*index).is_some_and(|offer| offer.preferred && offer.disabled.is_none()))
+        };
+        let rows = Palette::action_rows(view, lists);
+        let selected = rows.iter().position(preferred).unwrap_or(0);
+        Palette::new(Kind::Actions, rows, String::new(), selected, None)
+    }
+
+    pub fn action_rows(view: crate::state::tab::TabId, lists: &[OffersOf]) -> Vec<Row> {
+        let several = lists.len() > 1;
+        lists.iter().flat_map(|list| {
+            let (can, cannot): (Vec<_>, Vec<_>) = list.offers.iter().enumerate().partition(|(_, offer)| offer.disabled.is_none());
+            can.into_iter().chain(cannot).map(move |(index, offer)| {
                 let prefix = match offer.kind.is_empty() {
                     true => String::new(),
                     false => format!("{}: ", offer.kind),
@@ -1000,20 +1017,16 @@ impl Palette {
                     Some(reason) => format!(" — {reason}"),
                     None => String::new(),
                 };
+                let whose = if several { format!(" ({})", list.server) } else { String::new() };
                 Row {
-                    caption: format!("{prefix}{}{why}", offer.title),
-                    value: Value::Offer { view, answer, index },
+                    caption: format!("{prefix}{}{whose}{why}", offer.title),
+                    value: Value::Offer { view, answer: list.answer, index },
                     mark: None,
                     depth: 0,
                     prefix: prefix.chars().count(),
                 }
             })
-            .collect();
-        // The server's own pick is where the list opens, so Enter on it is the
-        // fix it would have chosen. Nothing preferred opens at the top, and
-        // neither opens on one that cannot be done.
-        let selected = can.iter().position(|(_, offer)| offer.preferred).unwrap_or(0);
-        Palette::new(Kind::Actions, rows, String::new(), selected, None)
+        }).collect()
     }
 
     /// The field a rename is typed into, opened on the name that is there.

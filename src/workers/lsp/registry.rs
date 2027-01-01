@@ -1,13 +1,12 @@
 //! Which server answers for a language, and how it is started.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use crossbeam_channel::Sender;
-use crate::state::action::Action;
 use crate::syntax::Language;
 use crate::user::external::External;
 use crate::user::lsp::Lsp;
+use crate::workers::project::Mark;
 use crate::workers::program::{executable_in, on_path, whole, ENDINGS};
 
 
@@ -152,13 +151,6 @@ pub fn release_bin_dirs(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Every server we know how to speak to for a language, best first.
-///
-/// A list rather than a single row because one language has several equally
-/// normal servers and which one a machine has is not something the editor can
-/// know: [`launch`] tries them in order and keeps the first that is actually
-/// installed. Adding a language is still data, and still one row.
-pub fn candidates(language: Language) -> &'static [Known] {
     macro_rules! step {
         ($argv:expr) => {
             Step { argv: $argv, env: &[] }
@@ -204,6 +196,13 @@ pub fn candidates(language: Language) -> &'static [Known] {
         };
     }
 
+/// Every server we know how to speak to for a language, best first.
+///
+/// A list rather than a single row because one language has several equally
+/// normal servers and which one a machine has is not something the editor can
+/// know: [`launch`] tries them in order and keeps the first that is actually
+/// installed. Adding a language is still data, and still one row.
+pub fn candidates(language: Language) -> &'static [Known] {
     match language {
         // The one exception to installing into our own prefix: a toolchain
         // component belongs to the toolchain, and rustup is already per-user.
@@ -494,7 +493,7 @@ pub(super) fn resolve(command: &str) -> String {
 }
 
 /// A server Murci knows, as something to start.
-fn known(server: &Known, language: Language, config: &Lsp) -> ServerSpec {
+fn known(server: &Known, config: &Lsp) -> ServerSpec {
     let told = told(server.command, config);
     ServerSpec {
         name: server.command.to_string(),
@@ -502,7 +501,7 @@ fn known(server: &Known, language: Language, config: &Lsp) -> ServerSpec {
         args: server.args.iter().map(|a| a.to_string()).collect(),
         env: expand_env(server.env),
         found: if told.is_some() { Found::Told } else { server.found },
-        python: language == Language::Python,
+        python: false,
         installer: server.install.first().map(|step| step.argv[0]),
         first_with: server.first_with,
     }
@@ -516,9 +515,9 @@ fn told(name: &str, config: &Lsp) -> Option<String> {
 /// A server by its name in `lsp.json`: one Murci knows, this language's first,
 /// or one that only the user does.
 fn named(name: &str, language: Language, config: &Lsp) -> ServerSpec {
-    let all = candidates(language).iter().chain(Language::ALL.iter().flat_map(|language| candidates(*language)));
-    if let Some(server) = all.into_iter().find(|server| server.command == name) {
-        return known(server, language, config);
+    let mut all = known_for(language).chain(Language::ALL.iter().flat_map(|language| known_for(*language)));
+    if let Some(server) = all.find(|server| server.command == name) {
+        return known(server, config);
     }
     ServerSpec {
         name: name.to_string(),
@@ -526,7 +525,7 @@ fn named(name: &str, language: Language, config: &Lsp) -> ServerSpec {
         args: Vec::new(),
         env: Vec::new(),
         found: Found::Told,
-        python: language == Language::Python,
+        python: false,
         installer: None,
         first_with: &[],
     }
@@ -594,19 +593,67 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
     found
 }
 
+/// The servers that stand beside a language's main one: linters, and what reads
+/// a framework out of the text. Each only in the projects set up for it.
+pub struct Beside {
+    pub known: Known,
+    pub languages: &'static [Language],
+    /// The files that say a project uses it.
+    pub marks: &'static [Mark],
+}
+
+const SCRIPTS: &[Language] = &[Language::JavaScript, Language::TypeScript, Language::Tsx];
+
+pub const BESIDE: &[Beside] = &[
+    Beside {
+        known: row!("biome", &["lsp-proxy"], npm!("{biome}"), "needs npm"),
+        languages: &[Language::JavaScript, Language::TypeScript, Language::Tsx, Language::Json, Language::Css],
+        marks: &[Mark::Named("biome.json"), Mark::Named("biome.jsonc")],
+    },
+    Beside {
+        known: row!("oxlint", &["--lsp"], npm!("{oxlint}"), "needs npm"),
+        languages: SCRIPTS,
+        marks: &[Mark::Named(".oxlintrc.json"), Mark::Named("oxlint.config.ts")],
+    },
+    Beside {
+        known: row!("ruff", &["server"], pip!("{ruff}"), "needs python3"),
+        languages: &[Language::Python],
+        marks: &[Mark::Named("ruff.toml"), Mark::Named(".ruff.toml"), Mark::Saying("pyproject.toml", |text| text.contains("[tool.ruff"))],
+    },
+];
+
+/// Every server Murci knows for a language, the main ones first.
+pub fn known_for(language: Language) -> impl Iterator<Item = &'static Known> {
+    let beside = BESIDE.iter().filter(move |beside| beside.languages.contains(&language)).map(|beside| &beside.known);
+    candidates(language).iter().chain(beside)
+}
+
+/// One server of a language, whichever of these it turns out to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    id: ServerId,
+    /// Best first.
+    specs: Vec<ServerSpec>,
+    /// Only in the projects set up for it.
+    beside: bool,
+}
+
+impl Place {
+    /// Known by everything that may be tried for it, so that one chosen by name
+    /// is not taken for the best of several that starts with it.
+    fn of(specs: Vec<ServerSpec>, beside: bool) -> Place {
+        let id = specs.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>().join(", ").into();
+        Place { id, specs, beside }
+    }
+}
+
 /// Which servers each language has, by what `lsp.json` says. Worked out when
 /// that is read, and the same on both sides: the state asks it whose a file is,
 /// the worker what to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registry {
-    /// With the name of them all together ([`id_of`]).
-    served: HashMap<Language, (ServerId, Vec<ServerSpec>)>,
-}
-
-/// What a server is known by: everything that may be tried for it, so that one
-/// chosen by name is not taken for the best of several that starts with it.
-fn id_of(specs: &[ServerSpec]) -> ServerId {
-    specs.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>().join(", ")
+    /// In the order they are asked.
+    served: HashMap<Language, Vec<Place>>,
 }
 
 impl Default for Registry {
@@ -616,14 +663,29 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// A language `use` says nothing of has every server known for it, to be
-    /// tried in order. One it does has those, and no other in their place.
+    /// A language `use` says nothing of has the best server installed of those
+    /// known for it, and the ones its project is set up for. One it does has
+    /// those it names, all of them, and no other in their place.
     pub fn of(config: &Lsp) -> Registry {
-        let specs = |language: Language| match config.chosen_for(language) {
-            Some(names) => names.iter().map(|name| named(name, language, config)).collect(),
-            None => candidates(language).iter().map(|server| known(server, language, config)).collect::<Vec<_>>(),
+        let places = |language: Language| match config.chosen_for(language) {
+            Some(names) => {
+                let mut seen = HashSet::new();
+                names.iter().filter(|name| seen.insert(*name)).map(|name| Place::of(vec![named(name, language, config)], false)).collect()
+            }
+            None => {
+                let main: Vec<ServerSpec> = candidates(language).iter().map(|server| known(server, config)).collect();
+                let beside = BESIDE.iter().filter(|beside| beside.languages.contains(&language));
+                let main = Some(main).filter(|main| !main.is_empty()).map(|main| Place::of(main, false));
+                main.into_iter().chain(beside.map(|beside| Place::of(vec![known(&beside.known, config)], true))).collect::<Vec<_>>()
+            }
         };
-        let served = Language::ALL.iter().map(|&language| (language, specs(language))).filter(|(_, specs)| !specs.is_empty()).map(|(language, specs)| (language, (id_of(&specs), specs))).collect();
+        let mut served: HashMap<Language, Vec<Place>> =
+            Language::ALL.iter().map(|&language| (language, places(language))).filter(|(_, places)| !places.is_empty()).collect();
+        // One server is one process, whichever language it was asked for by.
+        let of_python: HashSet<ServerId> = served.get(&Language::Python).into_iter().flatten().map(|place| place.id.clone()).collect();
+        for place in served.values_mut().flatten().filter(|place| of_python.contains(&place.id)) {
+            place.specs.iter_mut().for_each(|spec| spec.python = true);
+        }
         Registry { served }
     }
 
@@ -633,10 +695,11 @@ impl Registry {
         self.served.contains_key(&language)
     }
 
-    /// The one server that has the files of a language in a project, or `None`
-    /// when no server is known for the language at all.
+    /// The servers that have the files of a language in a project, in the order
+    /// they are asked. `set_up` are those the project has the files of
+    /// ([`set_up_for`](crate::workers::project::set_up_for)).
     ///
-    /// This is the thing there is one of per project, and it is not the language.
+    /// Each is the thing there is one of per project, and it is not the language.
     /// `typescript-language-server` answers for JavaScript, TypeScript and TSX
     /// alike; keying a server by the language instead started three of them for
     /// one project — three node processes, three copies of the same index, and
@@ -648,58 +711,36 @@ impl Registry {
     /// so the answer is the same for two languages however the machine is set up:
     /// falling through to a second candidate is a property of this machine, and
     /// the languages that share a server share it there too.
+    pub fn keys(&self, language: Language, root: &Root, set_up: &[&str]) -> Vec<Key> {
+        let here = |place: &&Place| !place.beside || place.specs.iter().any(|spec| set_up.contains(&spec.name.as_str()));
+        self.served.get(&language).into_iter().flatten().filter(here).map(|place| (place.id.clone(), root.clone())).collect()
+    }
+
+    /// The first of them, for what one server is enough for.
     pub fn key(&self, language: Language, root: Root) -> Option<Key> {
-        Some((self.served.get(&language)?.0.clone(), root))
+        let main = self.served.get(&language)?.iter().find(|place| !place.beside)?;
+        Some((main.id.clone(), root))
     }
 
-    /// What to try for a language, best first.
-    pub fn specs(&self, language: Language) -> &[ServerSpec] {
-        self.served.get(&language).map_or(&[], |(_, specs)| specs)
-    }
-
-    /// The same by the server it is for.
-    pub(super) fn specs_of(&self, id: &str) -> &[ServerSpec] {
-        self.languages(id).next().map_or(&[], |language| self.specs(language))
+    /// What to try for a server, best first. Nothing for one that is not meant
+    /// for any language any more.
+    pub fn specs(&self, id: &ServerId) -> &[ServerSpec] {
+        self.served.values().flatten().find(|place| place.id == *id).map_or(&[], |place| &place.specs)
     }
 
     /// The name of the first to be tried for a server, until one is running.
-    pub(super) fn best<'a>(&'a self, key: &'a Key) -> &'a str {
-        self.specs_of(&key.0).first().map_or(&key.0, |spec| &spec.name)
+    pub fn best<'a>(&'a self, key: &'a Key) -> &'a str {
+        self.specs(&key.0).first().map_or(&key.0, |spec| &spec.name)
     }
 
-    /// Every language this server answers for — who a status is about, and
-    /// whose files have to be announced again when it dies.
-    pub(super) fn languages<'a>(&'a self, id: &'a str) -> impl Iterator<Item = Language> + 'a {
-        self.served
-            .iter()
-            .filter(move |(_, (known, _))| known == id)
-            .map(|(language, _)| *language)
+    /// Every language this server answers for.
+    pub fn languages<'a>(&'a self, id: &'a ServerId) -> impl Iterator<Item = Language> + 'a {
+        self.served.iter().filter(move |(_, places)| places.iter().any(|place| place.id == *id)).map(|(language, _)| *language)
     }
 
     /// The languages whose servers are not what they are in `other`.
     pub fn changed<'a>(&'a self, other: &'a Registry) -> impl Iterator<Item = Language> + 'a {
-        Language::ALL.iter().copied().filter(|language| self.specs(*language) != other.specs(*language))
-    }
-
-    /// Say a server is gone, for the files of every language it answered for:
-    /// `reopen` has them announced again.
-    pub(super) fn lost(&self, actions: &Sender<Action>, key: &Key, reopen: bool) {
-        for language in self.languages(&key.0) {
-            let _ = actions.send(Action::LspServerLost { language, root: key.1.clone(), reopen });
-        }
-    }
-
-    /// Say the same thing about every language this server answers for, in
-    /// the project it serves: a status is about one server, and there is one
-    /// of those per project.
-    pub(super) fn announce(&self, actions: &Sender<Action>, key: &Key, status: LspStatus) {
-        for language in self.languages(&key.0) {
-            let _ = actions.send(Action::LspStatusChanged {
-                language,
-                root: key.1.clone(),
-                status: status.clone(),
-            });
-        }
+        Language::ALL.iter().copied().filter(|language| self.served.get(language) != other.served.get(language))
     }
 }
 
@@ -709,7 +750,7 @@ mod tests {
 
     fn order(config: &Lsp, language: Language, project: &Path, servers: &Path) -> Vec<(String, Option<PathBuf>)> {
         let registry = Registry::of(config);
-        launches(registry.specs(language), Some(project), Some(servers)).into_iter().map(|launch| (launch.spec.name.clone(), launch.program)).collect()
+        launches(registry.specs(&registry.key(language, None).expect("a server").0), Some(project), Some(servers)).into_iter().map(|launch| (launch.spec.name.clone(), launch.program)).collect()
     }
 
     /// Which TypeScript answers is the project's to say, or the user's: never
@@ -748,17 +789,26 @@ mod tests {
         )
         .expect("reads");
         let registry = Registry::of(&config);
-        let named = |language| registry.specs(language).iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>();
+        let named = |language| registry.keys(language, &None, &[]).into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>();
         assert_eq!(named(Language::Python), ["ty"]);
         assert_eq!(named(Language::Php), ["mine"]);
-        assert_eq!(registry.specs(Language::Php)[0].command, "/opt/php-ls");
+        assert_eq!(registry.specs(&"mine".into())[0].command, "/opt/php-ls");
         assert!(!registry.serves(Language::Lua) && registry.key(Language::Lua, None).is_none());
         // One known for another language is that one, and one process with it.
         assert_eq!(registry.key(Language::Go, None), registry.key(Language::Rust, None));
         // Said where it is, it is still in its place among the others.
-        let c = registry.specs(Language::C);
+        let c = registry.specs(&registry.key(Language::C, None).expect("a server").0);
         assert_eq!((c[0].name.as_str(), c[0].command.as_str(), c[0].found), ("clangd", "/opt/clangd", Found::Told));
         assert!(c.len() > 1);
+        // Each named is a server of its own, and one that stands beside is only
+        // where the project is set up for it, unless it is named.
+        let several = Registry::of(&crate::user::jsonc::from_str(r#"{ "use": { "python": ["ty", "ruff", "ty"] } }"#).expect("reads"));
+        let of = |registry: &Registry, set_up: &[&str]| registry.keys(Language::Python, &None, set_up).into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(of(&several, &[]), ["ty", "ruff"]);
+        assert_eq!(of(&Registry::default(), &[]).len(), 1);
+        assert_eq!(of(&Registry::default(), &["ruff"])[1..], ["ruff"]);
+        assert!(several.specs(&"ruff".into())[0].python);
+
         let mut changed: Vec<&str> = registry.changed(&Registry::default()).map(Language::lsp_id).collect();
         changed.sort_unstable();
         assert_eq!(changed, ["c", "cpp", "go", "lua", "php", "python"]);

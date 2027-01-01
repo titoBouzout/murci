@@ -82,7 +82,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::{Dirty, FoldRequest, HighlightRequest};
-use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
+use crate::workers::lsp::{Ask, Detail, Fix, Key, LspReply, LspStatus, Root, ServerOp, ServerQuestion};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -301,6 +301,11 @@ struct PendingAsk {
     /// The answer to a hover, held while more is found out about it, and shown
     /// as it is if nothing is.
     hovered: Option<String>,
+    /// The first of the requests one question went out as, which every server
+    /// it was put to shares; zero for one put to a single server.
+    round: u64,
+    /// As in [`Question`].
+    rest: Vec<Key>,
     /// What a Go To Anything `@` typed, for the symbol list to open on.
     narrowed: Option<String>,
     footing: Footing,
@@ -322,6 +327,8 @@ impl PendingAsk {
             chase: None,
             asked: None,
             hovered: None,
+            round: 0,
+            rest: Vec::new(),
             narrowed: None,
             footing: Footing::Alone,
             quiet: None,
@@ -367,12 +374,30 @@ impl Footing {
     }
 }
 
-/// A list of code actions: the request it answered, the texts it was worked
-/// out from, and what was asked about.
+/// A server's list of code actions: the request it answered, the texts it was
+/// worked out from, and what was asked about.
 struct Offered {
     answer: u64,
+    round: u64,
     footing: Footing,
     asked: Option<popup::Asked>,
+    offers: Vec<crate::workers::lsp::CodeAction>,
+}
+
+/// What the servers said of one word, each by its place among them.
+struct Heard {
+    round: u64,
+    parts: Vec<HeardOf>,
+    /// The popup that shows it, which may have been closed since.
+    popup: Option<TabId>,
+}
+
+struct HeardOf {
+    at: usize,
+    asked: Option<popup::Asked>,
+    markdown: String,
+    /// The documentation comment it was made from, where that was found.
+    comment: Option<String>,
 }
 
 /// Files moved or deleted together, and what came of asking the servers about
@@ -460,6 +485,8 @@ struct Unasked {
 struct Found {
     /// `None` until the disk has answered once; then the project, or none.
     root: Option<Root>,
+    /// The servers beside the main one it is set up for.
+    set_up: Vec<&'static str>,
     asking: bool,
     /// Something changed while it was being asked: ask once more.
     again: bool,
@@ -483,6 +510,11 @@ struct Question {
     /// Set only by [`AppState::chase_word`]: this is a step towards a position
     /// rather than a question anybody asked.
     chase: Option<Chase>,
+    /// The one server it is for, where that is settled.
+    to: Option<Key>,
+    /// The others to put it to after that one, each once the one before has had
+    /// its changes made.
+    rest: Vec<Key>,
 }
 
 impl Question {
@@ -495,6 +527,8 @@ impl Question {
             detail: Detail::None,
             save: false,
             chase: None,
+            to: None,
+            rest: Vec::new(),
         }
     }
 }
@@ -764,14 +798,11 @@ pub struct AppState {
     /// of them are open and what is selected is the shape of that window's
     /// sidebar, and lives in `Window.tree`.
     pub tree_cache: crate::state::filetree::TreeCache,
-    /// What the server for each language in each project is doing. By project
-    /// too, because two projects run two servers, and one failing says nothing
-    /// about the other.
-    pub lsp: HashMap<(Language, Root), LspStatus>,
-    /// The characters each server wants to be asked for completions at, from
-    /// what it said when it started, keyed like `lsp`. Read on exactly one
-    /// thing: whether the character just typed is worth a round trip.
-    pub able: HashMap<(Language, Root), std::sync::Arc<crate::workers::lsp::Abilities>>,
+    /// What each server is doing. By project too, because two projects run two
+    /// of one, and one failing says nothing about the other.
+    pub lsp: HashMap<Key, LspStatus>,
+    /// What each said it can do when it started.
+    pub able: HashMap<Key, std::sync::Arc<crate::workers::lsp::Abilities>>,
     /// What was found out for the context menu that is up, or was last.
     pub menu: Option<menu::MenuAbout>,
     /// Which project the open files are in, as the disk says it: by path and
@@ -1056,10 +1087,12 @@ pub struct AppState {
     /// a file gone back to is still that server's.
     senders: HashMap<PathBuf, PathBuf>,
     /// The code actions last listed. The server keeps one list as well.
-    offered: Option<Offered>,
+    offered: Vec<Offered>,
+    /// What the servers said about the word last hovered.
+    heard: Option<Heard>,
     /// What servers complain about in files they were not told of, whose the
     /// complaint is and all of it. Bounded by what they say.
-    elsewhere: HashMap<PathBuf, (crate::workers::lsp::Key, Vec<document::Diagnostic>)>,
+    elsewhere: HashMap<PathBuf, HashMap<Key, Vec<document::Diagnostic>>>,
     /// The projects somebody had looked through for problems, and whether that
     /// is still going on. What is known of their files is from then.
     checked: HashMap<crate::workers::lsp::Key, bool>,
@@ -1470,7 +1503,8 @@ impl Default for AppState {
             senders: HashMap::new(),
             projects: HashMap::new(),
             unasked: Vec::new(),
-            offered: None,
+            offered: Vec::new(),
+            heard: None,
             elsewhere: HashMap::new(),
             checked: HashMap::new(),
             moves: Vec::new(),
@@ -1791,7 +1825,7 @@ impl AppState {
         let of_server = |id: &WindowId| {
             self.win_by(*id).is_some_and(|win| {
                 let mut docs = win.tabs.iter().filter_map(|tab| self.doc_of(tab.id));
-                docs.any(|doc| doc.is_served_by(by, &self.servers))
+                docs.any(|doc| doc.is_served_by(by))
             })
         };
         std::iter::once(self.window)
@@ -2815,46 +2849,57 @@ impl AppState {
             })
     }
 
-    /// Which server a server command from this view means, as a language and
-    /// project that reach it: a log tab's own, else that of the file the view
-    /// stands for (`served_doc`). `None` when no server could read it.
-    fn served(&self, view: TabId) -> Option<(Language, Root)> {
+    /// Which servers a server command from this view means: a log tab's own, else
+    /// those of the file the view stands for (`served_doc`). None when no server
+    /// could read it.
+    fn served(&self, view: TabId) -> Vec<Key> {
         let own = self.views.get(&view).and_then(|v| self.docs.get(v.doc));
-        if let Some((_, language, root)) = own.and_then(|d| d.server_log.clone()) {
-            return Some((language, root));
+        if let Some((_, by)) = own.and_then(|d| d.server_log.clone()) {
+            return vec![by];
         }
-        if let Some((block, root)) = self.block_under(view) {
-            return Some((block.language, root));
+        if let Some((_, by)) = self.block_under(view) {
+            return vec![by];
         }
-        let doc = self.served_doc(view).and_then(|d| self.docs.get(d))?;
-        self.servers.serves(doc.language).then(|| (doc.language, self.served_root(doc)))
+        self.served_doc(view).and_then(|d| self.docs.get(d)).map(|doc| self.servers_of(doc)).unwrap_or_default()
     }
 
     /// Whether a server command from this view has a server to act on.
     pub fn has_server(&self, view: TabId) -> bool {
-        self.served(view).is_some()
+        !self.served(view).is_empty()
     }
 
-    /// The project whose server a document talks to: the one it was announced
+    /// The servers of a document, whether or not each has been told of it, in
+    /// the order they are asked.
+    pub fn servers_of(&self, doc: &Document) -> Vec<Key> {
+        self.servers_at(doc.path.as_deref(), doc.language, &self.served_root(doc))
+    }
+
+    /// The servers of a file of a language in a project.
+    fn servers_at(&self, path: Option<&Path>, language: Language, root: &Root) -> Vec<Key> {
+        let found = path.and_then(|path| self.projects.get(&(path.to_path_buf(), language)));
+        self.servers.keys(language, root, found.map_or(&[], |found| &found.set_up))
+    }
+
+    /// The project whose servers a document talks to: the one it was announced
     /// to, else the one it would be announced to.
     fn served_root(&self, doc: &Document) -> Root {
-        match (doc.lsp_open, doc.path.as_deref()) {
-            (true, _) => doc.lsp_root.clone(),
-            (false, _) => self.root_of(doc),
+        match doc.lsp_open() {
+            true => doc.lsp_root(),
+            false => self.root_of(doc),
         }
     }
 
-    /// What the server a document talks to is doing.
-    pub fn doc_lsp_status(&self, doc: &Document) -> LspStatus {
-        self.lsp_status(doc.language, &self.served_root(doc))
+    /// The server of a document there is something to do about, and what: the
+    /// first that is missing or has stopped, else the first of them.
+    pub fn doc_server(&self, doc: &Document) -> Option<(Key, LspStatus)> {
+        let servers: Vec<(Key, LspStatus)> = self.servers_of(doc).into_iter().map(|by| (by.clone(), self.lsp_status(&by))).collect();
+        let wrong = |(_, status): &&(Key, LspStatus)| matches!(status, LspStatus::NotInstalled { .. } | LspStatus::Failed(_) | LspStatus::Stopped);
+        servers.iter().find(wrong).or(servers.first()).cloned()
     }
 
-    /// What the server for this language in this project is doing.
-    pub fn lsp_status(&self, language: Language, root: &Root) -> LspStatus {
-        self.lsp
-            .get(&(language, root.clone()))
-            .cloned()
-            .unwrap_or(LspStatus::NotConfigured)
+    /// What a server is doing.
+    pub fn lsp_status(&self, by: &Key) -> LspStatus {
+        self.lsp.get(by).cloned().unwrap_or(LspStatus::NotConfigured)
     }
 }
 
@@ -3178,8 +3223,8 @@ impl AppState {
             }
             Action::StopTask(id) => self.tasks.stop(id),
             Action::ShowTaskLog(id) => {
-                if let Some((language, root)) = self.tasks.get(id).and_then(|task| task.work.server.clone()) {
-                    w.lsp.server(ServerOp::Log, language, root);
+                if let Some(by) = self.tasks.get(id).and_then(|task| task.work.server.clone()) {
+                    w.lsp.server(ServerOp::Log, by);
                 }
             }
             Action::GitUnqueue { req } => self.git_queue.retain(|pending| pending.req != req),
@@ -3612,7 +3657,7 @@ impl AppState {
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::PickServer { view, index } => self.pick_server(view, index),
             Action::LspServer { view, op } => self.lsp_server(view, op, w),
-            Action::LspLog { server, language, root, log } => self.show_lsp_log(server, language, root, log, w),
+            Action::LspLog { by, server, log } => self.show_lsp_log(by, server, log, w),
             Action::LspQuestion { asked, message, choices } => self.ask_for_server(asked, message, choices, w),
             Action::LspAnswer { asked, choice } => w.lsp.answer(asked, choice),
             Action::LspProcessEnded(pid) => self.forget_server_questions(pid),
@@ -4057,22 +4102,19 @@ impl AppState {
                 self.save_language_tool(w);
                 self.set_status(format!("not checking {term}"));
             }
-            Action::LspStatusChanged { language, root, status } => {
-                if !matches!(status, LspStatus::Running(_))
-                    && let Some(by) = self.servers.key(language, root.clone())
-                {
+            Action::LspStatusChanged { by, status } => {
+                if !matches!(status, LspStatus::Running(_)) {
                     self.forget_elsewhere(&by);
                 }
-                self.lsp.insert((language, root), status);
+                self.lsp.insert(by, status);
             }
             Action::LspRetired(by) => {
                 self.forget_elsewhere(&by);
-                let servers = std::sync::Arc::clone(&self.servers);
-                self.lsp.retain(|(language, root), _| servers.key(*language, root.clone()).as_ref() != Some(&by));
+                self.lsp.remove(&by);
             }
-            Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
-            Action::LspAble { language, root, able } => {
-                self.able.insert((language, root), able);
+            Action::ProjectFound { path, language, root, set_up } => self.project_found(path, language, root, set_up, w),
+            Action::LspAble { by, able } => {
+                self.able.insert(by, able);
             }
             Action::DescribeCompletion { view, index } => self.describe_completion(view, index, w),
             Action::MoveCompletion { by } => {
@@ -4098,8 +4140,8 @@ impl AppState {
                 }
                 w.lsp.returned();
             }
-            Action::LspNotOpened(path) => self.lsp_not_opened(&path),
-            Action::LspServerLost { language, root, reopen } => self.lsp_server_lost(language, root, reopen, w),
+            Action::LspNotOpened { by, path } => self.lsp_not_opened(&by, &path),
+            Action::LspServerLost { by, reopen } => self.lsp_server_lost(&by, reopen, w),
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
             Action::LspRenameAt { path, line, character } => self.rename_at(&path, line, character, w),
             Action::LspRenameTo { view, at, name } => self.lsp_query(
@@ -4227,8 +4269,8 @@ impl AppState {
             return;
         }
         // A server's log is read again, from the server: it has gone on writing.
-        if let Some((_, language, root)) = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.server_log.clone()) {
-            w.lsp.server(ServerOp::Log, language, root);
+        if let Some((_, by)) = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.server_log.clone()) {
+            w.lsp.server(ServerOp::Log, by);
             return;
         }
         let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
@@ -5108,24 +5150,33 @@ impl AppState {
     /// The disk said which project a file is in: it is announced to the server
     /// there, away from another where that is news, and what was asked about it
     /// meanwhile goes out.
-    fn project_found(&mut self, path: PathBuf, language: Language, root: Root, w: &Workers) {
+    fn project_found(&mut self, path: PathBuf, language: Language, root: Root, set_up: Vec<&'static str>, w: &Workers) {
         let Some(found) = self.projects.get_mut(&(path.clone(), language)) else {
             return;
         };
         found.asking = false;
         let again = std::mem::take(&mut found.again);
         let moved = found.root.replace(root.clone()).is_some_and(|was| was != root);
+        found.set_up = set_up;
         if again {
             self.find_project(&path, language, w);
         }
         let doc = self.doc_by_path(&path).filter(|id| self.docs.get(*id).is_some_and(|doc| doc.language == language));
         if let Some(id) = doc {
-            let elsewhere = self.docs.get(id).is_some_and(|doc| doc.lsp_open && moved && self.root_of(doc) != doc.lsp_root);
+            let elsewhere = self.docs.get(id).is_some_and(|doc| doc.lsp_open() && moved && self.root_of(doc) != doc.lsp_root());
             if elsewhere {
                 self.withdraw(id, w);
             }
+            // And from those the project is not set up for any more.
+            let gone: Vec<Key> = self.docs.get(id).map(|doc| {
+                let wanted = self.servers_of(doc);
+                doc.servers.iter().filter(|by| !wanted.contains(by)).cloned().collect()
+            }).unwrap_or_default();
+            for by in &gone {
+                self.leave_server(id, by, w);
+            }
             self.announce_if_shown(id, w);
-            if elsewhere {
+            if elsewhere || !gone.is_empty() {
                 self.sync_lsp_roots(w);
             }
         }
@@ -5241,10 +5292,10 @@ impl AppState {
             .chain(
                 self.docs
                     .values()
-                    .filter(|doc| doc.lsp_open)
-                    .map(|doc| doc.lsp_root.clone()),
+                    .filter(|doc| doc.lsp_open())
+                    .map(Document::lsp_root),
             )
-            .chain(self.docs.values().filter_map(|doc| doc.embedded.as_ref()).map(|told| told.root.clone()))
+            .chain(self.docs.values().filter_map(|doc| doc.embedded.as_ref()).map(|told| told.by.1.clone()))
             .collect();
         roots.sort();
         roots.dedup();
@@ -5282,7 +5333,7 @@ impl AppState {
         let moved: Vec<DocId> = self
             .docs
             .iter()
-            .filter(|(_, doc)| doc.lsp_open)
+            .filter(|(_, doc)| doc.lsp_open())
             .filter_map(|(id, doc)| {
                 // Only a file in a folder on show: one that is in none stays
                 // with the server it was announced to. Asking the windows
@@ -5291,7 +5342,7 @@ impl AppState {
                 // window quietly took the first window's files with it, and
                 // closing that window took their server.
                 self.folder_containing(doc.path.as_deref()?)?;
-                (self.root_of(doc) != doc.lsp_root).then_some(id)
+                (self.root_of(doc) != doc.lsp_root()).then_some(id)
             })
             .collect();
         for id in moved {
@@ -5315,56 +5366,60 @@ impl AppState {
         let Some(document) = self.docs.get(doc) else {
             return;
         };
-        let (Some(path), false) = (document.path.clone(), document.lsp_open) else {
+        let Some(path) = document.path.clone() else {
             return;
         };
         // Judged when it is announced and not after: a file already announced
         // keeps its server, and one turned away is asked again at the next query.
-        if self.lsp_settings.is_generated(&document.text) {
+        if !document.lsp_open() && self.lsp_settings.is_generated(&document.text) {
             return;
         }
         // Decided here and kept: every later message about this document goes
-        // to the server it was announced to, so a `didChange` can never arrive
+        // to the servers it was announced to, so a `didChange` can never arrive
         // at a server that never heard of the file.
         //
-        // A file a server sent us to keeps that server. It already has the
-        // file — a definition in a dependency is in rust-analyzer's own VFS,
-        // and in gopls's module cache — so it can answer about it, while a
+        // A file a server sent us to keeps that server's project. It already
+        // has the file — a definition in a dependency is in rust-analyzer's own
+        // VFS, and in gopls's module cache — so it can answer about it, while a
         // root worked out from the path could only produce a second server
         // that has never seen a manifest. Kept by the file, so it goes back to
         // the same one after a crash.
+        let language = document.language;
+        if !self.servers.serves(language) || !document.lsp_open() && !self.project_known(&path, language, w) {
+            return;
+        }
         let Some(document) = self.docs.get(doc) else {
             return;
         };
-        let language = document.language;
-        if self.servers.serves(language) && !self.project_known(&path, language, w) {
+        // A server stopped by name stays stopped: showing one of its files is
+        // not asking for it back. Restarting it is. And one that is missing or
+        // failed is not looked for again beside another that answers.
+        let is_wanted = |by: &Key| match self.lsp_status(by) {
+            LspStatus::Stopped => false,
+            LspStatus::NotInstalled { .. } | LspStatus::Failed(_) => !document.lsp_open(),
+            _ => true,
+        };
+        let servers = self.servers_of(document);
+        let new: Vec<Key> = servers.iter().filter(|by| !document.is_served_by(by) && is_wanted(by)).cloned().collect();
+        if new.is_empty() {
             return;
         }
-        let Some(root) = self.docs.get(doc).map(|document| self.root_of(document)) else {
-            return;
-        };
-        // A server stopped by name stays stopped: showing one of its files is
-        // not asking for it back. Restarting it is.
-        if self.lsp_status(language, &root) == LspStatus::Stopped {
-            return;
+        // The others are brought up to the text these are about to be given.
+        if document.lsp_open() && document.lsp_synced != document.version {
+            self.notify_lsp_change(doc, w);
         }
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
-        document.lsp_open = true;
-        document.lsp_root = root.clone();
-        // The server has the whole file as of this version, so anything
-        // recorded before it was announced describes a conversation that never
-        // happened.
+        // They have the whole file as of this version, so anything recorded
+        // before it was announced describes a conversation that never happened.
         document.lsp_changes.clear();
         document.lsp_synced = document.version;
-        w.lsp.did_open(
-            path,
-            document.language,
-            root,
-            document.version,
-            document.text.clone(),
-        );
+        for by in &new {
+            w.lsp.did_open(by.clone(), path.clone(), language, document.version, document.text.clone());
+        }
+        document.servers.extend(new);
+        document.servers.sort_by_key(|by| servers.iter().position(|server| server == by));
         self.sync_lsp_roots(w);
     }
 
@@ -5382,7 +5437,7 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
-        if !document.lsp_open {
+        if !document.lsp_open() {
             return;
         }
         let Some(path) = document.path.clone() else {
@@ -5392,25 +5447,63 @@ impl AppState {
             document.lsp_synced + document.lsp_changes.len() as u64 == document.version;
         let changes = std::mem::take(&mut document.lsp_changes);
         document.lsp_synced = document.version;
-        w.lsp.did_change(
-            path,
-            document.language,
-            document.lsp_root.clone(),
-            document.version,
-            document.text.clone(),
-            accounted.then_some(changes),
-        );
+        let changes = accounted.then_some(changes);
+        for by in &document.servers {
+            w.lsp.did_change(path.clone(), by.clone(), document.version, document.text.clone(), changes.clone());
+        }
     }
 
     // ---- language-server queries and the popups that carry their answers ---
 
-    /// Build the popup a hover answer becomes.
-    ///
-    /// The document can have moved on while the server was thinking.
+    /// An answer to a hover, shown with what the other servers asked have said
+    /// so far: the first opens the popup, and each after adds to it.
     ///
     /// `comment` is the documentation comment the answer was made from, where
     /// that was found.
-    fn open_hover(&mut self, ask: PendingAsk, markdown: String, comment: Option<&str>, w: &Workers) {
+    fn open_hover(&mut self, mut ask: PendingAsk, markdown: String, comment: Option<&str>, w: &Workers) {
+        let (round, view) = (ask.round, ask.view);
+        if round == 0 {
+            return self.show_hover(ask, markdown, comment, w);
+        }
+        let mut heard = self.heard.take().filter(|heard| heard.round == round).unwrap_or(Heard { round, parts: Vec::new(), popup: None });
+        let is_empty = markdown.trim().is_empty();
+        let shown = heard.popup.map(|id| self.all_popups().find(|popup| popup.id == id).map(|popup| popup.transient));
+        let closed = shown == Some(None);
+        // Clicked into meanwhile, it stays an ordinary popup.
+        ask.auto &= shown.flatten().unwrap_or(true);
+        if !is_empty {
+            let at = ask.asked.as_ref().map_or(0, |asked| self.place_of_server(ask.doc, &asked.by));
+            heard.parts.push(HeardOf { at, asked: ask.asked.take(), markdown, comment: comment.map(str::to_string) });
+            heard.parts.sort_by_key(|part| part.at);
+        }
+        // Nothing of its own to add, or nobody reading any more.
+        if closed || is_empty && !(heard.parts.is_empty() && !self.is_still_asked(round)) {
+            self.heard = Some(heard);
+            return;
+        }
+        let all = heard.parts.iter().map(|part| part.markdown.trim()).collect::<Vec<_>>().join("\n\n---\n\n");
+        let first = heard.parts.first();
+        ask.asked = first.and_then(|part| part.asked.clone()).or(ask.asked);
+        let comment = first.and_then(|part| part.comment.clone());
+        self.show_hover(ask, all, comment.as_deref(), w);
+        heard.popup = self.all_popups().find(|popup| popup.origin == view && popup.kind == PopupKind::Hover).map(|popup| popup.id);
+        self.heard = Some(heard);
+    }
+
+    /// Whether another server still owes an answer to the same question.
+    fn is_still_asked(&self, round: u64) -> bool {
+        round != 0 && self.asks.values().any(|ask| ask.round == round)
+    }
+
+    /// The place of a server among a document's.
+    fn place_of_server(&self, doc: DocId, by: &Key) -> usize {
+        self.docs.get(doc).and_then(|doc| doc.servers.iter().position(|server| server == by)).unwrap_or(usize::MAX)
+    }
+
+    /// Build the popup a hover answer becomes.
+    ///
+    /// The document can have moved on while the server was thinking.
+    fn show_hover(&mut self, ask: PendingAsk, markdown: String, comment: Option<&str>, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             return;
         }
@@ -6058,8 +6151,8 @@ impl AppState {
             doc.withdraw_embedded(w);
             if let Some(path) = doc.path {
                 w.ipc.retract(path.clone());
-                if doc.lsp_open {
-                    w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
+                for by in doc.servers {
+                    w.lsp.did_close(path.clone(), by);
                 }
             }
         }
@@ -6422,8 +6515,8 @@ impl AppState {
                 w.ipc.retract(path.clone());
                 // No buffer to disagree with the disk any more.
                 self.conflicts.remove(&path);
-                if document.lsp_open {
-                    w.lsp.did_close(path, document.language, document.lsp_root.clone());
+                for by in document.servers {
+                    w.lsp.did_close(path.clone(), by);
                 }
             }
         }
