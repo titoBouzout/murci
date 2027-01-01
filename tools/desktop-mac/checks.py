@@ -213,6 +213,12 @@ def in_order():
     return [f"{one['owner']}: {one['name']}" for one in hand("windows") if one["layer"] == 0 and one["shown"]]
 
 
+def in_turn():
+    """The programs as the system goes back to them: the one in front, and who is next when it ends."""
+    said = subprocess.run(["lsappinfo", "visibleProcessList"], capture_output=True, text=True).stdout
+    return re.findall(r'"([^"]*)"', said)
+
+
 def to_front():
     process = f"(first process whose unix id is {murci.pid})"
 
@@ -615,10 +621,10 @@ def waited():
         until(lambda: in_front() == str(murci.pid), lambda: f"Murci, {murci.pid}, to be in front, where {who_is_in_front()} is")
         time.sleep(1)
         same(over.exists(), False, "whether the wait is over")
-        behind = in_order()
+        behind, turn = in_order(), in_turn()
         press("cmd+w")
         until(over.exists, "the wait to be over")
-        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is; the windows were {behind} and are {in_order()}")
+        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is; the windows were {behind} and are {in_order()}, and the programs {turn} and {in_turn()}")
     finally:
         subprocess.run(["killall", "-9", "Terminal"], capture_output=True)
 
