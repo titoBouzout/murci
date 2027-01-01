@@ -495,9 +495,6 @@ struct Found {
     root: Option<Root>,
     /// The servers beside the main one it is set up for.
     set_up: Vec<&'static str>,
-    /// The folders it was looked for in: what marks a project, made in one of
-    /// these or gone from it, is another answer.
-    inside: Vec<PathBuf>,
     asking: bool,
     /// Something changed while it was being asked: ask once more.
     again: bool,
@@ -2809,10 +2806,9 @@ impl AppState {
         // the path on disk, which is not done here.
         self.sync_watches(WatchScope::Docs, dirs, files, w);
         let open: HashSet<&Path> = self.docs.values().filter_map(|doc| doc.path.as_deref()).collect();
-        let mut inside: Vec<PathBuf> = self.projects.iter().filter(|((path, _), _)| open.contains(path.as_path())).flat_map(|(_, found)| &found.inside).cloned().collect();
-        inside.sort();
-        inside.dedup();
-        self.sync_watches(WatchScope::Projects, inside, Vec::new(), w);
+        // The folders their projects were looked for in are followed with them, so
+        // what was found for any other is not to be believed for long.
+        self.projects.retain(|(path, _), found| found.asking || open.contains(path.as_path()));
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
@@ -3408,7 +3404,6 @@ impl AppState {
                 self.part_unsaved(&from, &to, w);
                 self.retarget(&from, &to, w);
                 self.arrived(&from, &to, w);
-                self.projects_touched(&[from, to], w);
             }
             Action::SavedAs { doc, path, close } => self.saved_as(doc, path, close, w),
             Action::FileGone { path } => {
@@ -4170,10 +4165,7 @@ impl AppState {
                 self.forget_elsewhere(&by);
                 self.lsp.remove(&by);
             }
-            Action::ProjectFound { path, language, root, set_up, inside } => {
-                self.search_project_in(&path, language, inside, w);
-                self.project_found(path, language, root, set_up, w)
-            }
+            Action::ProjectFound { path, language, root, set_up } => self.project_found(path, language, root, set_up, w),
             Action::LspAble { by, able } => {
                 self.able.insert(by, able);
             }
@@ -5215,19 +5207,6 @@ impl AppState {
         }
     }
 
-    /// The folders that say which project a file is in, to be followed. What came
-    /// in one before it was followed is found by asking once more.
-    fn search_project_in(&mut self, path: &Path, language: Language, inside: Vec<PathBuf>, w: &Workers) {
-        let Some(found) = self.projects.get_mut(&(path.to_path_buf(), language)).filter(|found| found.inside != inside) else {
-            return;
-        };
-        let followed = self.watching.get(&WatchScope::Projects).map_or(&[][..], |(dirs, _)| dirs);
-        found.again |= inside.iter().any(|dir| !followed.contains(dir));
-        found.inside = inside;
-        self.doc_watches_due = true;
-        self.sync_doc_watches(w);
-    }
-
     /// The disk said which project a file is in: it is announced to the server
     /// there, away from another where that is news, and what was asked about it
     /// meanwhile goes out.
@@ -5274,17 +5253,15 @@ impl AppState {
 
     /// Files a project is known by came, went or changed: the open files under
     /// them are looked up again. Bounded by what is open.
-    fn projects_touched(&mut self, touched: &[PathBuf], w: &Workers) {
-        let mut under: Vec<&Path> = touched
-            .iter()
-            .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(crate::workers::project::is_mark))
-            .filter_map(|path| path.parent())
-            .collect();
-        under.dedup();
-        if under.is_empty() {
-            return;
-        }
-        let asked: Vec<(PathBuf, Language)> = self.projects.keys().filter(|(path, _)| under.iter().any(|dir| path.starts_with(dir))).cloned().collect();
+    fn projects_touched(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)], w: &Workers) {
+        let is_moved = |file: &Path, language: Language| {
+            touched.iter().any(|(path, touch)| match file.starts_with(path) {
+                // A folder above it came, went or is another one.
+                true => path != file,
+                false => path.parent().is_some_and(|dir| file.starts_with(dir)) && crate::workers::project::is_moved_by(language, path, *touch),
+            })
+        };
+        let asked: Vec<(PathBuf, Language)> = self.projects.keys().filter(|(path, language)| is_moved(path, *language)).cloned().collect();
         for (path, language) in asked {
             self.find_project(&path, language, w);
         }
@@ -5399,8 +5376,6 @@ impl AppState {
         };
         self.lsp.retain(|(_, root), _| keeps(root));
         self.able.retain(|(_, root), _| keeps(root));
-        let open: HashSet<&Path> = self.docs.values().filter_map(|doc| doc.path.as_deref()).collect();
-        self.projects.retain(|(path, _), found| found.asking || open.contains(path.as_path()));
         w.lsp.roots(roots, on_show);
     }
 
@@ -6584,6 +6559,7 @@ impl AppState {
             return false;
         }
         if let Some(mut document) = self.docs.remove(doc) {
+            self.doc_watches_due = true;
             crate::workers::release::text(document.text.clone());
             // What was done in it is not over because the tab is: the file
             // opened again gets its history back.

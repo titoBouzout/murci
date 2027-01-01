@@ -1425,9 +1425,8 @@ pub enum Action {
         detail: String,
     },
     /// The project a file is in, or none: what `FsHandle::find_project` found.
-    /// With the servers beside its main one it is set up for, and the folders it
-    /// was looked for in.
-    ProjectFound { path: PathBuf, language: Language, root: Root, set_up: Vec<&'static str>, inside: Vec<PathBuf> },
+    /// With the servers beside its main one it is set up for.
+    ProjectFound { path: PathBuf, language: Language, root: Root, set_up: Vec<&'static str> },
     /// What a server is doing.
     LspStatusChanged { by: Key, status: LspStatus },
     /// A server nobody was using has been let go of: nothing runs there now.

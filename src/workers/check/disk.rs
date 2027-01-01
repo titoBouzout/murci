@@ -59,6 +59,7 @@ pub use here::has_other_names;
 #[cfg(not(windows))]
 mod here {
     use super::{Id, Listing, Stamp};
+    use std::ffi::OsStr;
     use std::io;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
@@ -80,8 +81,13 @@ mod here {
         Ok(Stamp { is_linked: !meta.is_dir() && meta.nlink() > 1, ..stamp_of(&meta) })
     }
 
-    pub fn list(dir: &Path) -> io::Result<Listing> {
-        let entries = crate::disk::listed(dir)?.filter_map(|(name, entry)| Some((name, stamp_of(&entry.metadata().ok()?)))).collect();
+    /// What is in a folder, of which no more than `which` is asked about.
+    pub fn list(dir: &Path, which: impl Fn(&OsStr, bool) -> bool) -> io::Result<Listing> {
+        let is_wanted = |name: &OsStr, entry: &std::fs::DirEntry| which(name, entry.file_type().is_ok_and(|kind| kind.is_dir()));
+        let entries = crate::disk::listed(dir)?
+            .filter(|(name, entry)| is_wanted(name, entry))
+            .filter_map(|(name, entry)| Some((name, stamp_of(&entry.metadata().ok()?))))
+            .collect();
         Ok(Listing { id: stamp(dir)?.id, entries })
     }
 
@@ -124,7 +130,7 @@ mod here {
 mod here {
     use super::{Id, Listing, Stamp};
     use std::collections::HashMap;
-    use std::ffi::{c_void, OsString};
+    use std::ffi::{c_void, OsStr, OsString};
     use std::fs::File;
     use std::io;
     use std::os::windows::ffi::OsStringExt;
@@ -202,12 +208,13 @@ mod here {
         if said == 0 { 1 } else { info.NumberOfLinks }
     }
 
-    pub fn list(dir: &Path) -> io::Result<Listing> {
+    pub fn list(dir: &Path, which: impl Fn(&OsStr, bool) -> bool) -> io::Result<Listing> {
         let folder = open(dir, FILE_LIST_DIRECTORY)?;
         let id = id_of(&folder);
         if let Some(id) = id
-            && let Ok(entries) = with_ids(&folder, id.volume)
+            && let Ok(mut entries) = with_ids(&folder, id.volume)
         {
+            entries.retain(|name, stamp| which(name, stamp.is_dir));
             return Ok(Listing { id: Some(id), entries });
         }
         let entries = std::fs::read_dir(dir)?
@@ -216,6 +223,7 @@ mod here {
                 let meta = entry.metadata().ok()?;
                 Some((entry.file_name(), Stamp::new(None, meta.is_dir(), meta.file_size(), meta.last_write_time())))
             })
+            .filter(|(name, stamp)| which(name, stamp.is_dir))
             .collect();
         Ok(Listing { id, entries })
     }

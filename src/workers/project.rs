@@ -5,9 +5,10 @@
 //! Where it is not clear, two rather than one: a server more is memory, and one
 //! server for two projects is wrong answers.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use crate::syntax::Language;
-use super::lsp::{typescript, Beside, BESIDE};
+use super::lsp::{typescript, Beside, Touch, BESIDE};
 
 /// Something in a folder that says a project starts there, or what it uses.
 #[derive(Clone, Copy)]
@@ -164,26 +165,56 @@ fn beside(language: Language) -> impl Iterator<Item = &'static Beside> {
     BESIDE.iter().filter(move |beside| beside.languages.contains(&language))
 }
 
-/// The servers beside the main one that the project of a file is set up for.
-pub fn set_up_for(file: &Path, language: Language) -> Vec<&'static str> {
-    let inside = inside(file);
+/// The servers beside the main one that a project in these folders is set up for.
+pub fn set_up_for(inside: &[PathBuf], language: Language) -> Vec<&'static str> {
     let uses = |beside: &&Beside| inside.iter().any(|dir| beside.marks.iter().any(|mark| mark.is_in(dir)));
     beside(language).filter(uses).map(|beside| beside.known.command).collect()
 }
 
-/// Whether a file of this name coming, going or changing may move the project a
-/// file is in. `node_modules` too: it is where the TypeScript of one is.
-pub fn is_mark(name: &str) -> bool {
-    name == "node_modules"
-        || Language::ALL.iter().flat_map(|language| tiers(*language)).flat_map(|tier| tier.marks).chain(BESIDE.iter().flat_map(|beside| beside.marks)).any(|mark| match mark {
-            Named(mark) | Saying(mark, _) => *mark == name,
-            Ending(end) => name.ends_with(end),
+/// What says which project a file of a language is in, and what it uses.
+fn marks(language: Language) -> impl Iterator<Item = &'static Mark> {
+    tiers(language).iter().flat_map(|tier| tier.marks).chain(beside(language).flat_map(|beside| beside.marks))
+}
+
+/// Where the TypeScript of a project is.
+const PACKAGES: &str = "node_modules";
+
+fn has_packages(language: Language) -> bool {
+    language.is_script() || language == Language::Vue
+}
+
+/// Whether what happened to a file may move the project of those under its
+/// folder, in one language. One that says it by its name alone is only there or not.
+pub fn is_moved_by(language: Language, path: &Path, touch: Touch) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
+    let came_or_went = touch != Touch::Changed;
+    came_or_went && name == PACKAGES && has_packages(language)
+        || marks(language).any(|mark| match mark {
+            Named(mark) => came_or_went && *mark == name,
+            Ending(end) => came_or_went && name.ends_with(end),
+            Saying(mark, _) => *mark == name,
         })
+}
+
+/// Whether a file of this name may move the project of any file.
+pub fn is_mark(name: &str) -> bool {
+    static MARKS: std::sync::LazyLock<(HashSet<&str>, HashSet<&str>)> = std::sync::LazyLock::new(|| {
+        let (mut names, mut ends) = (HashSet::from([PACKAGES]), HashSet::new());
+        for mark in Language::ALL.iter().flat_map(|language| marks(*language)) {
+            match mark {
+                Named(name) | Saying(name, _) => names.insert(*name),
+                Ending(end) => ends.insert(*end),
+            };
+        }
+        (names, ends)
+    });
+    let (names, ends) = &*MARKS;
+    names.contains(name) || ends.iter().any(|end| name.ends_with(end))
 }
 
 /// The folders dependencies are installed in, whose packages have the marks of
 /// projects and are none of the user's.
-const INSTALLED: &[&str] = &["node_modules", "site-packages"];
+const INSTALLED: &[&str] = &[PACKAGES, "site-packages"];
 
 /// Whether a file is a dependency's.
 pub fn is_installed(path: &Path) -> bool {
@@ -214,10 +245,9 @@ pub fn inside(file: &Path) -> Vec<PathBuf> {
     inside
 }
 
-/// The project a file is in, or `None` where nothing says there is one.
-pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
-    let own = own_folder(file);
-    let inside = inside(file);
+/// The project starting in one of these folders, which are those of [`inside`],
+/// or `None` where nothing says there is one.
+pub fn of(inside: &[PathBuf], language: Language) -> Option<PathBuf> {
     let root = tiers(language).iter().find_map(|tier| {
         let marked = |dir: &&PathBuf| tier.marks.iter().any(|mark| mark.is_in(dir));
         match tier.outermost {
@@ -226,8 +256,8 @@ pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
         }
     })?;
     // A part with a TypeScript of its own is served by that one, so apart.
-    if (language.is_script() || language == Language::Vue)
-        && let Some((dir, version)) = typescript::installed_for(&own)
+    if has_packages(language)
+        && let Some((dir, version)) = inside.first().and_then(|own| typescript::installed_for(own))
         && dir != *root
         && dir.starts_with(root)
         && typescript::installed_for(root).is_none_or(|(_, theirs)| theirs != version)
@@ -290,12 +320,12 @@ mod tests {
             ("api/package.json", PACKAGE),
             ("app/Cargo.toml", "[package]\n"),
         ]);
-        assert_eq!(of(&root.join("web/src/a.ts"), Language::TypeScript), Some(root.join("web")));
-        assert_eq!(of(&root.join("api/a.js"), Language::JavaScript), Some(root.join("api")));
-        assert_eq!(of(&root.join("app/src/main.rs"), Language::Rust), Some(root.join("app")));
+        assert_eq!(of(&inside(&root.join("web/src/a.ts")), Language::TypeScript), Some(root.join("web")));
+        assert_eq!(of(&inside(&root.join("api/a.js")), Language::JavaScript), Some(root.join("api")));
+        assert_eq!(of(&inside(&root.join("app/src/main.rs")), Language::Rust), Some(root.join("app")));
         // Another language's project is not this one's.
-        assert_eq!(of(&root.join("app/tool.js"), Language::JavaScript), Some(root.clone()));
-        assert_eq!(of(&root.join("web/a.css"), Language::Css), None);
+        assert_eq!(of(&inside(&root.join("app/tool.js")), Language::JavaScript), Some(root.clone()));
+        assert_eq!(of(&inside(&root.join("web/a.css")), Language::Css), None);
     }
 
     /// A stray lock above them does not make one project of two repositories.
@@ -307,8 +337,8 @@ mod tests {
             ("one/package.json", PACKAGE),
             ("two/package.json", PACKAGE),
         ]);
-        assert_eq!(of(&root.join("one/a.ts"), Language::TypeScript), Some(root.join("one")));
-        assert_eq!(of(&root.join("two/a.ts"), Language::TypeScript), Some(root.clone()));
+        assert_eq!(of(&inside(&root.join("one/a.ts")), Language::TypeScript), Some(root.join("one")));
+        assert_eq!(of(&inside(&root.join("two/a.ts")), Language::TypeScript), Some(root.clone()));
     }
 
     /// What is installed or built together is one, from any part of it.
@@ -327,11 +357,11 @@ mod tests {
             ("cs/All.sln", ""),
             ("cs/part/Part.csproj", ""),
         ]);
-        assert_eq!(of(&root.join("js/packages/a/x.ts"), Language::TypeScript), Some(root.join("js")));
-        assert_eq!(of(&root.join("rs/a/src/lib.rs"), Language::Rust), Some(root.join("rs")));
-        assert_eq!(of(&root.join("lone/esm/x.js"), Language::JavaScript), Some(root.join("lone")));
-        assert_eq!(of(&root.join("java/part/X.java"), Language::Java), Some(root.join("java")));
-        assert_eq!(of(&root.join("cs/part/X.cs"), Language::CSharp), Some(root.join("cs")));
+        assert_eq!(of(&inside(&root.join("js/packages/a/x.ts")), Language::TypeScript), Some(root.join("js")));
+        assert_eq!(of(&inside(&root.join("rs/a/src/lib.rs")), Language::Rust), Some(root.join("rs")));
+        assert_eq!(of(&inside(&root.join("lone/esm/x.js")), Language::JavaScript), Some(root.join("lone")));
+        assert_eq!(of(&inside(&root.join("java/part/X.java")), Language::Java), Some(root.join("java")));
+        assert_eq!(of(&inside(&root.join("cs/part/X.cs")), Language::CSharp), Some(root.join("cs")));
     }
 
     #[test]
@@ -342,7 +372,7 @@ mod tests {
         ]);
         let dep = root.join("web/node_modules/dep/index.d.ts");
         assert!(is_installed(&dep));
-        assert_eq!(of(&dep, Language::TypeScript), Some(root.join("web")));
+        assert_eq!(of(&inside(&dep), Language::TypeScript), Some(root.join("web")));
     }
 
     /// A part with another TypeScript than the whole is not served by the
@@ -353,9 +383,9 @@ mod tests {
         for (part, version) in [("", "7.1.2"), ("same", "7.1.2"), ("old", "5.9.3")] {
             typescript::pretend(&root.join(part), version).expect("write");
         }
-        assert_eq!(of(&root.join("same/a.ts"), Language::TypeScript), Some(root.clone()));
-        assert_eq!(of(&root.join("old/src/a.ts"), Language::TypeScript), Some(root.join("old")));
-        assert_eq!(of(&root.join("old/node_modules/x/a.d.ts"), Language::TypeScript), Some(root.join("old")));
+        assert_eq!(of(&inside(&root.join("same/a.ts")), Language::TypeScript), Some(root.clone()));
+        assert_eq!(of(&inside(&root.join("old/src/a.ts")), Language::TypeScript), Some(root.join("old")));
+        assert_eq!(of(&inside(&root.join("old/node_modules/x/a.d.ts")), Language::TypeScript), Some(root.join("old")));
     }
 
     #[test]
@@ -365,9 +395,9 @@ mod tests {
             ("py/pyproject.toml", "[project]\n"),
             ("linted/pyproject.toml", "[tool.ruff.lint]\n"),
         ]);
-        assert_eq!(set_up_for(&root.join("web/src/a.ts"), Language::TypeScript), ["biome"]);
-        assert_eq!(set_up_for(&root.join("py/a.py"), Language::Python), [""; 0]);
-        assert_eq!(set_up_for(&root.join("linted/a.py"), Language::Python), ["ruff"]);
+        assert_eq!(set_up_for(&inside(&root.join("web/src/a.ts")), Language::TypeScript), ["biome"]);
+        assert_eq!(set_up_for(&inside(&root.join("py/a.py")), Language::Python), [""; 0]);
+        assert_eq!(set_up_for(&inside(&root.join("linted/a.py")), Language::Python), ["ruff"]);
     }
 
     #[test]
@@ -376,5 +406,22 @@ mod tests {
             assert!(is_mark(name), "{name}");
         }
         assert!(!is_mark("main.rs"));
+    }
+
+    /// A build that writes a lock file again moves nothing, nor does what marks
+    /// another language.
+    #[test]
+    fn only_what_says_something_else_moves_a_project() {
+        for (language, name, touch, is_moved) in [
+            (Language::Rust, "Cargo.lock", Touch::Created, true),
+            (Language::Rust, "Cargo.lock", Touch::Changed, false),
+            (Language::Rust, "Cargo.toml", Touch::Changed, true),
+            (Language::TypeScript, "Cargo.lock", Touch::Created, false),
+            (Language::TypeScript, "node_modules", Touch::Created, true),
+            (Language::Python, "node_modules", Touch::Created, false),
+            (Language::CSharp, "All.sln", Touch::Deleted, true),
+        ] {
+            assert_eq!(is_moved_by(language, &Path::new("/p").join(name), touch), is_moved, "{language:?}, {name}, {touch:?}");
+        }
     }
 }

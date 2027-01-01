@@ -34,7 +34,7 @@ cite them, so they stay, and nothing new gets one.
   time; watches are non-recursive and only for directories on screen
   (`FileTree::visible_dirs`), added on expand, dropped on collapse — and the
   folders above a root that is missing, until it is back, and those the project of an
-  open file is looked for in, for the files that mark one (`WatchScope::Projects`). **The user folder is
+  open file is looked for in, for the files that mark one (`Watches::projects`). **The user folder is
   the only exception**: every folder inside it is watched, one watch each
   (`AppState::sync_user_watches`), so people can sort what is in it.
 - **On Windows nothing is watched**: a watch there keeps its folder open, and

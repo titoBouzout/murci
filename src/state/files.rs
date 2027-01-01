@@ -1797,6 +1797,9 @@ impl AppState {
                 // window's. The listings are shared, so this is one call per
                 // folder however many windows are showing it.
                 self.list_shown(|_| true, w);
+                self.list_shut(|_| true, w);
+                self.ask_configs(Path::new(""), w);
+                self.git_head_changed(w);
                 for doc in self.docs.values() {
                     if let Some(path) = &doc.path {
                         self.look_again(path, Some(doc), w);
@@ -2051,6 +2054,15 @@ impl AppState {
         }
     }
 
+    /// A shut root has no rows to correct, and may itself be gone or back.
+    fn list_shut(&mut self, which: impl Fn(&Path) -> bool, w: &Workers) {
+        for root in self.shown_dirs() {
+            if which(&root) && !self.windows.iter().any(|win| win.tree.shows_open(&root)) {
+                self.list_dir(root, w);
+            }
+        }
+    }
+
     pub(super) fn fs_changed(&mut self, touched: Vec<(PathBuf, crate::workers::lsp::Touch)>, w: &Workers) {
                 // The servers hear about it too. A branch switched in a
                 // terminal or a dependency installed changes files nobody has
@@ -2073,6 +2085,13 @@ impl AppState {
                     self.files_moved += 1;
                 }
                 self.user_folders_touched(&touched, w);
+                self.projects_touched(&touched, w);
+                // A repository made or taken away is another branch, or none.
+                for (path, touch) in &touched {
+                    if *touch != crate::workers::lsp::Touch::Changed && path.file_name().is_some_and(|name| name == ".git") {
+                        self.git_reask_branch(path.parent().unwrap_or(path), w);
+                    }
+                }
                 let paths: Vec<PathBuf> = touched.into_iter().map(|(path, _)| path).collect();
                 let named: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
                 // A folder that went, came or was replaced is told of alone, and
@@ -2090,7 +2109,6 @@ impl AppState {
                         self.take_back(path, by);
                     }
                 }
-                self.projects_touched(&paths, w);
                 for path in &paths {
                     self.config_touched(path, w);
                 }
@@ -2140,14 +2158,6 @@ impl AppState {
                 // taken away and made again says nothing of the ones in it.
                 let holding: HashSet<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
                 self.list_shown(|dir| holding.contains(dir) || dir.ancestors().any(|above| named.contains(above)), w);
-                // A shut root has no rows to correct, and may itself be gone or back.
-                let shut: Vec<PathBuf> = self
-                    .shown_dirs()
-                    .into_iter()
-                    .filter(|dir| dir.ancestors().any(|above| named.contains(above)) && !self.windows.iter().any(|win| win.tree.shows_open(dir)))
-                    .collect();
-                for root in shut {
-                    self.list_dir(root, w);
-                }
+                self.list_shut(|dir| dir.ancestors().any(|above| named.contains(above)), w);
     }
 }

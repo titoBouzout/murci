@@ -50,9 +50,6 @@ pub enum WatchScope {
     Missing,
     /// The directories containing open documents.
     Docs,
-    /// The folders the projects of the open files are looked for in, for the
-    /// files that mark one.
-    Projects,
     /// The `.git` directory of each repository with a file open in it — one
     /// watch, for one file in it: `HEAD`. A branch switched from a terminal is
     /// a write to that file, and without this the status line goes on naming
@@ -62,6 +59,9 @@ pub enum WatchScope {
     /// so a file edited anywhere takes effect without a restart.
     User,
 }
+
+/// What a scope asks for: folders, and the files in them it is about.
+type Wanted = (Vec<PathBuf>, Vec<PathBuf>);
 
 impl WatchScope {
     /// Whether everything inside the directories this scope names is worth
@@ -804,7 +804,7 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
     // answer must not hold up the one that was.
     let on_screen = PathBuf::from("the files named on screen");
     // The disks each scope has folders watched on, told when it has none left.
-    let mut watched: HashMap<WatchScope, HashSet<PathBuf>> = HashMap::new();
+    let mut watched: HashMap<WatchScope, HashMap<PathBuf, Wanted>> = HashMap::new();
     let mut is_away = false;
     let mut running = 0usize;
     while let Some(first) = lanes.next(&rx) {
@@ -813,10 +813,10 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 FsRequest::Watch { scope, dirs, files } => {
-                    let mut by_disk: HashMap<PathBuf, (Vec<PathBuf>, Vec<PathBuf>)> =
-                        watched.remove(&scope).into_iter().flatten().map(|disk| (disk, Default::default())).collect();
+                    let mut by_disk: HashMap<PathBuf, Wanted> =
+                        watched.get(&scope).into_iter().flat_map(|disks| disks.keys()).map(|disk| (disk.clone(), Default::default())).collect();
                     // A file with its folder, wherever it links to itself.
-                    let of_dir: HashMap<PathBuf, PathBuf> =
+                    let of_dir: BTreeMap<PathBuf, PathBuf> =
                         dirs.into_iter().map(|dir| (dir.clone(), disk_of(&dir))).collect();
                     for file in files {
                         let folder = file.parent().unwrap_or(&file);
@@ -826,10 +826,15 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     for (dir, disk) in of_dir {
                         by_disk.entry(disk).or_default().0.push(dir);
                     }
-                    let still = by_disk.iter().filter(|(_, (dirs, _))| !dirs.is_empty()).map(|(disk, _)| disk.clone());
-                    watched.insert(scope, still.collect());
+                    let known: HashSet<PathBuf> = watched.values().flat_map(|disks| disks.keys()).cloned().collect();
+                    let still = by_disk.iter().filter(|(_, (dirs, _))| !dirs.is_empty()).map(|(disk, wanted)| (disk.clone(), wanted.clone()));
+                    let before = watched.insert(scope, still.collect()).unwrap_or_default();
                     for (disk, (dirs, files)) in by_disk {
-                        if disks.is_remote(&disk) {
+                        // A disk is looked at again when what is wanted of it is not the same.
+                        if before.get(&disk).is_some_and(|before| *before == (dirs.clone(), files.clone())) {
+                            continue;
+                        }
+                        if disks.is_remote(&disk) && !known.contains(&disk) {
                             lanes.send(disk.clone(), FsRequest::Check);
                         }
                         // Said again to each: it may be the first thing asked of that disk.
@@ -843,13 +848,13 @@ fn route_tree(rx: Receiver<FsRequest>, mut lanes: Lanes, mounted: impl Fn() -> D
                     }
                 }
                 FsRequest::Rewatch => {
-                    for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
+                    for disk in watched.values().flat_map(|disks| disks.keys()).cloned().collect::<HashSet<_>>() {
                         lanes.send(disk, FsRequest::Rewatch);
                     }
                 }
                 FsRequest::Attend(here) => {
                     is_away = !here;
-                    for disk in watched.values().flatten().cloned().collect::<HashSet<_>>() {
+                    for disk in watched.values().flat_map(|disks| disks.keys()).cloned().collect::<HashSet<_>>() {
                         lanes.send(disk, FsRequest::Attend(here));
                     }
                 }
@@ -992,9 +997,18 @@ struct Interest {
     files: HashSet<PathBuf>,
     /// Every folder watched, whole or not.
     watched: HashSet<PathBuf>,
+    /// All of those and the files, and the folders above them: what comes or
+    /// goes there takes them along.
+    above: HashSet<PathBuf>,
     /// Which file each of `files` is. One made and renamed in a moment is only
     /// heard of as made, under its last name.
     known: HashMap<PathBuf, Id>,
+}
+
+/// What is heard of in a folder that is followed for the projects in it: what
+/// marks one, and how its files are written.
+pub(super) fn says_of_a_project(name: &std::ffi::OsStr) -> bool {
+    name == crate::user::editor_config::NAME || name.to_str().is_some_and(super::project::is_mark)
 }
 
 impl Interest {
@@ -1023,12 +1037,10 @@ impl Interest {
         // A folder the tree shows: anything appearing in it, going from it or
         // renamed inside it is a row that has to change, open or not.
         path.parent().is_some_and(|dir| self.whole.contains(dir))
-            // The folder itself — it can be deleted or replaced under us.
-            || self.whole.contains(path)
-            // Or one of the few files something here is holding.
-            || self.files.contains(path)
-            || path.parent().is_some_and(|dir| self.marks.contains(dir))
-                && path.file_name().and_then(|name| name.to_str()).is_some_and(super::project::is_mark)
+            // A file something here is holding, or a folder: it can be deleted
+            // or replaced under us, and so can the one it is in.
+            || self.above.contains(path)
+            || path.parent().is_some_and(|dir| self.marks.contains(dir)) && path.file_name().is_some_and(says_of_a_project)
     }
 
     /// Either end is reason enough: a file moved *out* of a folder the tree
@@ -1059,15 +1071,28 @@ impl Interest {
 /// handful of directories the scopes named.
 #[derive(Default)]
 struct Watches {
-    wanted: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
+    wanted: HashMap<WatchScope, Wanted>,
     /// Watching the same directory twice would deliver every event twice, so
     /// the union is installed once no matter how many scopes want it.
     installed: HashSet<PathBuf>,
+    /// The folders the system gives no watch on, until they may be others.
+    refused: HashSet<PathBuf>,
+    /// By the folder a file is in, those its project was looked for in.
+    projects: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Watches {
     fn declare(&mut self, scope: WatchScope, dirs: Vec<PathBuf>, files: Vec<PathBuf>) {
+        if scope == WatchScope::Docs {
+            // For as long as the files are open.
+            self.projects.retain(|folder, _| dirs.contains(folder));
+        }
         self.wanted.insert(scope, (dirs, files));
+    }
+
+    /// Every folder wanted, for whatever it is.
+    fn folders(&self) -> HashSet<&PathBuf> {
+        self.wanted.values().flat_map(|(dirs, _)| dirs).chain(self.projects.values().flatten()).collect()
     }
 
     /// The repositories open files are in, for the one file in each that names
@@ -1098,12 +1123,11 @@ impl Watches {
             if scope.whole() {
                 interest.whole.extend(dirs.iter().cloned());
             }
-            if *scope == WatchScope::Projects {
-                interest.marks.extend(dirs.iter().cloned());
-            }
             interest.files.extend(files.iter().cloned());
-            interest.watched.extend(dirs.iter().cloned());
         }
+        interest.marks = self.projects.values().flatten().cloned().collect();
+        interest.watched = self.folders().into_iter().cloned().collect();
+        interest.above = interest.watched.iter().chain(&interest.files).flat_map(|path| path.ancestors()).map(Path::to_path_buf).collect();
         interest
     }
 
@@ -1111,18 +1135,20 @@ impl Watches {
     /// the wanted ones not installed yet. A directory two scopes want survives
     /// either of them dropping it — that is the whole point of the union.
     fn diff(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let union: HashSet<&PathBuf> = self.wanted.values().flat_map(|(dirs, _)| dirs).collect();
+        let union = self.folders();
         let drop = self
             .installed
             .iter()
             .filter(|path| !union.contains(*path))
             .cloned()
             .collect();
-        let add = union
+        let mut add: Vec<PathBuf> = union
             .into_iter()
-            .filter(|path| !self.installed.contains(*path))
+            .filter(|path| !self.installed.contains(*path) && !self.refused.contains(*path))
             .cloned()
             .collect();
+        // A folder before those in it, whose coming it then tells of.
+        add.sort();
         (drop, add)
     }
 
@@ -1134,6 +1160,7 @@ impl Watches {
             // An error is a watch that went with its folder.
             let _ = d.unwatch(&path);
         }
+        self.refused.retain(|path| !rearm(path));
         let (drop, add) = self.diff();
         for path in drop {
             let _ = d.unwatch(&path);
@@ -1150,6 +1177,7 @@ impl Watches {
                 Err(why) => {
                     if path.exists() {
                         complain!("{} is not watched: {why}", path.display());
+                        self.refused.insert(path);
                     }
                 }
             }
@@ -1309,7 +1337,7 @@ fn check(checker: &mut Checker, wanted: &Interest, row: &mut Option<Reporter>, l
             let _ = actions.send(Action::PathMoved { from, to });
         }
     }
-    // All that is in a folder is looked at, for the few names wanted of it.
+    // The folders in one are looked at too, for what may have moved with them.
     let touched: Vec<(PathBuf, Touch)> = changes.touched.into_iter().filter(|(path, _)| !is_unwanted(path)).collect();
     if !touched.is_empty() {
         let _ = actions.send(Action::FsChanged(touched));
@@ -1354,11 +1382,16 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
 
     loop {
         let due = checker.as_ref().and_then(Checker::due).map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+        let mut others: HashSet<PathBuf> = HashSet::new();
         let first = crossbeam_channel::select_biased! {
             recv(rx) -> first => match first {
-                Ok(first) => first,
+                Ok(first) => Some(first),
                 Err(_) => return,
             },
+            recv(came_back) -> dir => {
+                others.extend(dir);
+                None
+            }
             recv(told) -> names => {
                 if let (Some(checker), Ok(names)) = (&mut checker, names) {
                     checker.tell(names);
@@ -1383,14 +1416,14 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // directory ten times is one listing, and a scope that redeclared
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<(PathBuf, crate::state::filetree::Order)> = Vec::new();
-        let mut projects: Vec<(PathBuf, crate::syntax::Language)> = Vec::new();
+        let mut projects: Vec<(PathBuf, crate::syntax::Language, Vec<PathBuf>)> = Vec::new();
         let mut within: Option<PathBuf> = None;
         // Dropped, which is the answer, once this burst is through.
         let mut quieted: Vec<Sender<()>> = Vec::new();
         let mut rearm = false;
         let mut probe: Option<FsRequest> = None;
         let mut heads: Vec<PathBuf> = Vec::new();
-        let batch: Vec<FsRequest> = std::iter::once(first).chain(rx.try_iter()).collect();
+        let batch: Vec<FsRequest> = first.into_iter().chain(rx.try_iter()).collect();
         let _taken = Taken(&load, batch.len());
         for req in batch {
             match req {
@@ -1438,7 +1471,19 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                         .collect();
                     let _ = actions.send(Action::NamesFound { view, from, found });
                 }
-                FsRequest::FindProject { path, language } => projects.push((path, language)),
+                FsRequest::FindProject { path, language } => {
+                    let inside = {
+                        let _turn = take(&turn);
+                        super::project::inside(&path)
+                    };
+                    if let Some(folder) = path.parent()
+                        && watches.projects.get(folder) != Some(&inside)
+                    {
+                        watches.projects.insert(folder.to_path_buf(), inside.clone());
+                        declare(&interest, &watches, checker.is_none());
+                    }
+                    projects.push((path, language, inside));
+                }
                 _ => {}
             }
         }
@@ -1471,13 +1516,6 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             }
             declare(&interest, &watches, checker.is_none());
         }
-        for dir in heads {
-            let branch = {
-                let _turn = take(&turn);
-                git_branch(&dir)
-            };
-            let _ = actions.send(Action::GitBranch { dir, branch });
-        }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
         let is_told = checker.as_ref().is_some_and(Checker::is_told);
@@ -1488,15 +1526,24 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             if debouncer.is_none() && is_wanted {
                 debouncer = watcher(actions.clone(), interest.clone(), replaced.clone(), is_told.then(|| tell.clone()));
             }
-            let came_back: HashSet<PathBuf> = came_back.try_iter().collect();
+            others.extend(came_back.try_iter());
             // For any of these a Mac begins all of its watching again, and does
             // not say of a watched folder that it went in between.
-            look |= !(dropped.is_empty() && added.is_empty() && came_back.is_empty());
-            let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || came_back.contains(dir)));
+            look |= !(dropped.is_empty() && added.is_empty() && others.is_empty());
+            let is_watched = debouncer.as_mut().is_some_and(|d| watches.apply(d, |dir| rearm || others.contains(dir)));
             // Every watch the system allows is taken, by whichever programs.
             if is_wanted && !is_watched {
                 crate::logfile::note("the system has no more watches to give: folders are looked at every so often");
                 checker.get_or_insert_default().look_by_itself();
+            }
+            // What was done in one before it was followed again, nobody told of.
+            let again: Vec<(PathBuf, Touch)> = others
+                .iter()
+                .filter(|dir| watches.installed.contains(*dir) && !dir.ancestors().skip(1).any(|above| others.contains(above) && watches.installed.contains(above)))
+                .map(|dir| (dir.clone(), Touch::Created))
+                .collect();
+            if checker.is_none() && !again.is_empty() {
+                let _ = actions.send(Action::FsChanged(again));
             }
         }
         if let Some(checker) = &mut checker {
@@ -1508,14 +1555,20 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             for (path, _) in &listings {
                 checker.catch_up(path);
             }
-            let inside: HashSet<PathBuf> = projects.iter().flat_map(|(path, _)| super::project::inside(path)).collect();
-            for dir in &inside {
+            for dir in projects.iter().flat_map(|(_, _, inside)| inside).collect::<HashSet<_>>() {
                 checker.catch_up(dir);
             }
-            checker.want(&wanted.whole.union(&wanted.marks).cloned().collect(), &wanted.files);
+            checker.want(&wanted.whole, &wanted.marks, &wanted.files);
             if look {
                 checker.hurry();
             }
+        }
+        for dir in heads {
+            let branch = {
+                let _turn = take(&turn);
+                git_branch(&dir)
+            };
+            let _ = actions.send(Action::GitBranch { dir, branch });
         }
         for (path, order) in listings {
             let listing = {
@@ -1524,12 +1577,17 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
             };
             let _ = actions.send(Action::DirListed { path, listing });
         }
-        for (path, language) in projects {
-            let (root, set_up, inside) = {
-                let _turn = take(&turn);
-                (super::project::of(&path, language), super::project::set_up_for(&path, language), super::project::inside(&path))
-            };
-            let _ = actions.send(Action::ProjectFound { path, language, root, set_up, inside });
+        // Files of one language in the same folders are in one project.
+        let mut found: HashMap<(Vec<PathBuf>, crate::syntax::Language), _> = HashMap::new();
+        for (path, language, inside) in projects {
+            let (root, set_up) = found
+                .entry((inside, language))
+                .or_insert_with_key(|(inside, language)| {
+                    let _turn = take(&turn);
+                    (super::project::of(inside, *language), super::project::set_up_for(inside, *language))
+                })
+                .clone();
+            let _ = actions.send(Action::ProjectFound { path, language, root, set_up });
         }
         if let Some(root) = within {
             let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = {
@@ -4037,7 +4095,10 @@ mod tests {
                 match request {
                     FsRequest::Check => is_checked = true,
                     FsRequest::Watch { dirs, .. } => {
-                        let _ = actions.send(Action::Status(format!("{} {is_checked}", dirs[0].display())));
+                        // None is of a disk nothing is wanted on any more.
+                        if let Some(dir) = dirs.first() {
+                            let _ = actions.send(Action::Status(format!("{} {is_checked}", dir.display())));
+                        }
                     }
                     _ => {}
                 }
@@ -4049,15 +4110,23 @@ mod tests {
         let table = "1 0 8:1 / / rw - ext4 a rw\n2 1 0:1 / /far rw - nfs4 b rw\n3 1 0:2 / /farther rw - fuse.sshfs c rw\n";
         std::thread::spawn(move || route_tree(tree_rx, trees, move || Disks::from_table(table)));
         let mut said = Vec::new();
-        for dir in ["/near/a", "/far/a", "/farther/a"] {
-            tree.send(FsRequest::Watch { scope: WatchScope::Tree, dirs: vec![dir.into()], files: Vec::new() }).unwrap();
+        // A disk is told again only of what is another folder on it.
+        for (scope, dir, and) in [
+            (WatchScope::Tree, "/near/a", None),
+            (WatchScope::Tree, "/far/a", None),
+            (WatchScope::Tree, "/farther/a", None),
+            (WatchScope::Docs, "/far/b", None),
+            (WatchScope::Docs, "/near/b", Some("/far/b")),
+            (WatchScope::Docs, "/far/c", Some("/near/b")),
+        ] {
+            tree.send(FsRequest::Watch { scope, dirs: and.into_iter().chain([dir]).map(PathBuf::from).collect(), files: Vec::new() }).unwrap();
             while said.last().is_none_or(|last: &String| !last.starts_with(dir)) {
                 if let Action::Status(line) = rx.recv_timeout(Duration::from_secs(10)).unwrap() {
                     said.push(line);
                 }
             }
         }
-        assert_eq!(said, ["/near/a false", "/far/a true", "/farther/a true"]);
+        assert_eq!(said, ["/near/a false", "/far/a true", "/farther/a true", "/far/b true", "/near/b false", "/far/c true"]);
     }
 
     /// A save to a disk that answers does not wait for one that does not, which

@@ -48,6 +48,15 @@ fn is_put_aside(path: &Path, to: &Path) -> bool {
     path.parent() == to.parent() && number.is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// Whether a folder not looked at whole is looked at for this.
+fn is_followed(name: &std::ffi::OsStr, is_dir: bool) -> bool {
+    is_dir || crate::workers::fs::says_of_a_project(name)
+}
+
+fn list(dir: &Path, is_whole: bool) -> std::io::Result<Listing> {
+    disk::list(dir, |name, is_dir| is_whole || is_followed(name, is_dir))
+}
+
 /// What a round came to.
 #[derive(Default, Debug, PartialEq)]
 pub struct Changes {
@@ -86,6 +95,9 @@ struct Round {
 /// what was looked for and is not there.
 pub struct Checker {
     folders: HashMap<PathBuf, Option<Listing>>,
+    /// Those of `folders` looked at for all that is in them, and not only for
+    /// what says of a project and the folders.
+    whole: HashSet<PathBuf>,
     files: HashMap<PathBuf, Option<Stamp>>,
     round: Option<Round>,
     /// `Round::came` of the round before: a folder looked at after a move and
@@ -122,6 +134,7 @@ impl Default for Checker {
     fn default() -> Checker {
         Checker {
             folders: HashMap::new(),
+            whole: HashSet::new(),
             files: HashMap::new(),
             round: None,
             came: HashMap::new(),
@@ -158,19 +171,29 @@ impl Checker {
         self.hurry();
     }
 
-    /// Look at these and nothing else: each of `folders` for all that is in it,
-    /// and each of `files` for itself. What is new is looked at now, so that
+    /// Look at these and nothing else: each of `whole` for all that is in it,
+    /// each of `marks` for what says of a project, and each of `files` for itself. What is new is looked at now, so that
     /// what is read after this is never older than what it is compared with. But
     /// for a file that was followed here, which may have moved on since.
-    pub fn want(&mut self, folders: &HashSet<PathBuf>, files: &HashSet<PathBuf>) {
+    pub fn want(&mut self, whole: &HashSet<PathBuf>, marks: &HashSet<PathBuf>, files: &HashSet<PathBuf>) {
         let was_idle = self.is_idle();
-        self.folders.retain(|path, _| folders.contains(path));
+        self.folders.retain(|path, _| whole.contains(path) || marks.contains(path));
         self.files.retain(|path, _| files.contains(path));
-        for path in folders {
-            if !self.folders.contains_key(path) {
-                self.folders.insert(path.clone(), disk::list(path).ok());
+        for path in whole.union(marks) {
+            let is_whole = whole.contains(path);
+            match self.folders.get_mut(path) {
+                None => _ = self.folders.insert(path.clone(), list(path, is_whole).ok()),
+                Some(Some(was)) if is_whole && !self.whole.contains(path) => {
+                    // What was followed stays as it was seen, the rest is as it is now.
+                    for (name, stamp) in list(path, true).into_iter().flat_map(|now| now.entries).filter(|(name, stamp)| !is_followed(name, stamp.is_dir)) {
+                        was.entries.entry(name).or_insert(stamp);
+                    }
+                }
+                Some(Some(was)) if !is_whole && self.whole.contains(path) => was.entries.retain(|name, stamp| is_followed(name, stamp.is_dir)),
+                Some(_) => {}
             }
         }
+        self.whole.clone_from(whole);
         for path in files {
             if self.files.contains_key(path) {
                 continue;
@@ -312,7 +335,7 @@ impl Checker {
         match look {
             Look::Folder(dir) => {
                 let Some(was) = self.folders.get_mut(&dir) else { return };
-                let Some(now) = answered(disk::list(&dir)) else { return };
+                let Some(now) = answered(list(&dir, self.whole.contains(&dir))) else { return };
                 let stamp = |listing: &Listing| Stamp::of_folder(listing.id);
                 round.compare(&dir, was.as_ref().map(stamp), now.as_ref().map(stamp));
                 if let (Some(was), Some(now)) = (&*was, &now) {

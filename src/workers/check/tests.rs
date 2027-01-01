@@ -29,7 +29,7 @@ impl On {
     fn want(&mut self, folders: &[&str], files: &[&str]) {
         let paths = |of: &[&str]| of.iter().map(|path| self.at(path)).collect::<HashSet<_>>();
         let (folders, files) = (paths(folders), paths(files));
-        self.checker.want(&folders, &files);
+        self.checker.want(&folders, &HashSet::new(), &files);
     }
 
     fn mv(&self, from: &str, to: &str) {
@@ -395,7 +395,7 @@ fn a_folder_says_of_each_file_what_the_file_does() {
     for name in &names {
         write(on.at("p").join(name), "text").unwrap();
     }
-    let listing = disk::list(&on.at("p")).unwrap();
+    let listing = disk::list(&on.at("p"), |_, _| true).unwrap();
     assert_eq!(listing.entries.len(), names.len() + 1);
     assert_eq!(listing.id, disk::stamp(&on.at("p")).unwrap().id);
     for name in names.iter().map(String::as_str).chain(["sub"]) {
@@ -729,7 +729,7 @@ mod elsewhere {
     #[test]
     fn a_whole_drive_can_be_shown() {
         let drive = PathBuf::from(format!("{}\\", std::env::var("SystemDrive").unwrap()));
-        let listing = disk::list(&drive).unwrap();
+        let listing = disk::list(&drive, |_, _| true).unwrap();
         assert!(listing.id.is_some());
         assert!(listing.entries.keys().any(|name| name.eq_ignore_ascii_case("windows")));
     }
@@ -786,7 +786,7 @@ fn what_a_check_costs() {
         let open: HashSet<PathBuf> = wanted.iter().take(20).map(|dir| dir.join("file-0.rs")).collect();
         let mut on = On { root, checker: Checker::default() };
         let started = Instant::now();
-        on.checker.want(&wanted, &open);
+        on.checker.want(&wanted, &HashSet::new(), &open);
         let first = started.elapsed();
         let mut rounds: Vec<Duration> = (0..21)
             .map(|_| {
@@ -805,7 +805,28 @@ fn what_a_check_costs() {
     }
     let started = Instant::now();
     for _ in 0..10 {
-        disk::list(&dir).unwrap();
+        disk::list(&dir, |_, _| true).unwrap();
     }
     println!("one folder of 10000 files: {:.2?}", started.elapsed() / 10);
+}
+
+/// A folder followed for the projects in it is not asked about its other files,
+/// and nothing is lost or made up when the sidebar shows it, or no longer does.
+#[test]
+fn a_folder_followed_for_its_projects_tells_of_those() {
+    let mut on = On::new("check-marks", &["p/dir"], &["p/notes.txt", "p/package.json"]);
+    let (p, none) = (HashSet::from([on.at("p")]), HashSet::new());
+    on.checker.want(&none, &p, &none);
+    let listed = |on: &On| {
+        let mut names: Vec<_> = on.checker.folders[&on.at("p")].as_ref().unwrap().entries.keys().cloned().collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listed(&on), ["dir", "package.json"]);
+    crate::workers::delete::file(&on.at("p/package.json")).unwrap();
+    write(on.at("p/more.txt"), "text").unwrap();
+    on.checker.want(&p, &none, &none);
+    assert_eq!(listed(&on), ["dir", "more.txt", "notes.txt", "package.json"], "what went is still to be told of");
+    on.checker.want(&none, &p, &none);
+    assert_eq!(listed(&on), ["dir", "package.json"]);
 }
