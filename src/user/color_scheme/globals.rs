@@ -83,6 +83,17 @@ impl Marks {
     }
 }
 
+/// A light page shows less of a change than a dark one, and one that is black
+/// can only be told from by what is lighter.
+fn darker(page: Color32) -> Color32 {
+    let light = egui::Rgba::from(page).intensity();
+    match page.r().max(page.g()).max(page.b()) {
+        0..16 => page.lerp_to_gamma(Color32::WHITE, 0.08),
+        _ if light > 0.3 => page.lerp_to_gamma(Color32::BLACK, 0.06),
+        _ => page.lerp_to_gamma(Color32::BLACK, 0.25),
+    }
+}
+
 /// What a global is written as on the page and back to the file.
 trait Written {
     fn written(&self) -> Value;
@@ -131,6 +142,12 @@ macro_rules! globals {
                 let mut map = serde_json::Map::new();
                 $(map.insert(stringify!($field).to_string(), Written::written(&self.$field));)*
                 Value::Object(map)
+            }
+
+            /// As they are in a popup, which has to be told from the page it
+            /// lies on: that page, a notch darker.
+            pub fn in_popup(&self) -> Globals {
+                Globals { background: darker(self.background), ..self.clone() }
             }
         }
     };

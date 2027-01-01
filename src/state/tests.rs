@@ -11962,7 +11962,8 @@ na
         let (short, scrolls) = height(few, Some(500.0), 0.0);
         assert!(short < 200.0 && !scrolls, "{short}");
         let (airy, scrolls) = height(few, None, 6.0);
-        assert!((airy - short - 5.0 * 6.0).abs() < 1.0 && !scrolls, "{airy} {short}");
+        // Between the rows: over the first and under the last there is the padding.
+        assert!((airy - short - 4.0 * 6.0).abs() < 1.0 && !scrolls, "{airy} {short}");
     }
 
     #[test]
@@ -12715,6 +12716,42 @@ fn main(el: DOMElement)
             assert_eq!(rows(widest), rows(view.cols), "{width}: it breaks where it did");
         }
         assert!(drawn_in > 20, "only {drawn_in} were drawn in");
+    }
+
+    /// The letters of an answer are as far from the top and the bottom of its box
+    /// as from its left, and the box is told from the page it lies on.
+    #[test]
+    fn the_gaps_around_an_answer_are_alike() {
+        for line_spacing in [0.0, 6.0] {
+            let ctx = egui::Context::default();
+            let (mut state, w, tab) = with_a_file();
+            state.metrics_mut().line_spacing = line_spacing;
+            let request = ask(&mut state, tab, Ask::Hover);
+            state.apply(Action::LspReply { request, reply: LspReply::Hover("dp".into()) }, &w);
+            let fill = state.scheme().globals().in_popup().background;
+            assert_ne!(fill, state.scheme().globals().background);
+            let mut shapes = Vec::new();
+            // Enough time for it to have faded in.
+            for second in 0..3 {
+                let mut actions = Vec::new();
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), time: Some(f64::from(second)), ..Default::default() };
+                shapes = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(&state, ui)).shapes;
+                for action in actions {
+                    state.apply(action, &w);
+                }
+            }
+            let page = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill && rect.stroke.is_empty() => Some(rect.rect),
+                _ => None,
+            }).expect("the page of the popup");
+            let ink = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().trim() == "dp" => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                _ => None,
+            }).expect("the answer");
+            let gaps = [ink.top() - page.top(), page.bottom() - ink.bottom(), ink.left() - page.left()];
+            let wanted = state.metrics().popup_padding.left;
+            assert!(gaps.iter().all(|gap| (gap - wanted).abs() <= 1.0), "{gaps:?} for {wanted}, with {line_spacing} between rows");
+        }
     }
 
     /// However narrow a popup was dragged, the last row of the answer is on

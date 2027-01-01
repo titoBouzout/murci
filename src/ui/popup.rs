@@ -15,6 +15,7 @@ use crate::state::AppState;
 use crate::workers::lsp::Ask;
 use crate::tabs::editor::digits;
 use crate::ui::Ctx;
+use crate::user::theme::Edges;
 
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
@@ -25,6 +26,22 @@ pub(super) fn cell(state: &AppState, ui: &egui::Ui) -> (f32, f32) {
     let font = egui::FontId::monospace(state.settings().font_size);
     let spacing = state.metrics().line_spacing;
     ui.ctx().fonts_mut(|f| ((f.row_height(&font) + spacing).max(1.0), f.glyph_width(&font, 'M').max(1.0)))
+}
+
+/// The padding of a popup, measured to its letters: a row has air of its own over
+/// and under them, which would make those gaps wider than the ones beside them.
+pub fn text_padding(state: &AppState, ctx: &egui::Context) -> Edges {
+    let font = egui::FontId::monospace(state.settings().font_size);
+    let (height, letters) = ctx.fonts_mut(|f| {
+        (f.row_height(&font), f.layout_no_wrap("dp".into(), font, egui::Color32::WHITE).mesh_bounds)
+    });
+    let lead = state.metrics().line_spacing * 0.5;
+    let pad = state.metrics().popup_padding;
+    Edges {
+        top: (pad.top - lead - letters.top()).max(0.0),
+        bottom: (pad.bottom - lead - (height - letters.bottom())).max(0.0),
+        ..pad
+    }
 }
 
 /// The longest of the lines a box is measured around, in characters.
@@ -91,7 +108,6 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         None => (1, 0),
     };
     let m = state.metrics().clone();
-    let pad = m.popup_padding;
     // No title bar on any of them, and none to add: a popup answers a question
     // about the word it hangs off, and a strip saying "hover" over the top of
     // the answer is a label on a label. The things you *do* about a tab are
@@ -105,6 +121,10 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // own keeps the margin a frame gives it, and says so through `chrome()`
     // rather than being guessed at here.
     let bare = popup.content.chrome().is_bare();
+    let pad = match bare {
+        true => text_padding(state, ui.ctx()),
+        false => m.popup_padding,
+    };
     // What a hover offers to ask next, along the bottom.
     let asks = asks_for(state, popup);
     // A button is its word plus its own padding; the strip is that plus the
@@ -246,7 +266,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             // air around the text, and air of a different colour than the text
             // sits on is a border nobody asked for.
             egui::Frame::NONE
-                .fill(state.scheme().globals().background)
+                .fill(state.scheme().globals().in_popup().background)
                 .stroke(Stroke::new(theme.metrics.border, border))
                 .corner_radius(theme.metrics.rounding(theme.metrics.popup_rounding))
                 .shadow(crate::ui::shadow(&theme.metrics))
@@ -413,7 +433,7 @@ fn ask_bar(
             // The page's own colour, solid against the row and transparent at
             // the top — a gradient, so four vertices and two triangles rather
             // than a stack of rectangles pretending to be one.
-            let page = state.scheme().globals().background;
+            let page = state.scheme().globals().in_popup().background;
             let clear = egui::Color32::from_rgba_unmultiplied(page.r(), page.g(), page.b(), 0);
             let mut mesh = egui::Mesh::default();
             mesh.colored_vertex(fade.left_top(), clear);

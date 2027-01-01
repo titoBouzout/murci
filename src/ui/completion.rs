@@ -364,7 +364,7 @@ fn about(state: &AppState, ui: &egui::Ui, base: Id, list: egui::Rect, upwards: b
     // Around its text, as a popup is, with the rail the view grows when there
     // is more of it than fits.
     let (row_h, char_w) = popup::cell(state, ui);
-    let pad = m.popup_padding;
+    let pad = popup::text_padding(state, ui.ctx());
     let tallest = (m.completion_rows as f32 * m.completion_row_height).max(row_h + pad.vertical());
     let enough = (tallest / row_h).ceil() as usize + 1;
     let measured = |rail: f32| {
@@ -395,7 +395,7 @@ fn about(state: &AppState, ui: &egui::Ui, base: Id, list: egui::Rect, upwards: b
         .constrain_to(screen)
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
-                .fill(state.scheme().globals().background)
+                .fill(state.scheme().globals().in_popup().background)
                 .stroke(Stroke::new(m.border, theme.border))
                 .corner_radius(m.rounding(m.popup_rounding))
                 .shadow(crate::ui::shadow(m))

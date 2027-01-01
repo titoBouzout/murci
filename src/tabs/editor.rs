@@ -425,7 +425,8 @@ fn draw(
     let theme: &Theme = state.theme();
     // The editing area is the scheme's to colour; the window around it is the theme's.
     let scheme = state.scheme();
-    let g = scheme.globals();
+    let in_popup = chrome.is_bare().then(|| scheme.globals().in_popup());
+    let g = in_popup.as_ref().unwrap_or(scheme.globals());
     let mut actions: Vec<Action> = settle(ui, tab).into_iter().collect();
     // How *this* view draws, which is what it has said for itself and the
     // settings everywhere it has not. Read once: it is asked for all over the
@@ -542,7 +543,7 @@ fn draw(
     // `editor_padding.left` to be the air between — it was simply a margin the
     // popup was paying twice.
     let inset = match chrome.is_bare() {
-        true => metrics.popup_padding,
+        true => crate::ui::popup::text_padding(state, ui.ctx()),
         false => metrics.editor_padding,
     };
     let gutter_w = gutter_edge + inset.left;
