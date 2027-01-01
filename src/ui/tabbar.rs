@@ -329,7 +329,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
         let is_down = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
         if is_down && !response.dragged() && count > 1 {
             let (now, since) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time)));
-            if now - since >= HOLD && ui.data(|d| d.get_temp::<TabId>(choosing_id)) != Some(tab.id) {
+            if now - since >= HOLD && !is_let_go(ui.ctx()) && ui.data(|d| d.get_temp::<TabId>(choosing_id)) != Some(tab.id) {
                 let from = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
                 ui.data_mut(|d| {
                     d.insert_temp(choosing_id, tab.id);
@@ -727,6 +727,19 @@ fn crosses(from: Pos2, to: Pos2, rect: Rect) -> bool {
 const HOLD: f64 = 0.4;
 /// Which tab that began on, while it lasts.
 const CHOOSING: &str = "tabs_choosing";
+
+/// Said by the app where the system can have a button let go of before a frame is told:
+/// after a late one, a click would be a hold.
+#[cfg(any(test, target_os = "macos"))]
+pub fn say_let_go(ctx: &egui::Context, is_let_go: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LET_GO), is_let_go));
+}
+
+fn is_let_go(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique(LET_GO))).unwrap_or(false)
+}
+
+const LET_GO: &str = "button let go of";
 
 /// A button's place on a title bar, `back` places from the end of it.
 fn corner_button(state: &AppState, bar: Rect, back: f32) -> Rect {
@@ -1217,6 +1230,18 @@ mod tests {
         let shown = frame(&mut state, vec![]);
         let at = |shown: &[(String, Pos2)], name: &str| shown.iter().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {shown:?}")).1;
         let (b, c, d) = (at(&shown, "b.rs"), at(&shown, "c.rs"), at(&shown, "d.rs"));
+
+        // Let go of by now, and the window not told yet: a click, however late.
+        for (tab, at) in [(1, b), (3, d)] {
+            super::say_let_go(&ctx, true);
+            frame(&mut state, vec![Event::PointerMoved(at), button(at, true)]);
+            (0..6).for_each(|_| drop(frame(&mut state, vec![])));
+            assert!(state.win().chosen.is_empty());
+            frame(&mut state, vec![button(at, false)]);
+            assert_eq!(state.win().active_tab, Some(tab));
+            super::say_let_go(&ctx, false);
+            clock.set(clock.get() + 5.0);
+        }
 
         frame(&mut state, vec![Event::PointerMoved(b), button(b, true)]);
         assert!(state.win().chosen.is_empty(), "not yet");

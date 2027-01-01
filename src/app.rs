@@ -912,6 +912,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        ui::tabbar::say_let_go(&ctx, on_macos::is_let_go());
         let App {
             state,
             workers,

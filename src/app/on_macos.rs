@@ -82,6 +82,11 @@ pub fn unhide() {
     }
 }
 
+/// Whether the left button is up by now, told to a window or still to be.
+pub fn is_let_go() -> bool {
+    NSEvent::pressedMouseButtons() & 1 == 0
+}
+
 /// Ask for as many open files as there may be. The system gives a program few,
 /// and `notify` watches a folder for every so many of them.
 pub fn open_many_files() {
