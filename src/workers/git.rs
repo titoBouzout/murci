@@ -294,7 +294,10 @@ fn stands(repo: &crate::git::Repo, cancel: &AtomicBool) -> Option<crate::git::St
         git.env("GIT_LITERAL_PATHSPECS", "1").args(args);
         let out = output(&mut git, cancel).ok()??;
         if !out.status.success() {
-            crate::logfile::note(format!("git {} in {}: {}", args.first()?, repo.root.display(), String::from_utf8_lossy(&out.stderr)));
+            // With nothing to say for itself it has answered no.
+            if !out.stderr.is_empty() {
+                crate::logfile::note(format!("git {} in {}: {}", args.first()?, repo.root.display(), String::from_utf8_lossy(&out.stderr)));
+            }
             return None;
         }
         Some(String::from_utf8_lossy(&out.stdout).into_owned())

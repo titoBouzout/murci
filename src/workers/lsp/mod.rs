@@ -57,13 +57,20 @@ pub enum LspStatus {
 }
 
 impl LspStatus {
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            LspStatus::Starting(name) | LspStatus::Running(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// What the log says of it, if it is worth a line there.
     pub fn noted(&self) -> Option<String> {
         match self {
-            LspStatus::NotConfigured => None,
+            // Said once it runs or does not, by the name of the one that did.
+            LspStatus::NotConfigured | LspStatus::Starting(_) => None,
             LspStatus::NotInstalled { tried, .. } => Some(format!("not installed, of {tried}")),
-            LspStatus::Starting(name) => Some(format!("{name} is starting")),
-            LspStatus::Running(name) => Some(format!("{name} is running")),
+            LspStatus::Running(_) => Some("running".into()),
             LspStatus::Failed(why) => Some(format!("failed: {why}")),
             LspStatus::Stopped => Some("stopped".into()),
         }

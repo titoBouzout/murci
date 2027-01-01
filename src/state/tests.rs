@@ -12718,6 +12718,22 @@ fn main(el: DOMElement)
         assert!(drawn_in > 20, "only {drawn_in} were drawn in");
     }
 
+    /// The log open in a tab follows its file, and saying so in it would be one
+    /// more change to follow.
+    #[test]
+    fn the_log_read_again_is_not_news() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        for (path, is_said) in [(crate::logfile::path().expect("a user folder"), false), (crate::testing::temp_path("grows.txt"), true)] {
+            let doc = state.docs.insert(Document::new(Some(path.clone()), Rope::from_str("one\n")));
+            state.open_doc_tab(doc);
+            state.set_status("before");
+            state.apply(Action::FileReloaded { path, text: Rope::from_str("one\ntwo\n"), disk: None, compared: None }, &w);
+            assert_eq!(state.docs[doc].text.len_lines(), 3);
+            assert_eq!(state.win().status.starts_with("reloaded"), is_said);
+        }
+    }
+
     /// The letters of an answer are as far from the top and the bottom of its box
     /// as from its left, and the box is told from the page it lies on.
     #[test]

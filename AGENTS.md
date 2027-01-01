@@ -465,8 +465,9 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
 - `murci.log`: what the editor said and what went wrong, of every run
   (`src/logfile.rs`), and `murci.old.log`, what was there before it grew long. Each run begins
-  and ends with a line, so one without its end died. It has what the Log tab shows, every task that
-  was slow or failed though nobody is told, what the libraries warn of, panics, slow frames, and the last
+  and ends with a line, so one without its end died. It has what the Log tab shows but for
+  what the editor did by itself in no time (**nothing that a write to it causes may be written in it**), every
+  task that was slow or failed though nobody is told, what the libraries warn of, panics, slow frames, and the last
   words of a server that died. **What goes wrong is never only printed or dropped**: `complain!` where
   `eprintln!` would be, `logfile::note` for what nobody has to hear of. Never the text of a file.
 

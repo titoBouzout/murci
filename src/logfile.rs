@@ -1,6 +1,8 @@
 //! `murci.log` in the user folder: what the editor said and what went wrong,
-//! of this run and the ones before it. What the Log tab shows is in it too,
-//! and so is what nobody is told.
+//! of this run and the ones before it, what nobody is told too.
+//!
+//! It is followed as any file of the user folder is, so nothing that a write to
+//! it causes may be written in it.
 //!
 //! Lines go to a thread that writes them, a few at a time. A panic is the one
 //! thing written where it happens: nothing runs after it.

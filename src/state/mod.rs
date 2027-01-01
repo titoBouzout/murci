@@ -1580,14 +1580,19 @@ impl Default for AppState {
 // ---------------------------------------------------------------------------
 
 /// A server as the log calls it: two projects have two of one kind.
-fn in_project(by: &Key) -> String {
+fn in_project(name: &str, by: &Key) -> String {
     match &by.1 {
-        Some(root) => format!("{} in {}", by.0, root.display()),
-        None => by.0.to_string(),
+        Some(root) => format!("{name} in {}", root.display()),
+        None => name.to_string(),
     }
 }
 
 impl AppState {
+    /// What a server is called: the one that runs, or the first to be tried.
+    fn name_of<'a>(&'a self, by: &'a Key) -> &'a str {
+        self.lsp.get(by).and_then(LspStatus::name).unwrap_or_else(|| self.servers.best(by))
+    }
+
     /// What the prose checker says about a character of a view, if anything.
     /// What every one of the spelling commands resolves against, and what the
     /// editor's menu asks before it offers a suggestion.
@@ -1874,6 +1879,11 @@ impl AppState {
     /// `took` is for what ends a task.
     fn write_log(&mut self, said: &str, took: Option<std::time::Duration>) {
         crate::logfile::said(said, took);
+        self.show_in_log(said, took);
+    }
+
+    /// In the Log tab alone.
+    fn show_in_log(&mut self, said: &str, took: Option<std::time::Duration>) {
         if let Some(line) = self.log.push(said, took, jiff::Timestamp::now()) {
             self.add_to_log_tab(&line);
         }
@@ -3236,11 +3246,13 @@ impl AppState {
             Action::FileClipboard { op, paths } => self.file_clipboard(op, paths, w),
             Action::Status(msg) => self.set_status(msg),
             Action::Task { id, step } => {
-                let over = self.tasks.apply(id, step, self.settings.background_tasks);
-                match over {
-                    Some(over) if over.is_listed => self.write_log(&over.line, Some(over.took)),
-                    Some(over) => crate::logfile::said(&over.line, Some(over.took)),
-                    None => {}
+                if let Some(over) = self.tasks.apply(id, step, self.settings.background_tasks) {
+                    if over.is_kept {
+                        crate::logfile::said(&over.line, Some(over.took));
+                    }
+                    if over.is_listed {
+                        self.show_in_log(&over.line, Some(over.took));
+                    }
                 }
             }
             Action::StopTask(id) => self.tasks.stop(id),
@@ -4129,12 +4141,14 @@ impl AppState {
                     self.forget_elsewhere(&by);
                 }
                 if let Some(said) = status.noted() {
-                    crate::logfile::note(format!("{}: {said}", in_project(&by)));
+                    // By the name it ran under, which the new one may not say.
+                    let name = status.name().unwrap_or_else(|| self.name_of(&by));
+                    crate::logfile::note(format!("{}: {said}", in_project(name, &by)));
                 }
                 self.lsp.insert(by, status);
             }
             Action::LspRetired(by) => {
-                crate::logfile::note(format!("{}: no longer needed", in_project(&by)));
+                crate::logfile::note(format!("{}: no longer needed", in_project(self.name_of(&by), &by)));
                 self.forget_elsewhere(&by);
                 self.lsp.remove(&by);
             }

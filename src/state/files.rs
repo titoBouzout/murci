@@ -1716,7 +1716,10 @@ impl AppState {
                 if let Some(window) = self.window_showing(id) {
                     self.window = window;
                 }
-                self.set_status(format!("reloaded {}", path.display()));
+                // Said in the log, that would be one more change to it.
+                if crate::logfile::path().as_ref() != Some(&path) {
+                    self.set_status(format!("reloaded {}", path.display()));
+                }
                 self.window = was;
     }
 

@@ -143,6 +143,8 @@ pub enum Step {
     Started { work: Work, since: Instant },
     /// How far it has got, and what it is on right now.
     Advanced { done: u64, total: u64, detail: String },
+    /// It turned out to be something else than was thought.
+    Renamed(String),
     /// `None` when it went without saying how.
     Finished(Option<Ended>),
     /// It was only waiting to become another task.
@@ -213,6 +215,9 @@ pub struct Over {
     /// Whether the user wants to hear of such a task. What is not is for
     /// `murci.log` alone.
     pub is_listed: bool,
+    /// Whether `murci.log` has it. What the editor does by itself in no time is
+    /// not for a file: writing it is such a thing too, and would go on forever.
+    pub is_kept: bool,
 }
 
 /// Everything taking time, in the order it was started, and what last did.
@@ -275,6 +280,7 @@ impl Tasks {
                 task.work.total = total;
                 task.detail = detail;
             }
+            Step::Renamed(what) => self.running[at].work.what = what,
             Step::Withdrawn => {
                 self.running.remove(at);
             }
@@ -286,8 +292,8 @@ impl Tasks {
                 let took = task.taken(now);
                 let is_seen = took >= DELAY || background == Background::Always;
                 let is_listed = task.wanted(background) && (!task.work.passing || is_seen);
-                let is_noted = is_listed || took >= DELAY || matches!(ended, Ended::Failed(_));
-                let over = is_noted.then(|| Over { line: format!("{}: {ended}", task.work.what), took, is_listed });
+                let is_kept = is_listed && !task.work.passing || took >= DELAY || matches!(ended, Ended::Failed(_));
+                let over = (is_listed || is_kept).then(|| Over { line: format!("{}: {ended}", task.work.what), took, is_listed, is_kept });
                 if !is_listed {
                     return over;
                 }
@@ -364,6 +370,14 @@ impl Reporter {
         }
         self.last = Some(Instant::now());
         self.say(Step::Advanced { done, total, detail: detail() });
+    }
+
+    /// The work turned out to be another than was thought.
+    pub fn rename(&mut self, work: Work) {
+        match &mut self.pending {
+            Some(pending) => *pending = work,
+            None => self.say(Step::Renamed(work.what)),
+        }
     }
 
     /// The work turned out to be a different size than was thought.
@@ -538,6 +552,15 @@ mod tests {
             tasks.apply(1, Step::Started { work: Work::new("job").passing(), since }, Background::Never);
             let over = tasks.apply(1, Step::Finished(ended), Background::Never);
             assert_eq!(over.map(|over| over.is_listed), is_noted.then_some(false));
+        }
+        // With all of them asked for, a quick one is listed and not in the file.
+        for (since, is_passing, is_kept) in [(Instant::now(), true, false), (long_ago(), true, true), (Instant::now(), false, true)] {
+            let mut tasks = Tasks::default();
+            let work = Work::new("job");
+            tasks.apply(1, Step::Started { work: if is_passing { work.passing() } else { work }, since }, Background::Always);
+            let over = tasks.apply(1, Step::Finished(None), Background::Always).expect("listed");
+            assert!(over.is_listed);
+            assert_eq!(over.is_kept, is_kept);
         }
         // Turned off later, what was kept is left out.
         let mut tasks = Tasks::default();

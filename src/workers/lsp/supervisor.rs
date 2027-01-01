@@ -963,7 +963,10 @@ pub(super) fn run(
                         });
                         match started {
                             Ok(mut server) => {
-                                server.on_its_way = task;
+                                server.on_its_way = task.map(|mut task| {
+                                    task.rename(work(&server.command, "starting", &key));
+                                    task
+                                });
                                 server.fatal = fatal.remove(&key).unwrap_or_default();
                                 servers.insert(key, server);
                                 for (_, message) in held {
