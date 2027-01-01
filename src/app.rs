@@ -188,6 +188,10 @@ impl App {
         }
         // The user's maps, layered over the built-in ones.
         app.state.load_settings(settings, &app.workers);
+        // For the first frame, which would be drawn twice: as by default, and as asked.
+        app.applied_zoom = app.state.zoom();
+        cc.egui_ctx.set_zoom_factor(app.applied_zoom);
+        app.state.sync_scheme(&app.workers);
 
         // Where the editor was in the files it has been in. Read here, before
         // the first frame and before anything can be opened, for the same

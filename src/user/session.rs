@@ -728,6 +728,20 @@ impl WindowSession {
 }
 
 impl Session {
+    /// Which tabs there are and the text that is only here, as one number: what a
+    /// session is written again for while the editor runs.
+    pub fn tabs_read(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for tabs in std::iter::once(&self.tabs).chain(self.windows.iter().map(|window| &window.tabs)) {
+            tabs.len().hash(&mut hasher);
+            for tab in tabs {
+                (&tab.path, tab.is_pinned, tab.group, tab.copy_of, &tab.text).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
     /// Whether anything typed is in it.
     pub fn holds_text(&self) -> bool {
         self.tabs

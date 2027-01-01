@@ -489,11 +489,16 @@ impl AppState {
             return Err((!left.is_zero()).then_some(left));
         }
         self.journal.moved = None;
+        let session = self.session();
+        // Everything the start read is back, and that is all that changed.
+        if self.journal.leaving.is_none() && self.journal.read.take() == Some(session.tabs_read()) {
+            return Err(None);
+        }
         self.journal.writing = true;
         if let Some(leaving) = &mut self.journal.leaving {
             leaving.is_written = true;
         }
-        Ok(Box::new(self.session()))
+        Ok(Box::new(session))
     }
 
     /// Open the unsaved tabs of a session that is not otherwise wanted: this
@@ -1411,10 +1416,12 @@ impl AppState {
                 }
                 for window in asked {
                     self.window = window;
+                    let front = self.win().active_tab_id();
                     match self.tab_of_doc(doc) {
                         Some(index) => self.win_mut().active_tab = Some(index),
                         None => self.open_doc_tab(doc),
                     }
+                    self.restored_behind(front);
                     // A restored session says which tab was showing; it lands
                     // once that window has the tabs to count.
                 }

@@ -335,7 +335,7 @@ impl AppState {
         written.sort_by_key(|one| one.rank);
         // Tab indices shift when a tab is not written at all, so remember the
         // position within the list we are actually writing.
-        let active = match win.pending_active.filter(|_| !win.pending_order.is_empty()) {
+        let active = match win.pending_active.filter(|_| win.is_coming_back() && !win.pending_order.is_empty()) {
             Some(rank) => written.iter().position(|one| one.rank == rank),
             None => win.active_tab.and_then(|at| written.iter().position(|one| one.index == Some(at))),
         };
@@ -521,6 +521,7 @@ impl AppState {
     /// Everything a session restores goes through `apply`, so restoring cannot
     /// reach any state that opening the same things by hand would not.
     pub(super) fn restore_session(&mut self, session: Session, w: &Workers) {
+        self.journal.read = Some(session.tabs_read());
         // The first window is the one we already have; the rest are opened as
         // they are restored. Each file is asked for by the window it belongs
         // to, and `opening` remembers which, so a slow read still lands there.
@@ -667,6 +668,7 @@ impl AppState {
             }
             // Once every tab of it is known of: a group no tab is for goes.
             self.win_mut().groups = groups;
+            self.win_mut().restored_front = self.win().active_tab_id();
         }
         self.window = first;
         // Nothing may be left over from a restore: a window whose tabs all
@@ -873,6 +875,29 @@ impl AppState {
         }
     }
 
+    /// A tab of the session that has just come back does not go over the one the
+    /// session was showing, nor over one somebody went to meanwhile.
+    pub(super) fn restored_behind(&mut self, front: Option<TabId>) {
+        let win = self.win();
+        if win.pending_order.is_empty() {
+            return;
+        }
+        let landed = win.active_tab_id();
+        let is_of_session = self.restored_ranks(win).get(win.active_tab.unwrap_or_default()).is_some_and(|rank| *rank < win.pending_order.len());
+        // Nothing of the session is waited for once somebody has gone elsewhere.
+        let is_left = front.is_some() && (win.pending_active.is_none() || front != win.restored_front);
+        let is_there = front.is_some() && front == self.pending_tab(win);
+        let win = self.win_mut();
+        if is_left || !is_of_session {
+            win.pending_active = None;
+        }
+        if is_of_session && (is_left || is_there) {
+            win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == front);
+        } else {
+            win.restored_front = landed;
+        }
+    }
+
     /// Point each window at the tab the session says it was showing — once,
     /// and only while it is still restoring.
     ///
@@ -903,7 +928,9 @@ impl AppState {
             let Some(win) = self.win_by(id) else { continue };
             let ranks = self.restored_ranks(win);
             let Some(win) = self.win_by_mut(id) else { continue };
-            let index = win.pending_active.take();
+            let is_coming_back = win.is_coming_back();
+            let index = win.pending_active.take().filter(|_| is_coming_back);
+            let front = win.active_tab_id();
             let order = std::mem::take(&mut win.pending_order);
             if order.is_empty() {
                 if let Some(index) = index.filter(|i| *i < win.tabs.len()) {
@@ -920,8 +947,10 @@ impl AppState {
                 let is_front = |rank: &usize| order.get(*rank).is_some_and(|slot| slot.is_front);
                 win.visited.extend(ranked.iter().filter(|(rank, _)| is_front(rank)).map(|(_, tab)| tab.id));
                 win.tabs = ranked.into_iter().map(|(_, tab)| tab).collect();
-                if active.is_some() {
+                if is_coming_back && active.is_some() {
                     win.active_tab = active;
+                } else {
+                    win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == front);
                 }
             }
             // The strip has its tabs now, so an offset means something again.

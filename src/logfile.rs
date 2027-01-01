@@ -84,6 +84,11 @@ pub fn open() {
     hear_libraries();
     on_panic(path);
     note(format!("Murci {} starts on {} {}, process {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, std::process::id()));
+    // On the disk now: a graphics driver may end the process before the next line.
+    if let Some(lines) = LINES.get() {
+        // Nobody waits for the answer, and nobody writes only once it is over.
+        let _ = lines.send(Message::Flush(crossbeam_channel::bounded(1).0));
+    }
 }
 
 /// Whether the error output of this process is this file.

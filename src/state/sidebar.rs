@@ -34,6 +34,10 @@ pub(super) fn ask_for_place(
 
 impl AppState {
     pub(super) fn remember_folder(&mut self, folder: PathBuf, w: &Workers) {
+        // The list is followed, so what is on it here is on the disk.
+        if self.folders.contains(&folder) {
+            return;
+        }
         w.writes.change("Remembering the folder", move |tx, task| {
             let told = crate::user::folders::remember(folder, |folders| {
                 let _ = tx.send(Action::FolderRemembered(folders));

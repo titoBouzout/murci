@@ -614,6 +614,70 @@ fn a_file_that_ends_its_lines_with_cr_has_lines() {
     assert_eq!(state.doc_of(tab).unwrap().text, "ab!\rcd\r");
 }
 
+/// Files of a session come back in any order, and one may never come: the tab it
+/// was showing is in front as soon as it is there, and whoever goes to another
+/// meanwhile is left there.
+#[test]
+fn files_still_coming_back_take_nobody_from_their_tab() {
+    let [a, b, c] = ["a", "b", "c"].map(|name| temp_path(&format!("coming-back-{name}")));
+    let tab = |path: &PathBuf| session::TabSession { path: Some(path.clone()), ..Default::default() };
+    let session = Session { tabs: [&a, &b, &c].map(tab).into(), active: Some(1), ..Default::default() };
+    let in_front = |state: &AppState| state.doc_of(state.active_tab_id().unwrap()).unwrap().path.clone().unwrap();
+    let other = temp_path("coming-back-other");
+    // Each with who is in front after it, and a tab gone to by hand before the last.
+    for (lands, goes_to, ends) in [
+        ([(&b, &b), (&c, &b), (&a, &b)], None, &b),
+        ([(&a, &a), (&c, &c), (&b, &b)], None, &b),
+        ([(&a, &a), (&c, &c), (&b, &a)], Some(&a), &a),
+        ([(&c, &c), (&a, &a), (&b, &other)], Some(&other), &other),
+    ] {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.restore_session(session.clone(), &w);
+        let land = |state: &mut AppState, path: &PathBuf| state.apply(Action::FileLoaded { path: path.clone(), text: "x\n".into(), disk: Some(1) }, &w);
+        for (n, (path, front)) in lands.into_iter().enumerate() {
+            if let Some(to) = goes_to.filter(|_| n == 2) {
+                match state.win().tabs.iter().position(|tab| state.doc_of(tab.id).is_some_and(|doc| doc.path.as_ref() == Some(to))) {
+                    Some(index) => state.apply(Action::SelectTab(index), &w),
+                    None => {
+                        state.apply(Action::OpenPath(to.clone()), &w);
+                        land(&mut state, to);
+                    }
+                }
+                assert_eq!(state.on_show(state.win()), [state.active_tab_id().unwrap()], "it is colored and served");
+                let session = state.session();
+                assert_eq!(session.tabs[session.active.unwrap()].path.as_ref(), Some(to));
+            }
+            land(&mut state, path);
+            assert_eq!(in_front(&state), *front, "after {}", path.display());
+        }
+        assert_eq!((in_front(&state), state.win().pending_active), (ends.clone(), None));
+        let order: Vec<_> = state.win().tabs.iter().filter_map(|tab| state.doc_of(tab.id)?.path.clone()).filter(|path| *path != other).collect();
+        assert_eq!(order, [a.clone(), b.clone(), c.clone()]);
+    }
+}
+
+/// Tabs coming back are what the session on the disk says already.
+#[test]
+fn a_session_just_read_is_not_written_again() {
+    let (state, _w, _rx, _paths) = opened(&[("read-one", b"1\n"), ("read-two", b"2\n")]);
+    let session = state.session();
+    for is_changed in [false, true] {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        state.restore_session(session.clone(), &w);
+        assert!(state.journal_due().is_err());
+        until(&mut state, &w, &rx, "the tabs", |state| state.opening.is_empty());
+        if is_changed {
+            state.apply(Action::CloseTab(0), &w);
+        }
+        assert!(matches!(state.journal_due(), Err(Some(_))));
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        state.journal.moved = Some((long_ago, long_ago));
+        assert_eq!(state.journal_due().is_ok(), is_changed);
+    }
+}
+
 /// A session half put back is not written over the whole one: a tab whose disk
 /// has not answered is in it as it was, unsaved text and all.
 #[test]

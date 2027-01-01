@@ -252,10 +252,10 @@ pub fn handoff(launch: &Launch) -> bool {
     let Ok(message) = serde_json::to_string(launch) else {
         return false;
     };
-    let Some(mut stream) = meeting::connect(&peer).filter(|_| message.len() <= HEARD) else {
+    let Ok(mut stream) = meeting::connect(&peer) else {
         return false;
     };
-    if !told(&mut stream, &format!("launch\t{message}\n")) {
+    if message.len() > HEARD || told(&mut stream, &format!("launch\t{message}\n")).is_err() {
         return false;
     }
     if launch.wait && launch.files().next().is_some() {
@@ -389,10 +389,11 @@ fn live_peer(dir: &Path) -> Option<PathBuf> {
         if socket.extension().is_none_or(|e| e != "sock") {
             continue;
         }
-        if say(&socket, "ping\n") {
-            return Some(socket);
+        match ask(&socket, "ping\n") {
+            Ok(()) => return Some(socket),
+            Err(why) if is_gone(&why) => _ = crate::workers::delete::file(&socket),
+            Err(why) => complain!("murci: the editor at {} does not answer: {why}", socket.display()),
         }
-        let _ = crate::workers::delete::file(&socket);
     }
     None
 }
@@ -497,8 +498,11 @@ fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
                     // for a file we claimed a moment ago lands here.
                     return Claim::Ours { published: true };
                 }
-                if show(&owner, path) {
-                    return Claim::Elsewhere;
+                match show(&owner, path) {
+                    Ok(()) => return Claim::Elsewhere,
+                    Err(why) if is_gone(&why) => {}
+                    // It has the file all the same.
+                    Err(_) => return Claim::Ours { published: false },
                 }
                 // Nobody home: the window that claimed this is gone.
                 if crate::workers::delete::file(&entry).is_err() {
@@ -533,10 +537,10 @@ fn read_entry(entry: &Path) -> Option<(PathBuf, PathBuf)> {
 // Talking to the window that has it
 // ---------------------------------------------------------------------------
 
-/// Tell the window listening on `socket` to show `path`. False means it did
-/// not answer, which is how a claim left behind by a dead window is found.
-fn show(socket: &Path, path: &Path) -> bool {
-    say(socket, &format!("show\t{}\n", written(path)))
+/// Tell the window listening on `socket` to show `path`. How a claim left
+/// behind by a dead window is found.
+fn show(socket: &Path, path: &Path) -> std::io::Result<()> {
+    ask(socket, &format!("show\t{}\n", written(path)))
 }
 
 /// Every socket that answers nothing is a window that is gone.
@@ -549,7 +553,7 @@ fn sweep(dir: &Path, me: &Path) {
         if socket == me || socket.extension().is_none_or(|e| e != "sock") {
             continue;
         }
-        if !say(&socket, "ping\n") {
+        if ask(&socket, "ping\n").is_err_and(|why| is_gone(&why)) {
             let _ = crate::workers::delete::file(&socket);
         }
     }
@@ -558,19 +562,28 @@ fn sweep(dir: &Path, me: &Path) {
 /// How long either side waits for the other to say its line.
 const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn say(socket: &Path, message: &str) -> bool {
-    meeting::connect(socket).is_some_and(|mut stream| told(&mut stream, message))
+fn ask(socket: &Path, message: &str) -> std::io::Result<()> {
+    told(&mut meeting::connect(socket)?, message)
+}
+
+/// Whether nobody is there any more, rather than somebody too busy or stopped
+/// to answer: that one still has its files and its session.
+fn is_gone(why: &std::io::Error) -> bool {
+    !matches!(why.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
 }
 
 /// Say a line and wait for the acknowledgement rather than assuming: a socket
 /// file whose process is gone can still accept a write into the void on some
 /// systems.
-fn told(stream: &mut (impl Read + Write), message: &str) -> bool {
+fn told(stream: &mut (impl Read + Write), message: &str) -> std::io::Result<()> {
     let mut reply = [0u8; 3];
-    stream.write_all(message.as_bytes()).is_ok()
-        && stream.flush().is_ok()
-        && stream.read_exact(&mut reply).is_ok()
-        && &reply == b"ok\n"
+    stream.write_all(message.as_bytes())?;
+    stream.flush()?;
+    stream.read_exact(&mut reply)?;
+    match &reply {
+        b"ok\n" => Ok(()),
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
+    }
 }
 
 /// Listen for other windows. One line per connection, so a peer that dies
@@ -592,11 +605,11 @@ mod meeting {
     use rustix::event::{poll, PollFd, PollFlags};
     use rustix::io::Errno;
 
-    pub fn connect(socket: &Path) -> Option<UnixStream> {
-        let stream = UnixStream::connect(socket).ok()?;
-        let _ = stream.set_write_timeout(Some(PATIENCE));
-        let _ = stream.set_read_timeout(Some(PATIENCE));
-        Some(stream)
+    pub fn connect(socket: &Path) -> std::io::Result<UnixStream> {
+        let stream = UnixStream::connect(socket)?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        Ok(stream)
     }
 
     /// Whoever calls is heard for as long as this is kept.
@@ -643,15 +656,15 @@ mod port {
 
     const PASSWORD: usize = 32;
 
-    pub fn connect(file: &Path) -> Option<TcpStream> {
-        let said = std::fs::read_to_string(file).ok()?;
-        let (port, password) = said.trim_end().split_once('\n')?;
-        let there = SocketAddr::from((Ipv4Addr::LOCALHOST, port.parse().ok()?));
-        let mut stream = TcpStream::connect_timeout(&there, PATIENCE).ok()?;
-        let _ = stream.set_write_timeout(Some(PATIENCE));
-        let _ = stream.set_read_timeout(Some(PATIENCE));
-        stream.write_all(password.as_bytes()).ok()?;
-        Some(stream)
+    pub fn connect(file: &Path) -> std::io::Result<TcpStream> {
+        let said = std::fs::read_to_string(file)?;
+        let at = said.trim_end().split_once('\n').and_then(|(port, password)| Some((port.parse().ok()?, password)));
+        let (port, password) = at.ok_or(std::io::ErrorKind::InvalidData)?;
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), PATIENCE)?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.write_all(password.as_bytes())?;
+        Ok(stream)
     }
 
     /// Whoever calls is heard for as long as this is kept.
@@ -738,7 +751,7 @@ mod tests {
         std::fs::create_dir_all(&near).unwrap();
         let socket = near.join("w-1.sock");
         let _heard = listen(&socket, crate::workers::desktops::spawn(tx)).unwrap();
-        assert!(say(&socket, "ping\n"));
+        ask(&socket, "ping\n").unwrap();
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -798,14 +811,14 @@ mod tests {
             ..Default::default()
         };
         let line = |launch: &Launch| format!("launch\t{}\n", serde_json::to_string(launch).unwrap());
-        assert!(say(&peer, &line(&asked)));
+        ask(&peer, &line(&asked)).unwrap();
         let Ok(Action::Launched { launch, held: None }) = next() else { panic!("the launch did not arrive") };
         assert_eq!(*launch, asked);
 
         // One that waits is told when what it asked for is let go of.
         let mut stream = meeting::connect(&peer).unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
-        assert!(told(&mut stream, &line(&Launch { wait: true, ..asked })));
+        told(&mut stream, &line(&Launch { wait: true, ..asked })).unwrap();
         let Ok(Action::Launched { held: Some(waiter), .. }) = next() else { panic!("nobody is waiting") };
         let mut byte = [0u8];
         assert!(stream.read(&mut byte).is_err(), "it went on too early");
@@ -824,7 +837,7 @@ mod tests {
         let live = dir.join("w-20.sock");
         let desktops = crate::workers::desktops::spawn(tx);
         let heard = port::serve(&live, move |stream| hear(stream, &desktops)).unwrap();
-        let say = |file: &Path, message: &str| port::connect(file).is_some_and(|mut stream| told(&mut stream, message));
+        let say = |file: &Path, message: &str| port::connect(file).is_ok_and(|mut stream| told(&mut stream, message).is_ok());
         assert!(say(&live, "ping\n"));
         assert!(say(&live, &format!("show\t{}\n", written(Path::new("/tmp/a b\n%.rs")))));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
@@ -847,6 +860,26 @@ mod tests {
         }
     }
 
+    /// An editor that is there and does not answer keeps its name and its files;
+    /// one that is gone leaves both.
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_too_slow_to_answer_is_not_taken_for_a_dead_one() {
+        let dir = temp_dir("slow");
+        let (slow, me) = (dir.join("w-40.sock"), dir.join("w-41.sock"));
+        let listener = std::os::unix::net::UnixListener::bind(&slow).unwrap();
+        let file = PathBuf::from("/tmp/held.rs");
+        assert!(matches!(claim(&dir, &slow, &file), Claim::Ours { published: true }));
+        assert!(live_peer(&dir).is_none());
+        sweep(&dir, &me);
+        assert!(matches!(claim(&dir, &me, &file), Claim::Ours { published: false }));
+        assert!(slow.exists() && read_entry(&entry(&dir, &file)).unwrap().0 == slow);
+
+        drop(listener);
+        assert!(matches!(claim(&dir, &me, &file), Claim::Ours { published: true }));
+        assert!(live_peer(&dir).is_none() && !slow.exists());
+    }
+
     /// A long text piped in is answered for once it is here, however long it
     /// then takes to read: an answer too late is the text opened twice.
     #[cfg(unix)]
@@ -859,7 +892,7 @@ mod tests {
         let text = "\u{1}".repeat(8 << 20);
         let message = format!("launch\t{}\n", serde_json::to_string(&Launch { text: Some(text.clone()), ..Default::default() }).unwrap());
         let mut stream = meeting::connect(&live).unwrap();
-        assert!(told(&mut stream, &message));
+        told(&mut stream, &message).unwrap();
         let heard = std::time::Instant::now();
         let Action::Launched { launch, .. } = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() else { panic!() };
         assert!(launch.text.as_ref() == Some(&text));

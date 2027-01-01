@@ -687,6 +687,8 @@ struct Journal {
     /// When it first and last changed since it was written down.
     moved: Option<(std::time::Instant, std::time::Instant)>,
     writing: bool,
+    /// The tabs of the session that was read, until the first look at what to write.
+    read: Option<u64>,
     /// The editor goes once its unsaved work is written down.
     leaving: Option<Leaving>,
 }

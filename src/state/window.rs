@@ -158,6 +158,9 @@ pub struct Window {
     /// Which tab a restored session wants showing, applied as its files arrive:
     /// an index into `pending_order` when there is one, into `tabs` otherwise.
     pub pending_active: Option<usize>,
+    /// The tab the restore itself put in front last. Another one in front is where
+    /// somebody went meanwhile, and they are left there.
+    pub restored_front: Option<crate::state::tab::TabId>,
     /// The restored tabs in the session's order. A tab made on the spot (git,
     /// find, a buffer with its own text) is in the strip before a file whose
     /// read is still on its way, so the order is put back once the last lands.
@@ -367,6 +370,7 @@ impl Window {
             pending_keys: Vec::new(),
             is_menu_due: false,
             pending_active: None,
+            restored_front: None,
             pending_order: Vec::new(),
             pending_tab_scroll: Vec::new(),
             palette: None,

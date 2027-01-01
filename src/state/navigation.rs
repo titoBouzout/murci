@@ -88,7 +88,7 @@ impl AppState {
         // visited over the ones the session was keeping — and back would walk
         // the restore instead of the work. `pending_active` is set for exactly
         // as long as a window is coming back.
-        if self.win().pending_active.is_some() {
+        if self.win().is_coming_back() {
             return;
         }
         let Some(now) = self.here() else { return };

@@ -435,8 +435,13 @@ pub fn save_answers<T: serde::Serialize>(
     let path = path.ok_or("no config directory")?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) if !jsonc::strip(&text).trim().is_empty() => {
-            changed_answers(&text, value, &read(&text), Some(defaults), docs)
-                .map_err(|err| format!("{}: not written: {err}", file_name(name)))?
+            let changed = changed_answers(&text, value, &read(&text), Some(defaults), docs)
+                .map_err(|err| format!("{}: not written: {err}", file_name(name)))?;
+            // What it holds already is not written over it.
+            if changed == text {
+                return Ok(text);
+            }
+            changed
         }
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("{}: {err}", path.display()));

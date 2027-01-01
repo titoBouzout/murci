@@ -925,11 +925,12 @@ impl AppState {
         }
         self.icon_drawing = true;
         let tx = w.actions.clone();
-        crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Drawing the icon").passing().start(&tx);
-            let _ = tx.send(Action::IconDrawn { plate, icon: crate::ui::icon::app_icon(plate) });
+        crate::workers::start("preferences", move || { let mut task = crate::state::progress::Work::new("Checking the icon").passing().start(&tx);
             if let Err(err) = crate::user::save_icon(plate) {
                 task.fail(format!("icon: {err}"));
             }
+            // Last, since the next one is drawn once this is told of.
+            let _ = tx.send(Action::IconDrawn { plate, icon: crate::ui::icon::app_icon(plate) });
         });
     }
 

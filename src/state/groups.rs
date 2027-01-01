@@ -294,6 +294,11 @@ impl Window {
         self.tabs.insert(at, Tab { group, ..tab });
     }
 
+    /// Whether the tab in front is only there until the one of the session is.
+    pub fn is_coming_back(&self) -> bool {
+        self.pending_active.is_some() && self.restored_front.is_none_or(|front| self.active_tab_id() == Some(front))
+    }
+
     /// Let go of the groups with nothing in them, but for those a session's
     /// files are still on their way to.
     pub(super) fn drop_empty_groups(&mut self) {
@@ -366,7 +371,7 @@ impl AppState {
 
     /// The tabs a window has on show, or will have once its session is back.
     pub(super) fn on_show(&self, win: &Window) -> Vec<TabId> {
-        if win.pending_active.is_none() {
+        if !win.is_coming_back() {
             return win.fronts().collect();
         }
         if win.pending_order.is_empty() {
