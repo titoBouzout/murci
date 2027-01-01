@@ -159,9 +159,10 @@ mod tests {
     fn a_release_of_any_version_is_found() {
         let root = crate::testing::temp_path("servers-versions");
         std::fs::create_dir_all(root.join("releases/clangd/clangd_99.0.0/bin")).unwrap();
-        let dirs = release_bin_dirs(&root);
-        assert!(dirs.contains(&root.join("releases/clangd").join("clangd_99.0.0").join("bin")), "{dirs:?}");
-        assert!(dirs.contains(&root.join("releases/jdtls").join("bin")), "{dirs:?}");
+        assert_eq!(known::release_bin_dirs(&root, "clangd"), [root.join("releases/clangd").join("clangd_99.0.0").join("bin")]);
+        assert_eq!(known::release_bin_dirs(&root, "jdtls"), [root.join("releases/jdtls").join("bin")]);
+        // What one brings is not for another to find.
+        assert!(known::release_bin_dirs(&root, "java").is_empty());
     }
 
     /// One that is stopped or fails leaves the server there was, and nothing

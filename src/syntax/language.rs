@@ -274,14 +274,15 @@ impl Language {
     pub fn from_id(id: &str) -> Option<Language> {
         let id = id.trim().to_ascii_lowercase();
         let of = |is: &dyn Fn(&Facts) -> bool| Language::ALL.iter().copied().find(|language| is(language.facts()));
-        of(&|facts| facts.id == id)
+        of(&|facts| facts.id.eq_ignore_ascii_case(&id))
             .or_else(|| of(&|facts| facts.name.eq_ignore_ascii_case(&id) || facts.coloured().is_some_and(|name| name.eq_ignore_ascii_case(&id))))
             .or_else(|| of(&|facts| facts.extensions.contains(&&*id) || facts.aliases.contains(&&*id)))
     }
 
     /// The language a syntax colours, by the name the definition gives itself.
     pub fn of_syntax(name: &str) -> Language {
-        let known = Language::ALL.iter().copied().find(|language| language.syntax_name() == Some(name));
+        // Plain text insists on no syntax, and is the one of its name all the same.
+        let known = Language::ALL.iter().copied().find(|language| language.syntax_name() == Some(name) || *language == Language::PlainText && language.name() == name);
         known.unwrap_or_else(|| Language::Other(unlisted(name)))
     }
 
@@ -320,10 +321,11 @@ impl Language {
 fn unlisted(name: &str) -> &'static Facts {
     static MADE: Mutex<Vec<&'static Facts>> = Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(facts) = made.iter().find(|facts| facts.name.eq_ignore_ascii_case(name)) {
+    // By its id too: that is how a file may spell it.
+    let id = name.to_lowercase().replace(' ', "-");
+    if let Some(facts) = made.iter().find(|facts| facts.id == id) {
         return facts;
     }
-    let id = name.to_lowercase().replace(' ', "-");
     let facts: &'static Facts = Box::leak(Box::new(Facts { name: Box::leak(name.into()), id: Box::leak(id.into()), ..PLAIN }));
     made.push(facts);
     facts
@@ -332,6 +334,17 @@ fn unlisted(name: &str) -> &'static Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is written of a language in a file is read back as that language.
+    #[test]
+    fn a_language_is_found_by_its_id_and_by_its_name() {
+        let made = Language::of_syntax("Some Commit Message");
+        for language in Language::ALL.iter().copied().chain([made]) {
+            assert_eq!(Language::called(language.lsp_id()), language);
+            assert_eq!(Language::called(language.name()), language);
+        }
+        assert_eq!(Language::of_syntax("Plain Text"), Language::PlainText);
+    }
 
     /// Two rows that claim the same would leave one of them unreachable.
     #[test]

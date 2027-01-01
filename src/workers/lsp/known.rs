@@ -167,22 +167,18 @@ const fn ends_with(text: &str, end: &str) -> bool {
     true
 }
 
-/// Where the servers that are downloaded have their executable, under the
-/// folder of servers. Asks the disk.
-pub fn release_bin_dirs(root: &Path) -> Vec<PathBuf> {
-    let mut releases: Vec<Release> = every().filter_map(|known| known.release).collect();
-    releases.sort_unstable_by_key(|release| release.folder);
-    releases.dedup_by_key(|release| release.folder);
+/// Where a server that is downloaded has its executable, under the folder of
+/// servers. Asks the disk. Its own alone: some bring a runtime, which no other
+/// server is to find.
+pub fn release_bin_dirs(root: &Path, command: &str) -> Vec<PathBuf> {
+    let Some(release) = by_name(command).and_then(|known| known.release) else { return Vec::new() };
     // One that is not there is a server that is not installed.
     let inside = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
-    let of = |release: Release| {
-        let start = vec![root.join(release.folder)];
-        release.bin.split('/').filter(|part| !part.is_empty()).fold(start, |dirs, part| match part {
-            "*" => dirs.into_iter().flat_map(inside).collect(),
-            _ => dirs.into_iter().map(|dir| dir.join(part)).collect(),
-        })
-    };
-    releases.into_iter().flat_map(of).collect()
+    let start = vec![root.join(release.folder)];
+    release.bin.split('/').filter(|part| !part.is_empty()).fold(start, |dirs, part| match part {
+        "*" => dirs.into_iter().flat_map(inside).collect(),
+        _ => dirs.into_iter().map(|dir| dir.join(part)).collect(),
+    })
 }
 
 /// What a gem needs to find the others installed with it.

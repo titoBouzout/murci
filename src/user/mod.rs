@@ -768,7 +768,7 @@ pub const ENVIRONMENTS: &str = "venvs";
 
 /// Where an installed server's executable can end up: one directory per
 /// ecosystem's idea of where binaries go. Looked at in order when resolving a
-/// server's command, before falling back to `PATH`.
+/// server's command, before the folder it was downloaded to and then `PATH`.
 pub fn server_bin_dirs() -> Vec<PathBuf> {
     let Some(root) = servers_dir() else {
         return Vec::new();
@@ -781,7 +781,6 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
     ];
     let environments = std::fs::read_dir(root.join(ENVIRONMENTS)).into_iter().flatten().flatten().map(|entry| entry.path());
     dirs.extend(environments.map(|dir| dir.join(if cfg!(windows) { "Scripts" } else { "bin" })));
-    dirs.extend(crate::workers::lsp::release_bin_dirs(&root));
     dirs
 }
 

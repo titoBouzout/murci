@@ -1,6 +1,7 @@
 //! The supervisor thread: one loop owning every running server.
 
 use super::*;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Read};
@@ -511,6 +512,8 @@ pub(super) fn run(
     let mut starting: HashMap<Key, Starting> = HashMap::new();
     // What Vue's server asked of TypeScript's while that was on its way.
     let mut for_typescript: Vec<LspMessage> = Vec::new();
+    // And what was put to it, as whom: it may go before it answers.
+    let mut asked_of_typescript: Vec<(Key, u32, Value)> = Vec::new();
     let mut numbers = 0u64..;
     // What was held for one that has started, ahead of what came since.
     let (again_tx, again) = crossbeam_channel::unbounded::<LspMessage>();
@@ -518,6 +521,11 @@ pub(super) fn run(
     let mut settling: Option<Instant> = None;
 
     loop {
+        let is_there = |key: &Key, pid: u32| servers.get(key).is_some_and(|server| server.pid() == pid);
+        let unanswered: Vec<_> = asked_of_typescript.extract_if(.., |(key, pid, _)| !is_there(key, *pid)).collect();
+        for (key, _, id) in unanswered {
+            answer_vue(&mut servers, &key.1, &id, &Value::Null);
+        }
         let incoming = if again.is_empty() { &rx } else { &again };
         let flush = match due {
             Some(at) => crossbeam_channel::at(at),
@@ -729,9 +737,10 @@ pub(super) fn run(
                             if settings == before.settings_of(&server.command) {
                                 continue;
                             }
+                            let settings = settings_for(&tuning, server);
                             // Taken back out of the file is said as nothing at
                             // all, which is not the same as not being said.
-                            let settings = settings.cloned().unwrap_or_else(|| json!({}));
+                            let settings = settings.map_or_else(|| json!({}), Cow::into_owned);
                             notify(server, "workspace/didChangeConfiguration", json!({ "settings": settings }));
                         }
                         // The half they are started with, once it stops changing.
@@ -1017,7 +1026,7 @@ pub(super) fn run(
                             // ones that pull get the same answer from the same
                             // place — so saying it is never wrong, and not
                             // saying it leaves the pushers on their defaults.
-                            if let Some(settings) = tuning.settings_of(&server.command) {
+                            if let Some(settings) = settings_for(&tuning, server) {
                                 notify(server, "workspace/didChangeConfiguration", json!({ "settings": settings }));
                             }
                             for msg in std::mem::take(&mut server.queued) {
@@ -1089,22 +1098,21 @@ pub(super) fn run(
                     // The server of Vue knows the templates, and has no TypeScript in
                     // it: it asks ours, by way of its client.
                     LspMessage::Internal(key, pid, Said::ForTypescript(asked))
-                        if !servers.iter().any(|(of, server)| of.1 == key.1 && typescript::takes_vue(&server.command))
-                            && starting.keys().any(|of| of.1 == key.1 && registry.specs(&of.0).iter().any(|spec| typescript::takes_vue(&spec.name))) =>
+                        if !servers.keys().any(|of| answers_vue(of, &key, &registry)) && starting.keys().any(|of| answers_vue(of, &key, &registry)) =>
                     {
                         for_typescript.push(LspMessage::Internal(key, pid, Said::ForTypescript(asked)));
                     }
 
                     LspMessage::Internal(key, _, Said::ForTypescript([id, command, with])) => {
-                        let is_theirs = |(of, server): &(&Key, &mut Server)| of.1 == key.1 && typescript::takes_vue(&server.command);
-                        match servers.iter_mut().find(is_theirs) {
-                            Some((_, server)) => {
+                        match servers.iter_mut().find(|(of, server)| answers_vue(of, &key, &registry) && typescript::takes_vue(&server.command)) {
+                            Some((of, server)) => {
                                 let question = json!({
                                     "jsonrpc": "2.0",
                                     "id": format!("{}{id}", typescript::FOR_VUE),
                                     "method": "workspace/executeCommand",
                                     "params": { "command": "typescript.tsserverRequest", "arguments": [command, with] },
                                 });
+                                asked_of_typescript.push((of.clone(), server.pid(), id));
                                 match server.initialized {
                                     true => server.writer.send(question),
                                     false => server.queued.push(question.to_string()),
@@ -1114,7 +1122,10 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Internal(key, _, Said::FromTypescript { id, answer }) => answer_vue(&mut servers, &key.1, &id, &answer),
+                    LspMessage::Internal(key, _, Said::FromTypescript { id, answer }) => {
+                        asked_of_typescript.retain(|(of, _, asked)| *of != key || *asked != id);
+                        answer_vue(&mut servers, &key.1, &id, &answer);
+                    }
 
                     LspMessage::Internal(key, _, Said::Repaint) => {
                         if let Some(server) = servers.get_mut(&key) {
@@ -1366,10 +1377,10 @@ pub(super) fn run(
 
                     LspMessage::Internal(key, _, Said::Configure(id, sections)) => {
                         let Some(server) = servers.get(&key) else { continue };
-                        let settings = tuning.settings_of(&server.command);
+                        let settings = settings_for(&tuning, server);
                         let answer: Vec<Value> = sections
                             .iter()
-                            .map(|section| match (settings, section) {
+                            .map(|section| match (settings.as_deref(), section) {
                                 (Some(settings), Some(section)) => match crate::user::lsp::section_of(settings, section) {
                                     Value::Null => unsaid(section),
                                     said => said,
@@ -2652,6 +2663,13 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
             Some(args) if !args.is_empty() => args.clone(),
             _ => spec.args.clone(),
         };
+        // One that is in another program is there while that runs, and is
+        // looked for again the next time one of its files is shown.
+        if let (Found::Listening, Some(address)) = (spec.found, args.last())
+            && let Err(why) = std::net::TcpStream::connect(address)
+        {
+            return Err(LspStatus::Failed(format!("nothing answers at {address}, so {} is not running: {why}", spec.name)));
+        }
         let workspace = workspace_of(servers_dir.as_deref(), &spec.name, root);
         let args = args.iter().map(|arg| arg.replace("{workspace}", &workspace.to_string_lossy()));
         // Where it was found, or what we installed for ourselves, else what
@@ -2916,6 +2934,17 @@ fn client_capabilities() -> Value {
                 // says where the caret goes only to one that asked.
                 "experimental": { "snippetTextEdit": true, "commands": { "commands": ["rust-analyzer.showReferences", NAME_IT] } },
             })
+}
+
+/// Whether a server is the one of TypeScript that has the files of Vue's in the
+/// same project.
+fn answers_vue(of: &Key, vue: &Key, registry: &Registry) -> bool {
+    of.1 == vue.1 && registry.languages(&of.0).any(|language| language == Language::Vue) && registry.specs(&of.0).iter().any(|spec| typescript::takes_vue(&spec.name))
+}
+
+/// What a server is configured with, if anything.
+fn settings_for<'a>(tuning: &'a Tuning, server: &Server) -> Option<Cow<'a, Value>> {
+    typescript::settings(tuning.settings_of(&server.command), &server.command, server.basis.vue.as_deref())
 }
 
 /// Hand what TypeScript's server said to the one of Vue that asked.

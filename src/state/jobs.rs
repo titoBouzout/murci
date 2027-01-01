@@ -317,7 +317,8 @@ impl AppState {
     /// itself: another that Murci likes better may be there.
     fn use_installed(&mut self, language: Language, name: &str, w: &Workers) {
         let would = match self.lsp_settings.chosen_for(language) {
-            Some(names) => names.iter().any(|other| other == name),
+            // What is left to Murci in a list is looked at as in none.
+            Some(names) => names.iter().any(|other| other == name) || names.iter().any(|other| other == crate::workers::lsp::REST) && self.servers.runs_first(language, name),
             None => self.servers.runs_first(language, name),
         };
         if !would {
@@ -397,8 +398,10 @@ impl AppState {
         }
         let told = self.lsp_settings.chosen_for(language).map(|names| names.join(", "));
         if let Some(told) = &told {
+            let has_rest = self.lsp_settings.chosen_for(language).is_some_and(|names| names.iter().any(|name| name == crate::workers::lsp::REST));
             let told = if told.is_empty() { "none" } else { told };
-            part(Language::Markdown, &format!("Chosen in lsp.json, under `use`: {told}. No other is used.\n\n"));
+            let rest = if has_rest { "`...` is what Murci chooses beside those" } else { "No other is used" };
+            part(Language::Markdown, &format!("Chosen in lsp.json, under `use`: {told}. {rest}.\n\n"));
         }
         part(Language::Markdown, if served || told.is_some() { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
         for server in servers {
@@ -686,6 +689,8 @@ impl AppState {
             }
             self.announce_if_shown(id, w);
         }
+        // And one that runs may be started with a part of this.
+        w.lsp.returned();
     }
 
     /// Fetch the current Sublime syntax definitions into the user's folder.

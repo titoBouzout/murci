@@ -3356,10 +3356,11 @@ impl AppState {
         let tells = document.language == Language::PlainText || is_chosen && self.servers.serves(found);
         let was = document.spoken();
         document.colour_as(syntax, rules, tells.then_some(found));
-        if document.spoken() != was {
+        let is_another = document.spoken() != was;
+        if is_another {
             self.withdraw(doc, w);
         }
-        if !is_same || tells {
+        if !is_same || is_another {
             self.announce_if_shown(doc, w);
         }
     }

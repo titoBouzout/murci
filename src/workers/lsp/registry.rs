@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use super::known::{platform, BESIDE, ON_REQUEST};
+use super::known::{platform, release_bin_dirs, BESIDE, ON_REQUEST};
 use crate::syntax::Language;
 use crate::user::external::External;
 use crate::user::lsp::Lsp;
@@ -85,10 +85,8 @@ pub(super) fn resolve(command: &str) -> String {
         // One that is not there keeps its name, to be missed by.
         return whole(&path).unwrap_or(path).to_string_lossy().into_owned();
     }
-    for dir in crate::user::server_bin_dirs() {
-        if let Some(path) = executable_in(&dir, command, ENDINGS) {
-            return path.to_string_lossy().into_owned();
-        }
+    if let Some(path) = installed(command) {
+        return path.to_string_lossy().into_owned();
     }
     // The system finds a bare name on `PATH`, except on Windows, where it
     // tries `.exe` alone: npm and the like install a `.cmd`.
@@ -98,6 +96,13 @@ pub(super) fn resolve(command: &str) -> String {
         return path.to_string_lossy().into_owned();
     }
     command.to_string()
+}
+
+/// Where we put a server's executable, if we did.
+fn installed(command: &str) -> Option<PathBuf> {
+    let release = || crate::user::servers_dir().into_iter().flat_map(|root| release_bin_dirs(&root, command));
+    let within = |dir: PathBuf| executable_in(&dir, command, ENDINGS);
+    crate::user::server_bin_dirs().into_iter().find_map(within).or_else(|| release().find_map(within))
 }
 
 #[cfg(test)]
@@ -122,7 +127,7 @@ impl Known {
         let program = match self.found {
             Found::Run { by, file } => servers.join(file).is_file().then(|| resolve(by).into())?,
             Found::Typescript => typescript::installed_in(&servers)?,
-            _ => crate::user::server_bin_dirs().iter().find_map(|dir| executable_in(dir, self.command, ENDINGS))?,
+            _ => installed(self.command)?,
         };
         let args = self.args.iter().map(|arg| expand(arg).replace("{workspace}", &workspace.to_string_lossy()));
         Some((program, args.collect()))
@@ -202,7 +207,9 @@ pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&
         program: first.and_then(|launch| launch.program),
         typescript: root.filter(|_| is_typescript(specs)).and_then(typescript::installed_for),
         python: root.filter(|_| specs.iter().any(|spec| spec.python)).and_then(python::environment_in),
-        vue: root.filter(|root| is_typescript(specs) && typescript::uses_vue(root)).and_then(|_| typescript::vue_server()),
+        // Whoever installed it has such files somewhere, and where nobody can
+        // say without walking the project.
+        vue: is_typescript(specs).then(typescript::vue_server).flatten(),
     }
 }
 
@@ -243,6 +250,10 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
             }
         }
     }
+    // The one of Vue asks TypeScript's, and TypeScript's own does not answer it.
+    if is_typescript(specs) && root.is_some_and(typescript::uses_vue) {
+        found.sort_by_key(|launch| !typescript::takes_vue(&launch.spec.name));
+    }
     found
 }
 
@@ -274,18 +285,33 @@ fn is_main(name: &str) -> bool {
     !BESIDE.iter().map(|beside| &beside.known).chain(ON_REQUEST).any(|known| known.command == name)
 }
 
+/// The best main server of a language, of those known.
+fn automatic(language: Language, config: &Lsp) -> Option<Place> {
+    let specs: Vec<ServerSpec> = candidates(language).iter().map(|server| known(server, config)).collect();
+    (!specs.is_empty()).then(|| Place::of(specs, false))
+}
+
+/// The main servers of a language: those named for it, or the best.
+fn mains(language: Language, config: &Lsp) -> Vec<Place> {
+    let Some(names) = config.chosen_for(language) else { return automatic(language, config).into_iter().collect() };
+    let named: Vec<Place> = names.iter().filter(|name| *name != REST && is_main(name)).map(|name| Place::of(vec![self::named(name, language, config)], false)).collect();
+    match named.is_empty() && names.iter().any(|name| name == REST) {
+        true => automatic(language, config).into_iter().collect(),
+        false => named,
+    }
+}
+
 /// What [`REST`] is in a list: the best main server, where the list names none,
 /// and those beside it that it does not name.
 fn rest(names: &[String], language: Language, config: &Lsp) -> Vec<Place> {
     let is_named = |name: &str| names.iter().any(|other| other == name);
     let has_main = names.iter().any(|name| name != REST && is_main(name));
-    // What the files have of another language's is that one's own affair.
-    let mains = (!has_main).then_some(language).into_iter().chain(also_of(language).filter(|other| !candidates(*other).iter().any(|known| is_named(known.command))));
-    let mains = mains.map(|language| candidates(language).iter().map(|server| known(server, config)).collect::<Vec<_>>());
+    let main = (!has_main).then(|| automatic(language, config)).flatten();
+    let others = also_of(language).into_iter().flat_map(|other| mains(other, config));
+    let others = others.filter(|place| !place.specs.iter().any(|spec| is_named(&spec.name)));
     let beside = BESIDE.iter().filter(|beside| beside.languages.contains(&language) && !is_named(beside.known.command));
-    mains
-        .filter(|specs| !specs.is_empty())
-        .map(|specs| Place::of(specs, false))
+    main.into_iter()
+        .chain(others)
         .chain(beside.map(|beside| Place::of(vec![known(&beside.known, config)], true)))
         .collect()
 }
@@ -301,38 +327,60 @@ pub enum Pick {
     Server(String),
 }
 
-/// `use` once that is picked, for every language that has the same servers: two
-/// of them for one project would each have half of it.
+/// `use` once that is picked. The languages that have the same servers, and the
+/// same one picked, follow: two of them for one project would each have half of
+/// it. One that was given another keeps it.
 pub fn picked(config: &Lsp, language: Language, pick: &Pick) -> BTreeMap<String, Vec<String>> {
     let automatic = || vec![REST.to_string()];
-    let mut names = config.chosen_for(language).cloned().unwrap_or_else(automatic);
-    match pick {
-        Pick::Automatic => names = automatic(),
-        Pick::Nothing => names.clear(),
-        Pick::Server(name) if names.contains(name) => {
-            names.retain(|other| other != name);
-            // With the last of them gone it is as if none had been picked.
-            if names.is_empty() {
-                names = automatic();
-            }
-        }
-        Pick::Server(name) if is_main(name) => {
-            let was_none = names.is_empty();
-            names.retain(|other| other == REST || !is_main(other));
-            names.insert(0, name.clone());
-            if was_none {
-                names.push(REST.to_string());
-            }
-        }
-        Pick::Server(name) => names.push(name.clone()),
+    let names_of = |language: Language| config.chosen_for(language).cloned().unwrap_or_else(automatic);
+    fn main_of(names: &[String]) -> Option<&String> {
+        names.iter().find(|name| *name != REST && is_main(name)).or_else(|| names.iter().find(|name| *name == REST))
     }
+    let names = names_of(language);
     let servers = |language: Language| candidates(language).iter().map(|known| known.command);
-    let alike = Language::ALL.iter().copied().filter(|other| servers(*other).next().is_some() && servers(*other).eq(servers(language)));
+    let is_alike = |other: Language| servers(other).next().is_some() && servers(other).eq(servers(language)) && main_of(&names_of(other)) == main_of(&names);
+    let has = |other: Language, name: &str| match BESIDE.iter().find(|beside| beside.known.command == name) {
+        Some(beside) => beside.languages.contains(&other),
+        None => true,
+    };
+    let follows = |other: Language| match pick {
+        Pick::Automatic => is_alike(other),
+        Pick::Nothing => false,
+        Pick::Server(name) => is_alike(other) && has(other, name),
+    };
+    let is_removed = matches!(pick, Pick::Server(name) if names.contains(name));
+    let after = |mut names: Vec<String>| {
+        match pick {
+            Pick::Automatic => return automatic(),
+            Pick::Nothing => return Vec::new(),
+            Pick::Server(name) if is_removed => {
+                names.retain(|other| other != name);
+                // With the last of them gone it is as if none had been picked.
+                if names.is_empty() {
+                    return automatic();
+                }
+            }
+            Pick::Server(name) if names.contains(name) => {}
+            Pick::Server(name) if is_main(name) => {
+                let was_none = names.is_empty();
+                names.retain(|other| other == REST || !is_main(other));
+                names.insert(0, name.clone());
+                if was_none {
+                    names.push(REST.to_string());
+                }
+            }
+            Pick::Server(name) => names.push(name.clone()),
+        }
+        names
+    };
     let mut chosen = config.chosen.clone();
-    for language in alike.chain([language]).collect::<HashSet<_>>() {
+    for language in Language::ALL.iter().copied().filter(|other| *other != language && follows(*other)).chain([language]) {
+        let names = after(names_of(language));
         chosen.retain(|name, _| Language::called(name) != language);
         if names != automatic() {
-            chosen.insert(language.lsp_id().to_string(), names.clone());
+            // A syntax without a row is best known by its name.
+            let called = if matches!(language, Language::Other(_)) { language.name() } else { language.lsp_id() };
+            chosen.insert(called.to_string(), names);
         }
     }
     chosen
@@ -543,6 +591,20 @@ mod tests {
         assert_eq!(after(r#"{"python": ["ty"]}"#, python, Pick::Automatic), "{}");
         assert_eq!(after("{}", python, Pick::Nothing), r#"{"python":[]}"#);
         assert_eq!(after("{}", css, server("some-sass-language-server")).matches("some-sass").count(), 3, "CSS and Less have the same");
+        // What was chosen apart stays, and a linter goes where it reads.
+        let apart = r#"{"javascript": ["flow"], "typescript": ["vtsls"]}"#;
+        assert_eq!(after(apart, Language::TypeScript, server("vscode-eslint-language-server")), r#"{"javascript":["flow"],"typescript":["vtsls","vscode-eslint-language-server"]}"#);
+        assert_eq!(after("{}", Language::Css, server("biome")), r#"{"css":["...","biome"]}"#);
+        assert_eq!(after(r#"{"typescript": ["vtsls"]}"#, Language::TypeScript, Pick::Nothing), r#"{"typescript":[]}"#);
+        // A syntax without a row, and plain text, are found again.
+        let commit = Language::of_syntax("A Commit Of Some Kind");
+        for (language, called) in [(commit, "A Commit Of Some Kind"), (Language::PlainText, "plaintext"), (Language::FortranFixed, "FortranFixedForm")] {
+            let chosen = picked(&Lsp::default(), language, &server("harper-ls"));
+            assert!(chosen.contains_key(called), "{chosen:?}");
+            let config = Lsp { chosen, ..Lsp::default() };
+            assert!(Registry::of(&config).serves(language), "{called}");
+            assert!(picked(&config, language, &Pick::Automatic).is_empty(), "{called}");
+        }
         // Spelled another way, it is that language still.
         assert_eq!(after(r#"{"Python": ["ty"]}"#, python, Pick::Automatic), "{}");
 
@@ -554,8 +616,26 @@ mod tests {
         assert_eq!(named("{}", Language::Vue, &[]).len(), 2);
         assert_eq!(named("{}", Language::Vue, &[])[1], named("{}", Language::TypeScript, &[])[0]);
         assert_eq!(named(r#"{"vue": ["vue-language-server"]}"#, Language::Vue, &[]).len(), 1);
+        // And what was chosen for TypeScript is what it has.
+        assert_eq!(named(r#"{"typescript": ["vtsls", "..."]}"#, Language::Vue, &[]), ["vue-language-server", "vtsls"]);
+        assert_eq!(named(r#"{"typescript": []}"#, Language::Vue, &[]), ["vue-language-server"]);
         let choices = choices(&use_(r#"{"python": ["mine", "ruff"]}"#), python);
         assert_eq!(choices.iter().filter(|choice| choice.picked).map(|choice| choice.name.as_str()).collect::<Vec<_>>(), ["ruff", "mine"]);
+    }
+
+    /// In a project with Vue the servers it can ask go first, whatever
+    /// TypeScript the project has.
+    #[test]
+    fn what_vue_can_ask_goes_first_where_there_is_vue() {
+        let root = crate::testing::temp_root().join("murci-lsp-vue-first");
+        let package = root.join("node_modules");
+        std::fs::create_dir_all(&package).expect("made");
+        std::fs::write(root.join("deno.json"), "{}").expect("written");
+        let specs: Vec<ServerSpec> = candidates(Language::TypeScript).iter().map(|server| super::known(server, &Lsp::default())).collect();
+        let first = || launches(&specs, Some(&root), None)[0].spec.name.clone();
+        assert_eq!(first(), "deno");
+        std::fs::create_dir_all(package.join("vue")).expect("made");
+        assert!(typescript::takes_vue(&first()));
     }
 
     /// One that another program runs is there once its file is.

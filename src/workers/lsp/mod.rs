@@ -31,12 +31,12 @@ pub use install::install_plan;
 pub use install::{install_plan_of, install_plans, installable, Plan, ARCHIVE};
 #[cfg(test)]
 pub use install::PlanStep;
-pub use known::{known_for, release_bin_dirs, Beside, BESIDE};
+pub use known::{known_for, Beside, BESIDE};
 pub use known::{by_name, candidates, every, Known};
 use known::{also_of, Found};
 #[cfg(test)]
 pub use registry::environment_of;
-pub use registry::{choices, here, picked, Pick, Registry};
+pub use registry::{choices, here, picked, Pick, Registry, REST};
 pub use relay::{relay, RELAY};
 use parse::*;
 use registry::*;
@@ -3587,7 +3587,8 @@ while True:
 
     /// What does not parse in a file is told of though the rest of the answer
     /// about it never came.
-    /// Vue's server asks TypeScript's by way of us, and is told what that said.
+    /// Vue's server asks TypeScript's by way of us, and is told what that said,
+    /// or that it is gone.
     #[test]
     fn what_vue_asks_of_typescript_is_answered() {
         const BOTH: &str = r#"
@@ -3597,6 +3598,7 @@ while True:
         uri = params['textDocument']['uri']
         send({'method': 'tsserver/request', 'params': [[7, '_vue:projectInfo', {'file': 'a'}]]})
     elif method == 'workspace/executeCommand':
+        if sys.argv[1] == 'dying': sys.exit(1)
         send({'id': id, 'result': {'body': params['arguments']}})
     elif method == 'tsserver/response':
         send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': [{'range': ranged(0, 0, 1), 'message': json.dumps(params)}]}})
@@ -3606,13 +3608,20 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = crate::testing::temp_root().join("murci-lsp-vue");
+        for (typescript, said) in [("typescript", r#"[[7, ["_vue:projectInfo", {"file": "a"}]]]"#), ("dying", "[[7, null]]")] {
+            assert_eq!(told_to_vue(&answering(BOTH), typescript).as_deref(), Some(said), "{typescript}");
+        }
+    }
+
+    /// What Vue's server is told of its question, with these for servers.
+    fn told_to_vue(script_text: &str, mode: &str) -> Option<String> {
+        let dir = crate::testing::temp_root().join(format!("murci-lsp-vue-{mode}"));
         std::fs::create_dir_all(&dir).expect("a folder");
         let script = dir.join("server.py");
-        std::fs::write(&script, answering(BOTH)).expect("a script");
+        std::fs::write(&script, script_text).expect("a script");
         let (vue, typescript) = ("vue-language-server", "typescript-language-server");
         let mut config = said(Language::Vue, vue, &[&script.to_string_lossy(), "vue"]);
-        config.servers.extend(said(Language::Vue, typescript, &[&script.to_string_lossy(), "typescript"]).servers);
+        config.servers.extend(said(Language::Vue, typescript, &[&script.to_string_lossy(), mode]).servers);
         config.chosen.insert("vue".into(), vec![vue.into(), typescript.into()]);
         let (tx, rx) = crossbeam_channel::unbounded();
         let handle = spawn(tx);
@@ -3626,8 +3635,8 @@ while True:
             Action::Diagnostics { items, .. } => items.first().map(|item| item.message.clone()),
             _ => None,
         });
-        assert_eq!(said.as_deref(), Some(r#"[[7, ["_vue:projectInfo", {"file": "a"}]]]"#));
         handle.shutdown();
+        said
     }
 
     #[test]

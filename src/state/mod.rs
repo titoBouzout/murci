@@ -4149,6 +4149,11 @@ impl AppState {
                 let shown: Vec<DocId> = self.shown_told.keys().copied().collect();
                 for doc in shown {
                     self.project_again(doc, w);
+                    // What it is in may have been opened there.
+                    let document = self.docs.get(doc).filter(|document| !document.lsp_open());
+                    if document.is_some_and(|document| self.servers_of(document).iter().any(|by| matches!(self.lsp_status(by), LspStatus::Failed(_)))) {
+                        self.announce_if_shown(doc, w);
+                    }
                 }
                 w.lsp.returned();
             }

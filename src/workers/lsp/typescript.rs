@@ -2,6 +2,7 @@
 //! is a native `tsc`, and `tsc --lsp` is the server.
 
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// The first release whose own server is used: the one before it had no way to
@@ -64,11 +65,13 @@ pub(super) fn takes_vue(command: &str) -> bool {
     matches!(command, "typescript-language-server" | "vtsls")
 }
 
-/// Whether Vue is among what a project depends on.
+/// Whether Vue is among what a project depends on: by its manifest, or by what
+/// is installed there where the manifests are those of its packages.
 pub(super) fn uses_vue(root: &Path) -> bool {
     let package = std::fs::read(root.join("package.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let depends = |on: &str| ["dependencies", "devDependencies"].iter().any(|kind| package.as_ref().is_some_and(|package| package[kind].get(on).is_some()));
-    depends("vue") || depends("nuxt")
+    let installed = || [root.join("node_modules"), root.join("node_modules").join(".pnpm").join("node_modules")].iter().any(|dir| dir.join("vue").is_dir());
+    depends("vue") || depends("nuxt") || installed()
 }
 
 /// The package Vue's server is in, whoever installed it. npm leaves a link to
@@ -101,7 +104,7 @@ pub(super) fn placed(mut options: Value, command: &str, root: Option<&Path>, ser
         let ours = || servers.map(|servers| if cfg!(windows) { servers.to_path_buf() } else { servers.join("lib") });
         theirs.or_else(ours).map(|dir| package_under(&dir).to_string_lossy().into_owned())
     });
-    // Only this one takes it here; the others have a setting of their own.
+    // Only this one takes it here; the other has a setting: see `settings`.
     if let Some(vue) = vue.filter(|_| command == "typescript-language-server") {
         if options.is_null() {
             options = json!({});
@@ -109,10 +112,31 @@ pub(super) fn placed(mut options: Value, command: &str, root: Option<&Path>, ser
         if let Some(options) = options.as_object_mut()
             && let Some(plugins) = options.entry("plugins").or_insert_with(|| json!([])).as_array_mut()
         {
-            plugins.push(json!({ "name": "@vue/typescript-plugin", "location": vue, "languages": ["vue"] }));
+            plugins.push(plugin(vue));
         }
     }
     options
+}
+
+/// What of Vue's server TypeScript's has in itself.
+fn plugin(vue: &Path) -> Value {
+    json!({ "name": "@vue/typescript-plugin", "location": vue, "languages": ["vue"], "configNamespace": "typescript" })
+}
+
+/// What a server is configured with, and that of Vue for the one that is told it there.
+pub(super) fn settings<'a>(said: Option<&'a Value>, command: &str, vue: Option<&Path>) -> Option<Cow<'a, Value>> {
+    let Some(vue) = vue.filter(|_| command == "vtsls") else { return said.map(Cow::Borrowed) };
+    let mut settings = said.cloned().unwrap_or_else(|| json!({}));
+    let mut at = &mut settings;
+    for part in ["vtsls", "tsserver", "globalPlugins"] {
+        // Written as something else by hand, it is theirs as it is.
+        let Some(fields) = at.as_object_mut() else { return Some(Cow::Owned(settings)) };
+        at = fields.entry(part).or_insert_with(|| if part == "globalPlugins" { json!([]) } else { json!({}) });
+    }
+    if let Some(plugins) = at.as_array_mut() {
+        plugins.push(plugin(vue));
+    }
+    Some(Cow::Owned(settings))
 }
 
 fn package_under(dir: &Path) -> PathBuf {
@@ -227,6 +251,12 @@ mod tests {
 
         std::fs::write(project.join(MANIFEST), r#"{ "devDependencies": { "vue": "^3" } }"#).expect("a manifest");
         assert!(uses_vue(&project) && !uses_vue(&root));
+
+        let plugins = |said: Option<Value>, command: &str| settings(said.as_ref(), command, Some(vue)).map(|said| said["vtsls"]["tsserver"]["globalPlugins"].clone());
+        assert_eq!(plugins(None, "vtsls").expect("told")[0]["name"], "@vue/typescript-plugin");
+        let own = json!({ "vtsls": { "tsserver": { "globalPlugins": [{ "name": "mine" }] } } });
+        assert_eq!(plugins(Some(own), "vtsls").expect("told").as_array().map(Vec::len), Some(2));
+        assert!(plugins(None, "gopls").is_none());
     }
 
     #[test]
