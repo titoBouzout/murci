@@ -16,18 +16,28 @@ use crate::state::document::{Change, Diagnostic};
 use crate::syntax::Language;
 
 mod install;
+mod known;
 mod parse;
 mod python;
 mod registry;
+mod relay;
 mod sweep;
 mod supervisor;
 mod transport;
 pub mod typescript;
 
-pub use install::{install_plans, installable, Plan, ARCHIVE};
+#[cfg(test)]
+pub use install::install_plan;
+pub use install::{install_plan_of, install_plans, installable, Plan, ARCHIVE};
 #[cfg(test)]
 pub use install::PlanStep;
-pub use registry::{known_for, release_bin_dirs, Beside, Registry, BESIDE};
+pub use known::{known_for, release_bin_dirs, Beside, BESIDE};
+pub use known::{by_name, candidates, every, Known};
+use known::{also_of, Found};
+#[cfg(test)]
+pub use registry::environment_of;
+pub use registry::{choices, here, picked, Pick, Registry};
+pub use relay::{relay, RELAY};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -1045,6 +1055,11 @@ pub enum Said {
     Lenses { request: u64, about: PathBuf, items: Vec<Value> },
     /// One of those, whole, or nothing where it would not say.
     Filled { request: u64, index: usize, item: Option<Value> },
+    /// Vue's asks something of TypeScript's: under what, which command and with
+    /// what.
+    ForTypescript([Value; 3]),
+    /// What TypeScript's said to that, or nothing.
+    FromTypescript { id: Value, answer: Value },
     /// What the names in a whole file are, which is more than was asked for.
     Painted(Painted),
     /// And that it is not so any more.
@@ -3572,6 +3587,49 @@ while True:
 
     /// What does not parse in a file is told of though the rest of the answer
     /// about it never came.
+    /// Vue's server asks TypeScript's by way of us, and is told what that said.
+    #[test]
+    fn what_vue_asks_of_typescript_is_answered() {
+        const BOTH: &str = r#"
+    if method == 'initialize':
+        send({'id': id, 'result': {'capabilities': {'textDocumentSync': 2, 'executeCommandProvider': {'commands': ['typescript.tsserverRequest']}}}})
+    elif method == 'textDocument/didOpen' and sys.argv[1] == 'vue':
+        uri = params['textDocument']['uri']
+        send({'method': 'tsserver/request', 'params': [[7, '_vue:projectInfo', {'file': 'a'}]]})
+    elif method == 'workspace/executeCommand':
+        send({'id': id, 'result': {'body': params['arguments']}})
+    elif method == 'tsserver/response':
+        send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'diagnostics': [{'range': ranged(0, 0, 1), 'message': json.dumps(params)}]}})
+    elif method == 'shutdown':
+        send({'id': id, 'result': None})
+"#;
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = crate::testing::temp_root().join("murci-lsp-vue");
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let script = dir.join("server.py");
+        std::fs::write(&script, answering(BOTH)).expect("a script");
+        let (vue, typescript) = ("vue-language-server", "typescript-language-server");
+        let mut config = said(Language::Vue, vue, &[&script.to_string_lossy(), "vue"]);
+        config.servers.extend(said(Language::Vue, typescript, &[&script.to_string_lossy(), "typescript"]).servers);
+        config.chosen.insert("vue".into(), vec![vue.into(), typescript.into()]);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        tell(&handle, config);
+        // Either may be there first.
+        for server in [vue, typescript] {
+            handle.did_open((server.into(), None), dir.join("a.vue"), Language::Vue, 1, Rope::from_str("a\n"));
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let said = std::iter::from_fn(|| rx.recv_deadline(until).ok()).find_map(|action| match action {
+            Action::Diagnostics { items, .. } => items.first().map(|item| item.message.clone()),
+            _ => None,
+        });
+        assert_eq!(said.as_deref(), Some(r#"[[7, ["_vue:projectInfo", {"file": "a"}]]]"#));
+        handle.shutdown();
+    }
+
     #[test]
     fn a_file_half_checked_keeps_the_half() {
         const HALVES: &str = r#"

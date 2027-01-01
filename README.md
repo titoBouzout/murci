@@ -306,8 +306,9 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_USER_DIR` | the whole user folder; otherwise `user/` beside the binary, and the platform's config folder only when that cannot be written to |
 | `MURCI_KEYMAP` | the keymap file, overriding the one in the user folder |
 | `MURCI_SERVERS_DIR` | where language servers and LanguageTool are installed; otherwise `servers/` beside the binary |
+| `MURCI_DOWNLOADS` | the language servers `make downloads` installs and greets, by name; otherwise all this machine can install, but for the biggest |
 | `MURCI_IPC_DIR` | where the socket that hands a launch to a running editor lives; otherwise `run/` beside the binary, or a folder of the login session where that path is too long for a socket |
-| `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building — `make syntaxes` sets it; a build without it uses the committed ones |
+| `MURCI_SYNTAXES_FETCH` | ask upstream for the syntax definitions while building: `1` for all, or `sublime`, `bat` or `sources` for those of one — `make syntaxes` sets it; a build without it uses the committed ones |
 | `MURCI_SYNTAXES_SOURCE` | where `build.rs` fetches Sublime's definitions from |
 | `MURCI_CORPUS` | narrow a conformance run to one folder — `make corpus LANG=Java` sets it |
 | `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |

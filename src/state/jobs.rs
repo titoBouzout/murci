@@ -1,6 +1,8 @@
 //! Work that reports into a tab: installing a server, fetching syntaxes.
 
 use super::*;
+use crate::workers::lsp::Pick;
+use std::collections::BTreeMap;
 
 /// An install under way with no tab to report into: what one that fails is
 /// told with.
@@ -255,18 +257,20 @@ impl AppState {
         self.request_highlight(id, w);
     }
 
+    /// The language whose servers a view is about: of the code the caret is in,
+    /// or of the *file*, which is not always the view the keyboard is in. A list
+    /// of servers already on screen is a composed document with no file behind
+    /// it: the same fallback the status line reports through, `reported_doc_id`.
+    pub fn language_served(&self, view: TabId) -> Option<Language> {
+        let block = self.block_under(view).map(|(block, _)| block.language);
+        block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.spoken()))
+    }
+
     /// The command: install the server this view's file is missing. Asked for by
     /// name where none is missing, it may be another one that is wanted, so
     /// that shows the ones there are to pick from.
     pub(super) fn offer_install(&mut self, view: TabId, w: &Workers) {
-        // The language of the *file*, which is not always the view the
-        // keyboard is in: a list of servers already on screen is a composed
-        // document with no file behind it. The same fallback the status line
-        // reports through — see `reported_doc_id`.
-        let block = self.block_under(view).map(|(block, _)| block.language);
-        let Some(language) = block.or_else(|| self.served_doc(view).and_then(|d| self.docs.get(d)).map(|d| d.spoken())) else {
-            return;
-        };
+        let Some(language) = self.language_served(view) else { return };
         let missing = self.served(view).into_iter().map(|by| self.lsp_status(&by)).find(|status| matches!(status, LspStatus::NotInstalled { .. }));
         match missing {
             Some(LspStatus::NotInstalled { offer, .. }) => self.install_server(language, offer.as_deref(), w),
@@ -286,6 +290,38 @@ impl AppState {
         match crate::workers::lsp::install_plans(language, &self.external).into_iter().find(offered) {
             Some(plan) => self.start_install(language, plan, w),
             None => self.show_servers(language, None, w),
+        }
+    }
+
+    /// Use a server for a language, or what else was picked, and say so in
+    /// `lsp.json`. One that is not installed is offered, in the tab that says
+    /// what that runs.
+    pub(super) fn pick_language_server(&mut self, language: Language, pick: &Pick, missing: bool, w: &Workers) {
+        self.win_mut().palette = None;
+        self.use_servers(crate::workers::lsp::picked(&self.lsp_settings, language, pick), w);
+        if let Pick::Server(name) = pick
+            && missing
+        {
+            self.servers_tab(language, None, Some(name), w);
+        }
+    }
+
+    fn use_servers(&mut self, chosen: BTreeMap<String, Vec<String>>, w: &Workers) {
+        if chosen != self.lsp_settings.chosen {
+            self.set_lsp_settings(crate::user::lsp::Lsp { chosen, ..(*self.lsp_settings).clone() }, w);
+            self.user_file_touched(crate::user::UserFile::Lsp);
+        }
+    }
+
+    /// Have what was just installed be what is used, where it would not be by
+    /// itself: another that Murci likes better may be there.
+    fn use_installed(&mut self, language: Language, name: &str, w: &Workers) {
+        let would = match self.lsp_settings.chosen_for(language) {
+            Some(names) => names.iter().any(|other| other == name),
+            None => self.servers.runs_first(language, name),
+        };
+        if !would {
+            self.use_servers(crate::workers::lsp::picked(&self.lsp_settings, language, &Pick::Server(name.to_string())), w);
         }
     }
 
@@ -322,12 +358,21 @@ impl AppState {
     /// installs each, with the shelf above to run one — or, after an install
     /// that `failed`, why it did, what it printed, and the way to try again.
     pub(super) fn show_servers(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, w: &Workers) {
-        let servers: Vec<_> = crate::workers::lsp::known_for(language).collect();
+        self.servers_tab(language, failed, None, w);
+    }
+
+    /// The same, with the one that is `wanted` picked of them.
+    fn servers_tab(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, wanted: Option<&str>, w: &Workers) {
+        let named = self.lsp_settings.chosen_for(language).into_iter().flatten().filter_map(|name| crate::workers::lsp::by_name(name));
+        let mut servers: Vec<_> = crate::workers::lsp::known_for(language).collect();
+        servers.extend(named.filter(|known| !crate::workers::lsp::known_for(language).any(|other| other.command == known.command)));
         if servers.is_empty() {
             self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
-        let plans = crate::workers::lsp::install_plans(language, &self.external);
+        let mut plans = self.offered_installs(language);
+        // The first is the one picked.
+        plans.sort_by_key(|plan| wanted != Some(plan.command.as_str()));
         let served = self.lsp.iter().any(|(by, status)| matches!(status, LspStatus::Running(_)) && self.servers.languages(&by.0).any(|of| of == language));
         let title = match served {
             true => format!("Language servers for {}", language.name()),
@@ -434,7 +479,7 @@ impl AppState {
         let offer = plan.is_some() && !running && outcome != Some(true);
         let mut buttons = Vec::new();
         // Which server to install, when there is more than one to pick from.
-        let choices = crate::workers::lsp::install_plans(language, &self.external);
+        let choices = self.offered_installs(language);
         if offer && choices.len() > 1 {
             for (index, choice) in choices.iter().enumerate() {
                 let picked = plan.as_ref().is_some_and(|plan| plan.command == choice.command);
@@ -481,7 +526,7 @@ impl AppState {
         if self.installing(language) {
             return;
         }
-        let Some(plan) = crate::workers::lsp::install_plans(language, &self.external).into_iter().nth(index) else {
+        let Some(plan) = self.offered_installs(language).into_iter().nth(index) else {
             return;
         };
         let shelf = self.install_shelf(language, Some(plan), None);
@@ -496,13 +541,37 @@ impl AppState {
     /// installing TypeScript's too — a second run into the same folder at once
     /// is two package managers writing over each other.
     pub fn installing(&self, language: Language) -> bool {
-        use crate::workers::lsp::installable;
+        use crate::workers::lsp::candidates;
         self.running_jobs.iter().any(|job| match job {
-            shelf::Job::Server(other) => {
-                installable(*other).any(|a| installable(language).any(|b| a.install == b.install))
-            }
+            shelf::Job::Server(other) => match self.install_of(*other) {
+                Some(plan) => plan.languages().contains(&language),
+                // Its tab was closed: whatever it may be of.
+                None => other == &language || candidates(*other).iter().any(|a| !a.install.is_empty() && candidates(language).iter().any(|b| a.install == b.install)),
+            },
             _ => false,
         })
+    }
+
+    /// The install offered or run for a language.
+    fn install_of(&self, language: Language) -> Option<&crate::workers::lsp::Plan> {
+        let shown = self.job_view(shelf::Job::Server(language)).and_then(|view| self.shelves.get(&view)).and_then(|shelf| shelf.plan());
+        shown.or_else(|| self.untabbed_installs.get(&language).map(|install| &install.plan))
+    }
+
+    /// What can be installed for a language: its main servers, those the user
+    /// names for it, and those that a project is set up for and misses.
+    fn offered_installs(&self, language: Language) -> Vec<crate::workers::lsp::Plan> {
+        let missing = |name: &str| self.lsp.iter().any(|(by, status)| matches!(status, LspStatus::NotInstalled { .. }) && *by.0 == *name);
+        let is_main = |name: &str| crate::workers::lsp::candidates(language).iter().any(|known| known.command == name);
+        let plans = crate::workers::lsp::install_plans(language, &self.external);
+        let named = self.lsp_settings.chosen_for(language).map_or(&[][..], Vec::as_slice);
+        let mut offered: Vec<_> = plans.into_iter().filter(|plan| is_main(&plan.command) || missing(&plan.command)).collect();
+        for plan in named.iter().filter_map(|name| crate::workers::lsp::install_plan_of(name, &self.external)) {
+            if !offered.iter().any(|other| other.command == plan.command) {
+                offered.push(plan);
+            }
+        }
+        offered
     }
 
     /// Run what the shelf on this view is offering.
@@ -551,6 +620,7 @@ impl AppState {
     /// One that failed with no tab gets it now, unless the user stopped it.
     pub(super) fn install_finished(&mut self, language: Language, ok: bool, stopped: bool, detail: &str, w: &Workers) {
         self.running_jobs.remove(&shelf::Job::Server(language));
+        let plan = self.install_of(language).cloned();
         let untabbed = self.untabbed_installs.remove(&language);
         let note = if ok {
             "\ndone — starting the server".to_string()
@@ -558,11 +628,6 @@ impl AppState {
             format!("\nfailed: {detail}")
         };
         self.append_to_job(shelf::Job::Server(language), &note, w);
-        let view = self.job_view(shelf::Job::Server(language));
-        let plan = view
-            .and_then(|view| self.shelves.get(&view))
-            .and_then(|s| s.plan().cloned())
-            .or_else(|| untabbed.as_ref().map(|install| install.plan.clone()));
         let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
         // Every offer this install answered: the one it was run from, and any
         // for a language the same server serves, which waited on it.
@@ -583,6 +648,9 @@ impl AppState {
                 self.show_servers(language, Some((install, detail)), w);
             }
             return;
+        }
+        if let Some(plan) = &plan {
+            self.use_installed(language, &plan.command, w);
         }
         // Announce every open document the new server answers for again —
         // every language it serves, not only the one it was installed from:

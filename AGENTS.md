@@ -493,6 +493,11 @@ answers, and every colour function, are measured from Sublime
   UI drawn in a code colour names a scope in `user::color_scheme::NAMED`; a
   new thing drawn in the editing area takes a Sublime global, never a
   `colors.json` entry.
+- **A syntax that neither Sublime nor `bat` has**: a row in
+  `src/syntax/sources.json` with its repository, files and licence, which must be
+  permissive, then `MURCI_SYNTAXES_FETCH=sources cargo build`. Only what is already
+  in Sublime's format, and only once tried on real files. What is wrong in it is a row
+  in `src/syntax/untangle.rs`.
 - **A language**: usually nothing; definitions are found by extension or first
   line, and comment/indent rules come from `.tmPreferences`
   (`Syntaxes::rules_for`). A row in `src/syntax/language.rs` is
@@ -502,10 +507,13 @@ answers, and every colour function, are measured from Sublime
 - **What a language's project is**: a server is rooted at the project its file
   is in, never at the sidebar's folder, which may hold several. A language's
   marks are its row in `tiers` in `src/workers/project.rs`.
-- **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
-  installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
-  globally or as root. `use` in `lsp.json` says which
-  a language has, and `servers` there where one is that we do not know.
+- **An LSP server**: a row in `candidates` in `src/workers/lsp/known.rs`, best first,
+  written from what the server says of itself, installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
+  globally or as root, and a Python one in an environment of its own. One never run
+  by us says "Not tried". One that is only ever for who names it (a speller) is in
+  `ON_REQUEST`. `use` in `lsp.json` says which a language has, which "Choose Language
+  Servers" and the settings page write (`lsp::picked`), and `servers` there where one
+  is that we do not know.
 - **A linter, or what else stands beside a language's server**: a row in `BESIDE`
   there, with the files that say a project uses it. A file has several servers
   (`Document::servers`), each a `Key`, and whatever is kept of one is kept by it.

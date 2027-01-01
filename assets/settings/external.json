@@ -20,6 +20,156 @@
   // Address of the Java server: a .tar.gz. One that needs a newer Java than yours does not start.
   "jdtls": "https://download.eclipse.org/jdtls/milestones/1.61.0/jdt-language-server-1.61.0-202609031315.tar.gz",
 
+  // Address of the Lua server emmylua_ls. {platform} is the end of its name for this computer.
+  "emmylua": "https://github.com/EmmyLuaLs/emmylua-analyzer-rust/releases/latest/download/emmylua_ls-{platform}",
+
+  // Address of the Markdown server markdown-oxide. {platform} is the end of its name for this computer.
+  "markdown_oxide": "https://github.com/Feel-ix-343/markdown-oxide/releases/download/v0.25.12/markdown-oxide-v0.25.12-{platform}",
+
+  // Address of the HTML server superhtml. {platform} is the end of its name for this computer.
+  "superhtml": "https://github.com/kristoff-it/superhtml/releases/latest/download/{platform}",
+
+  // Address of the XML server. {platform} is the end of its name for this computer.
+  "lemminx": "https://github.com/redhat-developer/vscode-xml/releases/latest/download/lemminx-{platform}",
+
+  // Address of the CMake server neocmakelsp. {platform} is the end of its name for this computer.
+  "neocmakelsp": "https://github.com/neocmakelsp/neocmakelsp/releases/latest/download/neocmakelsp-{platform}",
+
+  // Address of the Zig server. {platform} is the end of its name for this computer.
+  "zls": "https://github.com/zigtools/zls/releases/latest/download/zls-{platform}",
+
+  // Address of the D server. {platform} is the end of its name for this computer.
+  "serve_d": "https://github.com/Pure-D/serve-d/releases/download/v0.9.1/serve-d_0.9.1-{platform}",
+
+  // Address of the Odin server. {platform} is the end of its name for this computer.
+  "ols": "https://github.com/DanielGavin/ols/releases/latest/download/ols-{platform}",
+
+  // Address of the Nim server. {platform} is the end of its name for this computer.
+  "nimlangserver": "https://github.com/nim-lang/langserver/releases/latest/download/nimlangserver-{platform}",
+
+  // Address of the Crystal server. {platform} is the end of its name for this computer.
+  "crystalline": "https://github.com/elbywan/crystalline/releases/latest/download/crystalline_{platform}",
+
+  // Address of the Kotlin server kotlin-language-server. {platform} is the end of its name for this computer.
+  "kotlin_language_server": "https://github.com/fwcd/kotlin-language-server/releases/latest/download/{platform}",
+
+  // Address of the Clojure server. {platform} is the end of its name for this computer.
+  "clojure_lsp": "https://github.com/clojure-lsp/clojure-lsp/releases/latest/download/clojure-lsp-native-{platform}",
+
+  // Address of the Luau server. {platform} is the end of its name for this computer.
+  "luau_lsp": "https://github.com/JohnnyMorganz/luau-lsp/releases/latest/download/luau-lsp-{platform}",
+
+  // Address of the Elixir server expert. {platform} is the end of its name for this computer.
+  "expert": "https://github.com/expert-lsp/expert/releases/latest/download/expert_{platform}",
+
+  // Address of the Elixir server elixir-ls.
+  "elixir_ls": "https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip",
+
+  // Address of the Erlang server. The version of OTP it is for is in {platform}.
+  "elp": "https://github.com/WhatsApp/erlang-language-platform/releases/latest/download/elp-{platform}",
+
+  // Address of the Dhall server. {platform} is the end of its name for this computer.
+  "dhall_lsp_server": "https://github.com/dhall-lang/dhall-haskell/releases/download/1.42.2/dhall-lsp-server-1.1.4-{platform}",
+
+  // Address of the Standard ML server. {platform} is the end of its name for this computer.
+  "millet": "https://github.com/azdavis/millet/releases/latest/download/millet-ls-{platform}",
+
+  // Address of the PowerShell server. {platform} is the end of its name for this computer.
+  "powershell_editor_services": "https://github.com/PowerShell/PowerShellEditorServices/releases/latest/download/PowerShellEditorServices{platform}",
+
+  // Address of the Helm server. {platform} is the end of its name for this computer.
+  "helm_ls": "https://github.com/mrjosh/helm-ls/releases/latest/download/helm_ls_{platform}",
+
+  // Address of the Bicep server. {platform} is the end of its name for this computer.
+  "bicep_langserver": "https://github.com/Azure/bicep/releases/latest/download/bicep-langserver{platform}",
+
+  // Address of the Pkl server.
+  "pkl_lsp": "https://github.com/apple/pkl-lsp/releases/download/0.10.0/pkl-lsp-0.10.0.jar",
+
+  // Address of the KDL server. {platform} is the end of its name for this computer.
+  "kdl_lsp": "https://github.com/kdl-org/kdl-rs/releases/download/v6.3.3/kdl-lsp-{platform}",
+
+  // Address of the Devicetree server dts-lsp. {platform} is the end of its name for this computer.
+  "dts_lsp": "https://github.com/igor-prusov/dts-lsp/releases/download/0.1.7/dts-lsp-0.1.7-{platform}",
+
+  // Address of the Dockerfile server of Docker. {exe} is .exe on Windows. {platform} is the end of its name for this computer.
+  "docker_language_server": "https://github.com/docker/docker-language-server/releases/download/v0.20.2/docker-language-server-{platform}-v0.20.2{exe}",
+
+  // Address of the Terraform server. {platform} is the end of its name for this computer.
+  "terraform_ls": "https://releases.hashicorp.com/terraform-ls/0.39.1/terraform-ls_0.39.1_{platform}",
+
+  // Address of the OpenTofu server. {platform} is the end of its name for this computer.
+  "tofu_ls": "https://github.com/opentofu/tofu-ls/releases/latest/download/tofu-ls_{platform}",
+
+  // Address of the Puppet server. {platform} is the end of its name for this computer.
+  "puppet_languageserver": "https://github.com/puppetlabs/puppet-editor-services/releases/download/v2.0.4/puppet_editor_services_v2.0.4{platform}",
+
+  // Address of the Jsonnet server. {platform} is the end of its name for this computer.
+  "jsonnet_language_server": "https://github.com/grafana/jsonnet-language-server/releases/download/v0.18.0/jsonnet-language-server_0.18.0_{platform}",
+
+  // Address of the Rego server. {platform} is the end of its name for this computer.
+  "regal": "https://github.com/open-policy-agent/regal/releases/latest/download/regal_{platform}",
+
+  // Address of the Protocol Buffer server protols. {platform} is the end of its name for this computer.
+  "protols": "https://github.com/coder3101/protols/releases/latest/download/protols-{platform}",
+
+  // Address of the Smithy server. {platform} is the end of its name for this computer.
+  "smithy_language_server": "https://github.com/smithy-lang/smithy-language-server/releases/latest/download/smithy-language-server-{platform}",
+
+  // Address of the LaTeX server. {platform} is the end of its name for this computer.
+  "texlab": "https://github.com/latex-lsp/texlab/releases/latest/download/texlab-{platform}",
+
+  // Address of the Typst server. {platform} is the end of its name for this computer.
+  "tinymist": "https://github.com/Myriad-Dreamin/tinymist/releases/latest/download/tinymist-{platform}",
+
+  // Address of the GLSL server. {platform} is the end of its name for this computer.
+  "glsl_analyzer": "https://github.com/nolanderc/glsl_analyzer/releases/latest/download/{platform}",
+
+  // Address of the HLSL server. {platform} is the end of its name for this computer.
+  "shader_language_server": "https://github.com/antaalt/shader-sense/releases/latest/download/shader-language-server-{platform}",
+
+  // Address of the WGSL server. {platform} is the end of its name for this computer.
+  "wgsl_analyzer": "https://github.com/wgsl-analyzer/wgsl-analyzer/releases/latest/download/wgsl-analyzer-{platform}",
+
+  // Address of the Slint server. {platform} is the end of its name for this computer.
+  "slint_lsp": "https://github.com/slint-ui/slint/releases/latest/download/slint-lsp-{platform}",
+
+  // Address of the Verilog server of Verible. {platform} is the end of its name for this computer.
+  "verible": "https://github.com/chipsalliance/verible/releases/download/v0.0-4318-g18044dc8/verible-v0.0-4318-g18044dc8-{platform}",
+
+  // Address of the Verilog server slang-server. {platform} is the end of its name for this computer.
+  "slang_server": "https://github.com/hudson-trading/slang-server/releases/latest/download/slang-server-{platform}",
+
+  // Address of the SystemVerilog linter svls. {platform} is the end of its name for this computer.
+  "svls": "https://github.com/dalance/svls/releases/download/v0.2.14/svls-v0.2.14-{platform}",
+
+  // Address of the VHDL server. {platform} is the end of its name for this computer.
+  "vhdl_ls": "https://github.com/VHDL-LS/rust_hdl/releases/latest/download/vhdl_ls-{platform}",
+
+  // Address of the Ada server. {platform} is the end of its name for this computer.
+  "ada_language_server": "https://github.com/AdaCore/ada_language_server/releases/download/2027.0.202610121/als-2027.0.202610121-{platform}",
+
+  // Address of the Assembly server. {platform} is the end of its name for this computer.
+  "asm_lsp": "https://github.com/bergercookie/asm-lsp/releases/latest/download/asm-lsp-{platform}",
+
+  // Address of the Starlark server starpls. {platform} is the end of its name for this computer.
+  "starpls": "https://github.com/withered-magic/starpls/releases/latest/download/starpls-{platform}",
+
+  // Address of the Bazel server bazel-lsp. {platform} is the end of its name for this computer.
+  "bazel_lsp": "https://github.com/cameron-martin/bazel-lsp/releases/download/v0.6.4/bazel-lsp-0.6.4-{platform}",
+
+  // Address of the spell checker typos. {platform} is the end of its name for this computer.
+  "typos_lsp": "https://github.com/tekumara/typos-lsp/releases/download/v0.1.59/typos-lsp-v0.1.59-{platform}",
+
+  // Address of the grammar checker Harper. {platform} is the end of its name for this computer.
+  "harper_ls": "https://github.com/Automattic/harper/releases/latest/download/harper-ls-{platform}",
+
+  // Address of the grammar checker LTeX+. {platform} is the end of its name for this computer.
+  "ltex_ls_plus": "https://github.com/ltex-plus/ltex-ls-plus/releases/download/19.0.0/ltex-ls-plus-19.0.0-{platform}",
+
+  // Address of the server of golangci-lint. {platform} is the end of its name for this computer.
+  "golangci_lint_langserver": "https://github.com/nametake/golangci-lint-langserver/releases/latest/download/golangci-lint-langserver_{platform}",
+
   // npm package of the Python server pyright. A version goes after an @: pyright@1.1.400.
   "pyright": "pyright",
 
@@ -87,5 +237,152 @@
   "bash_language_server": "bash-language-server",
 
   // npm package of the YAML server.
-  "yaml_language_server": "yaml-language-server"
+  "yaml_language_server": "yaml-language-server",
+
+  // npm package of the JavaScript checker Flow.
+  "flow": "flow-bin",
+
+  // npm package of the Vue server.
+  "vue": "@vue/language-server",
+
+  // npm package of the Svelte server.
+  "svelte": "svelte-language-server",
+
+  // npm package of the Astro server.
+  "astro": "@astrojs/language-server",
+
+  // npm package of the MDX server.
+  "mdx": "@mdx-js/language-server",
+
+  // npm package of the Angular server.
+  "angular": "@angular/language-server",
+
+  // npm package of the Ember server.
+  "ember": "@ember-tooling/ember-language-server",
+
+  // npm package of the Shopify program, which has the Liquid server.
+  "shopify": "@shopify/cli",
+
+  // npm package of the Twig server.
+  "twiggy": "twiggy-language-server",
+
+  // npm package of the ERB server.
+  "herb": "@herb-tools/language-server",
+
+  // npm package of the SCSS server some-sass.
+  "some_sass": "some-sass-language-server",
+
+  // npm package of the PHP server of DEVSENSE.
+  "devsense_php": "devsense-php-ls",
+
+  // npm package of the Perl server.
+  "perlnavigator": "perlnavigator-server",
+
+  // npm package of the Elm server.
+  "elm_language_server": "@elm-tooling/elm-language-server",
+
+  // npm package of the PureScript server.
+  "purescript_language_server": "purescript-language-server",
+
+  // npm package of the ReScript server.
+  "rescript_language_server": "@rescript/language-server",
+
+  // npm package of the fish server.
+  "fish_lsp": "fish-lsp",
+
+  // npm package of the VimL server.
+  "vim_language_server": "vim-language-server",
+
+  // npm package of the AWK server.
+  "awk_language_server": "awk-language-server",
+
+  // npm package of the BitBake server.
+  "bitbake_language_server": "language-server-bitbake",
+
+  // npm package of the Devicetree server.
+  "devicetree_language_server": "devicetree-language-server",
+
+  // npm package of the Dockerfile server docker-langserver.
+  "dockerfile_language_server": "dockerfile-language-server-nodejs",
+
+  // npm package of the PostgreSQL server.
+  "postgres_language_server": "@postgres-language-server/cli",
+
+  // npm package of the GraphQL server.
+  "graphql": "graphql-language-service-cli",
+
+  // npm package of the Protocol Buffer server buf.
+  "buf": "@bufbuild/buf",
+
+  // npm package of the Prisma server.
+  "prisma": "@prisma/language-server",
+
+  // npm package of the Gherkin server.
+  "cucumber": "@cucumber/language-server",
+
+  // npm package of the Solidity server.
+  "solidity": "@nomicfoundation/solidity-language-server",
+
+  // npm package of the Graphviz server.
+  "dot_language_server": "dot-language-server",
+
+  // npm package of the server of Stylelint.
+  "stylelint": "@stylelint/language-server",
+
+  // npm package of the Tailwind CSS server.
+  "tailwindcss": "@tailwindcss/language-server",
+
+  // npm package of the Ansible server.
+  "ansible": "@ansible/ansible-language-server",
+
+  // npm package of the linter ast-grep.
+  "ast_grep": "@ast-grep/cli",
+
+  // npm package of the Emmet server.
+  "emmet": "@olrtg/emmet-language-server",
+
+  // npm package of the spell checker CSpell.
+  "cspell": "@vlabo/cspell-lsp",
+
+  // pip package of the Python server zuban.
+  "zuban": "zuban",
+
+  // pip package of the CMake server cmake-language-server.
+  "cmake_language_server": "cmake-language-server",
+
+  // pip package of the Just server.
+  "just_lsp": "just-lsp",
+
+  // pip package of the nginx server.
+  "nginx_language_server": "nginx-language-server",
+
+  // pip package of the reStructuredText server.
+  "esbonio": "esbonio",
+
+  // pip package of the Fortran server.
+  "fortls": "fortls",
+
+  // pip package of the Robot Framework server.
+  "robotcode": "robotcode[languageserver]",
+
+  // pip package of the Markdown linter rumdl.
+  "rumdl": "rumdl",
+
+  // pip package of the linter Semgrep.
+  "semgrep": "semgrep",
+
+  // gem of the Ruby server Steep.
+  "steep": "steep",
+
+  // gem of the Ruby linter RuboCop.
+  "rubocop": "rubocop",
+
+  // dotnet tool of the C# server roslyn-language-server.
+  "roslyn": "roslyn-language-server",
+
+  // dotnet tool of the F# server.
+  "fsautocomplete": "fsautocomplete",
+
+  // Go module of the SQL server sqls.
+  "sqls": "github.com/sqls-server/sqls@latest"
 }

@@ -739,6 +739,8 @@ pub enum Command {
     /// is missing, or none can be installed from here, a tab lists the ones
     /// there are.
     InstallLanguageServer,
+    /// Pick which language servers what is being edited has, of those there are.
+    ChooseLanguageServers,
     /// On an install offer, pick the server at this place in its list as the
     /// one Install runs.
     PickServer(usize),
@@ -1281,6 +1283,7 @@ impl Command {
                 "Install Language Server".into(),
                 Command::InstallLanguageServer,
             ),
+            ("Choose Language Servers…".into(), Command::ChooseLanguageServers),
             ("Restart Language Server".into(), Command::RestartLanguageServer),
             ("Stop Language Server".into(), Command::StopLanguageServer),
             ("Show Language Server Log".into(), Command::ShowLanguageServerLog),
@@ -2069,6 +2072,7 @@ impl Command {
             "pick_server" | "pick_language_server" => Command::PickServer(
                 usize::try_from(integer("index", 0)?).map_err(|_| "`index` must not be negative".to_string())?,
             ),
+            "choose_language_servers" => Command::ChooseLanguageServers,
             "restart_language_server" | "restart_lsp" => Command::RestartLanguageServer,
             "stop_language_server" | "stop_lsp" => Command::StopLanguageServer,
             "show_language_server_log" | "lsp_log" => Command::ShowLanguageServerLog,
@@ -3263,6 +3267,7 @@ impl Command {
                 Action::CloseCompletion
             }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
+            Command::ChooseLanguageServers => Action::OpenPalette(crate::state::palette::Kind::Servers(state.language_served(view?)?)),
             Command::PickServer(index) => Action::PickServer { view: shelved(state, tab)?, index: *index },
             Command::RestartLanguageServer
             | Command::StopLanguageServer

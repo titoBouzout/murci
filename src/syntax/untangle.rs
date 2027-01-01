@@ -8,8 +8,9 @@
 //! with a line that showed it, and the rewrite leaves the set of lines the
 //! pattern matches unchanged; `make conformance` is what says it did.
 //!
-//! And one third-party definition that asks another for a context by the name
-//! it used to have.
+//! And what a third-party definition has wrong: a context asked for by the name
+//! it used to have, an ending
+//! that is claimed by two.
 //!
 //! Kept to the editor on purpose: upstream ships the definitions as they are.
 //! Compiled into `build.rs` (`#[path]`) and into the tests, which check that
@@ -81,6 +82,20 @@ pub const UNTANGLE: &[Untangle] = &[
         was: "set: scope:source.json#array\n",
         now: "set: scope:source.json#arrays\n",
     },
+    // The one that reads which version a file is in is the one for its files.
+    Untangle { file: "KDL/KDL1.sublime-syntax", was: "[kdl,kdl1]", now: "[kdl1]" },
+    Untangle { file: "KDL/KDL2.sublime-syntax", was: "[kdl,kdl2]", now: "[kdl2]" },
+    // An ending that is mostly another language's, which is the one that has it.
+    Untangle { file: "Python/Python.sublime-syntax", was: "  - bazel\n  - bzl\n", now: "" },
+    Untangle { file: "HLSL/HLSL.sublime-syntax", was: "  - shader\n", now: "" },
+    Untangle { file: "Corvene/source.befunge.sublime-syntax", was: "- bf\n", now: "" },
+    Untangle { file: "Corvene/source.bh.sublime-syntax", was: "file_extensions:\n- bs\n", now: "" },
+    Untangle { file: "Corvene/source.kerboscript.sublime-syntax", was: "file_extensions:\n- ks\n", now: "" },
+    Untangle { file: "Corvene/source.m4.sublime-syntax", was: "- mc\n", now: "" },
+    Untangle { file: "Corvene/source.mo.sublime-syntax", was: "file_extensions:\n- mo\n", now: "" },
+    Untangle { file: "Corvene/source.red.sublime-syntax", was: "- reds\n", now: "" },
+    // Only what extends it has the context, and it is linked by itself too.
+    Untangle { file: "KDL/KDL2⁄-.sublime-syntax", was: "\ncontexts:\n", now: "\ncontexts:\n  node_els: []\n" },
 ];
 
 /// `text`, the definition at `file`, with its rows applied, and how many of
@@ -107,7 +122,7 @@ mod tests {
     fn every_untangle_row_still_finds_its_text() {
         let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes");
         let read = |file: &str| {
-            let at = ["Packages", "extra"].map(|folder| committed.join(folder).join(file));
+            let at = ["Packages", "extra", "sources"].map(|folder| committed.join(folder).join(file));
             std::fs::read_to_string(at.iter().find(|path| path.exists()).expect(file)).expect(file)
         };
         for row in UNTANGLE {

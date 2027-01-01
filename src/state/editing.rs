@@ -665,7 +665,7 @@ impl AppState {
         let Some(ended) = ended else { return };
         let Some(view) = self.views.get(&tab) else { return };
         let Some(doc) = self.docs.get(view.doc).filter(|doc| !doc.read_only && doc.linked.is_none()) else { return };
-        let is_prose = doc.commit.is_some() || matches!(doc.language, Language::PlainText | Language::Markdown);
+        let is_prose = doc.commit.is_some() || doc.language.is_prose();
         let mut edits: Vec<Edit> = Vec::new();
         for caret in view.carets().iter().rev().filter(|caret| !caret.has_selection()) {
             // Return may have indented the line it began.

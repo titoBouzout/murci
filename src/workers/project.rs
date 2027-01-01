@@ -37,7 +37,14 @@ use Mark::{Ending, Named, Saying};
 fn tiers(language: Language) -> &'static [Tier] {
     match language {
         // What is installed together is one project; without that, a package.
-        Language::JavaScript | Language::TypeScript | Language::Tsx => const {
+        Language::JavaScript
+        | Language::TypeScript
+        | Language::Tsx
+        | Language::Vue
+        | Language::Svelte
+        | Language::Astro
+        | Language::Mdx
+        | Language::Handlebars => const {
             &[
                 nearest(&[
                     Named("package-lock.json"),
@@ -67,23 +74,82 @@ fn tiers(language: Language) -> &'static [Tier] {
                 nearest(&[Named(".git")]),
             ]
         },
-        Language::C | Language::Cpp => const {
+        Language::C | Language::Cpp | Language::ObjectiveC | Language::ObjectiveCpp => const {
             &[nearest(&[Named("compile_commands.json"), Named("compile_flags.txt"), Named(".clangd")]), nearest(&[Named(".git")])]
         },
         // A module of a build has the same files the whole of it does.
-        Language::Java => const {
+        Language::Java | Language::Kotlin | Language::Groovy => const {
             &[
                 nearest(&[Named("settings.gradle"), Named("settings.gradle.kts")]),
                 Tier { marks: &[Named("pom.xml"), Named("build.gradle"), Named("build.gradle.kts")], outermost: true },
                 nearest(&[Named(".git")]),
             ]
         },
-        Language::CSharp => const { &[nearest(&[Ending(".sln"), Ending(".slnx")]), nearest(&[Named(".git")]), nearest(&[Ending(".csproj")])] },
+        Language::CSharp | Language::FSharp => const { &[nearest(&[Ending(".sln"), Ending(".slnx")]), nearest(&[Named(".git")]), nearest(&[Ending(".csproj"), Ending(".fsproj")])] },
         Language::Ruby => const { &[nearest(&[Named("Gemfile.lock"), Named("Gemfile")]), nearest(&[Named(".git")])] },
         Language::Php => const { &[nearest(&[Named("composer.json")]), nearest(&[Named(".git")])] },
         Language::Lua => const { &[nearest(&[Named(".luarc.json"), Named(".luarc.jsonc")]), nearest(&[Named(".git")])] },
         // One for a whole folder otherwise, and notes link across repositories.
         Language::Markdown => const { &[nearest(&[Named(".marksman.toml")])] },
+        Language::Cmake => const { &[nearest(&[Named("CMakePresets.json")]), nearest(&[Named(".git")])] },
+        Language::Zig => const { &[nearest(&[Named("build.zig")]), nearest(&[Named(".git")])] },
+        Language::D => const { &[nearest(&[Named("dub.json"), Named("dub.sdl")]), nearest(&[Named(".git")])] },
+        Language::Odin => const { &[nearest(&[Named("ols.json")]), nearest(&[Named(".git")])] },
+        Language::Nim => const { &[nearest(&[Ending(".nimble")]), nearest(&[Named(".git")])] },
+        Language::Crystal => const { &[nearest(&[Named("shard.yml")]), nearest(&[Named(".git")])] },
+        Language::Gleam => const { &[nearest(&[Named("gleam.toml")]), nearest(&[Named(".git")])] },
+        Language::Vala => const { &[nearest(&[Named("meson.build")]), nearest(&[Named(".git")])] },
+        Language::Pony => const { &[nearest(&[Named("corral.json")]), nearest(&[Named(".git")])] },
+        Language::Haxe => const { &[nearest(&[Ending(".hxml")]), nearest(&[Named(".git")])] },
+        Language::Scala => const { &[nearest(&[Named("build.sbt"), Named("build.mill"), Named("build.sc")]), nearest(&[Named(".git")])] },
+        Language::Apex => const { &[nearest(&[Named("sfdx-project.json")]), nearest(&[Named(".git")])] },
+        Language::Clojure | Language::ClojureScript => const { &[nearest(&[Named("deps.edn"), Named("project.clj"), Named("shadow-cljs.edn"), Named("bb.edn")]), nearest(&[Named(".git")])] },
+        Language::Luau => const { &[nearest(&[Named("default.project.json"), Named(".luaurc")]), nearest(&[Named(".git")])] },
+        Language::Teal => const { &[nearest(&[Named("tlconfig.lua")]), nearest(&[Named(".git")])] },
+        Language::Perl => const { &[nearest(&[Named("cpanfile"), Named("Makefile.PL"), Named("Build.PL")]), nearest(&[Named(".git")])] },
+        Language::R => const { &[nearest(&[Named("DESCRIPTION"), Ending(".Rproj")]), nearest(&[Named(".git")])] },
+        Language::Julia => const { &[nearest(&[Named("Project.toml"), Named("JuliaProject.toml")]), nearest(&[Named(".git")])] },
+        Language::Swift => const { &[nearest(&[Named("Package.swift"), Named("buildServer.json"), Named("compile_commands.json")]), nearest(&[Named(".git")])] },
+        Language::Dart => const { &[nearest(&[Named("pubspec.yaml")]), nearest(&[Named(".git")])] },
+        Language::Erlang => const { &[nearest(&[Named("rebar.config"), Named("erlang.mk")]), nearest(&[Named(".git")])] },
+        Language::Elm => const { &[nearest(&[Named("elm.json")]), nearest(&[Named(".git")])] },
+        Language::Haskell | Language::Cabal => const { &[nearest(&[Named("hie.yaml"), Named("cabal.project"), Named("stack.yaml"), Ending(".cabal"), Named("package.yaml")]), nearest(&[Named(".git")])] },
+        Language::OCaml => const { &[nearest(&[Named("dune-workspace"), Named("dune-project"), Ending(".opam")]), nearest(&[Named(".git")])] },
+        Language::PureScript => const { &[nearest(&[Named("spago.yaml"), Named("spago.dhall")]), nearest(&[Named(".git")])] },
+        Language::ReScript => const { &[nearest(&[Named("rescript.json"), Named("bsconfig.json")]), nearest(&[Named(".git")])] },
+        Language::Rocq => const { &[nearest(&[Named("_RocqProject"), Named("_CoqProject")]), nearest(&[Named(".git")])] },
+        Language::Sml => const { &[nearest(&[Named("millet.toml")]), nearest(&[Named(".git")])] },
+        Language::Lean => const { &[nearest(&[Named("lakefile.toml"), Named("lakefile.lean"), Named("lean-toolchain")]), nearest(&[Named(".git")])] },
+        Language::Idris => const { &[nearest(&[Ending(".ipkg")]), nearest(&[Named(".git")])] },
+        Language::Helm => const { &[nearest(&[Named("Chart.yaml")]), nearest(&[Named(".git")])] },
+        Language::Bicep | Language::Bicepparam => const { &[nearest(&[Named("bicepconfig.json")]), nearest(&[Named(".git")])] },
+        Language::Pkl => const { &[nearest(&[Named("PklProject")]), nearest(&[Named(".git")])] },
+        Language::Terraform => const { &[nearest(&[Named(".terraform"), Named(".terraform.lock.hcl")]), nearest(&[Named(".git")])] },
+        Language::Nix => const { &[nearest(&[Named("flake.nix")]), nearest(&[Named(".git")])] },
+        Language::Puppet => const { &[nearest(&[Named("metadata.json")]), nearest(&[Named(".git")])] },
+        Language::Cue => const { &[nearest(&[Named("cue.mod")]), nearest(&[Named(".git")])] },
+        Language::Rego => const { &[nearest(&[Named(".regal")]), nearest(&[Named(".git")])] },
+        Language::GraphQl => const { &[nearest(&[Named("graphql.config.json"), Named("graphql.config.js"), Named("graphql.config.ts"), Named("graphql.config.yml"), Named("graphql.config.yaml"), Named(".graphqlrc"), Named(".graphqlrc.json"), Named(".graphqlrc.yml"), Named(".graphqlrc.yaml")]), nearest(&[Named(".git")])] },
+        Language::Protobuf => const { &[nearest(&[Named("buf.work.yaml"), Named("buf.yaml")]), nearest(&[Named(".git")])] },
+        Language::Smithy => const { &[nearest(&[Named("smithy-build.json")]), nearest(&[Named(".git")])] },
+        Language::PostgreSql => const { &[nearest(&[Named("postgres-language-server.jsonc")]), nearest(&[Named(".git")])] },
+        Language::Typst => const { &[nearest(&[Named("typst.toml")]), nearest(&[Named(".git")])] },
+        Language::Restructuredtext => const { &[nearest(&[Named("conf.py")]), nearest(&[Named(".git")])] },
+        Language::GdScript => const { &[nearest(&[Named("project.godot")]), nearest(&[Named(".git")])] },
+        Language::Qml => const { &[nearest(&[Named(".qmlls.ini")]), nearest(&[Named(".git")])] },
+        Language::Verilog | Language::SystemVerilog => const { &[nearest(&[Named("verible.filelist"), Named(".svls.toml")]), nearest(&[Named(".git")])] },
+        Language::Vhdl => const { &[nearest(&[Named("vhdl_ls.toml")]), nearest(&[Named(".git")])] },
+        Language::Fortran | Language::FortranFixed => const { &[nearest(&[Named(".fortls"), Named(".fortlsrc"), Named("fpm.toml")]), nearest(&[Named(".git")])] },
+        Language::Ada => const { &[nearest(&[Named("alire.toml"), Ending(".gpr")]), nearest(&[Named(".git")])] },
+        Language::Assembly | Language::ArmAssembly => const { &[nearest(&[Named(".asm-lsp.toml")]), nearest(&[Named(".git")])] },
+        Language::Solidity => const { &[nearest(&[Named("hardhat.config.ts"), Named("hardhat.config.js"), Named("foundry.toml")]), nearest(&[Named(".git")])] },
+        Language::RobotFramework => const { &[nearest(&[Named("robot.toml")]), nearest(&[Named(".git")])] },
+        Language::Starlark => const { &[nearest(&[Named("MODULE.bazel"), Named("WORKSPACE"), Named("WORKSPACE.bazel")]), nearest(&[Named(".git")])] },
+        // An umbrella's parts have what the whole of it does.
+        Language::Elixir | Language::Eex => const { &[Tier { marks: &[Named("mix.exs")], outermost: true }, nearest(&[Named(".git")])] },
+        Language::Latex | Language::Bibtex | Language::Twig | Language::Erb | Language::Gherkin | Language::Glsl | Language::Hlsl | Language::Slang | Language::Wgsl | Language::Slint => {
+            const { &[nearest(&[Named(".git")])] }
+        }
         _ => &[],
     }
 }
@@ -160,7 +226,7 @@ pub fn of(file: &Path, language: Language) -> Option<PathBuf> {
         }
     })?;
     // A part with a TypeScript of its own is served by that one, so apart.
-    if language.is_script()
+    if (language.is_script() || language == Language::Vue)
         && let Some((dir, version)) = typescript::installed_for(&own)
         && dir != *root
         && dir.starts_with(root)

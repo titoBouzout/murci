@@ -104,49 +104,89 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1, "and nowhere else");
     }
 
-    /// Every release there is for this machine, and one of each kind of package:
-    /// what they bring starts here, and knows the protocol.
+    /// Every server this machine can install, or those `MURCI_DOWNLOADS` names:
+    /// what each install brings starts here, and knows the protocol.
     #[test]
     #[ignore = "downloads servers; run by `make downloads`"]
     fn what_is_installed_answers() {
-        use std::io::{Read, Write};
-        use crate::workers::lsp::{known_for, install_plans};
-        const PACKAGES: [&str; 2] = ["pyright-langserver", "jedi-language-server"];
-        let (actions, _heard) = crossbeam_channel::unbounded();
-        let mut silent = Vec::new();
-        for language in [Language::Python, Language::Cpp, Language::Lua, Language::Markdown, Language::Java] {
-            for plan in install_plans(language, &Default::default()).into_iter().filter(|plan| plan.folder.is_some() || PACKAGES.contains(&plan.command.as_str())) {
-                println!("{}", plan.command);
-                if let Err(why) = plan.carry_out(&crate::workers::Workers::new().0.fs, || (), || steps(&actions, language, &plan, &AtomicBool::new(false))) {
-                    silent.push(format!("{}: {why}", plan.command));
-                    continue;
-                }
-                let known = known_for(language).find(|known| known.command == plan.command).unwrap();
-                let program = crate::user::server_bin_dirs().iter().find_map(|dir| program::executable_in(dir, known.command, program::ENDINGS)).unwrap();
-                let workspace = crate::testing::temp_path("workspace");
-                let mut command = program::quiet(program);
-                command.args(known.args.iter().map(|arg| arg.replace("{workspace}", &workspace.to_string_lossy())));
-                let mut server = program::Running::start(command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())).unwrap();
-                let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#;
-                write!(server.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{hello}", hello.len()).unwrap();
-                let mut out = server.stdout.take().unwrap();
-                let (tx, rx) = crossbeam_channel::bounded(1);
-                std::thread::spawn(move || {
-                    let (mut said, mut part) = (Vec::new(), [0; 4096]);
-                    while let Ok(read @ 1..) = out.read(&mut part) {
-                        said.extend_from_slice(&part[..read]);
-                        if memchr::memmem::find(&said, b"\"capabilities\"").is_some() {
-                            return tx.send(()).unwrap();
-                        }
-                    }
-                });
-                if rx.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
-                    silent.push(format!("{}: no answer", plan.command));
-                }
-                server.kill_all();
-                server.wait().unwrap();
+        use crate::workers::lsp::{every, install_plan, Known};
+        /// Nobody waits for these to be downloaded every time.
+        const TOO_BIG: &[&str] = &["ltex-ls-plus", "ada_language_server"];
+        /// These say nothing without the language they are of.
+        const OF_A_LANGUAGE: &[(&str, &str)] = &[("crystalline", "crystal"), ("fish-lsp", "fish"), ("golangci-lint-langserver", "golangci-lint")];
+        let asked = std::env::var("MURCI_DOWNLOADS").unwrap_or_default();
+        let asked: Vec<&str> = asked.split([',', ' ']).filter(|name| !name.is_empty()).collect();
+        let here = |program: &str| program::on_path(&program::installer(program)).is_some() || std::path::Path::new(program).components().count() > 1;
+        let mut waiting: Vec<(&Known, Plan)> = Vec::new();
+        for known in every() {
+            let wanted = if asked.is_empty() { !TOO_BIG.contains(&known.command) } else { asked.contains(&known.command) };
+            let Some(plan) = install_plan(known, &Default::default()).filter(|_| wanted) else { continue };
+            let can = known.install.iter().all(|step| here(step.argv[0])) && known.runs_by().is_none_or(here) && OF_A_LANGUAGE.iter().all(|(name, needs)| *name != known.command || here(needs));
+            if can && !waiting.iter().any(|(other, _)| other.command == known.command) {
+                waiting.push((known, plan));
             }
         }
+        // What writes in the same folder takes turns; each release has its own.
+        let (releases, packages): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(_, plan)| plan.folder.is_some());
+        let (npm, others): (Vec<_>, Vec<_>) = packages.into_iter().partition(|(known, _)| known.install[0].argv[0] == "npm");
+        let mut queues = vec![npm, others, Vec::new(), Vec::new(), Vec::new()];
+        for (at, release) in releases.into_iter().enumerate() {
+            queues[2 + at % 3].push(release);
+        }
+        let silent = std::thread::scope(|scope| {
+            let started: Vec<_> = queues
+                .into_iter()
+                .map(|queue| scope.spawn(move || queue.iter().filter_map(|(known, plan)| {
+                    let said = installed_and_greeted(known, plan);
+                    println!("{}: {}", known.command, said.as_ref().err().map_or("answers", String::as_str));
+                    said.err().map(|why| format!("{}: {why}", known.command))
+                }).collect::<Vec<_>>()))
+                .collect();
+            started.into_iter().flat_map(|queue| queue.join().unwrap()).collect::<Vec<_>>()
+        });
         assert!(silent.is_empty(), "{silent:#?}");
+    }
+
+    fn installed_and_greeted(known: &crate::workers::lsp::Known, plan: &Plan) -> Result<(), String> {
+        use std::io::{Read, Write};
+        use std::process::Stdio;
+        let (actions, _heard) = crossbeam_channel::unbounded();
+        plan.carry_out(&crate::workers::Workers::new().0.fs, || (), || steps(&actions, Language::PlainText, plan, &AtomicBool::new(false)))?;
+        let (program, args) = known.as_started(&crate::testing::temp_path("workspace")).ok_or("it is not where its install leaves it")?;
+        let mut command = program::quiet(program);
+        command.args(args).envs(crate::workers::lsp::environment_of(known)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let folder = crate::testing::temp_path("greeted").join(known.command);
+        std::fs::create_dir_all(&folder).unwrap();
+        // Or this one will not start.
+        std::fs::write(folder.join("sgconfig.yml"), "ruleDirs: []\n").unwrap();
+        command.current_dir(&folder);
+        let hello = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "processId": std::process::id(), "rootUri": crate::state::paths::file_url(&folder), "capabilities": {}, "initializationOptions": known.options(&folder),
+            "workspaceFolders": [{ "uri": crate::state::paths::file_url(&folder), "name": "greeted" }],
+        } }).to_string();
+        let mut server = program::Running::start(&mut command).map_err(|err| err.to_string())?;
+        write!(server.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{hello}", hello.len()).map_err(|err| err.to_string())?;
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut out = server.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            let (mut said, mut part) = (Vec::new(), [0; 4096]);
+            while let Ok(read @ 1..) = out.read(&mut part) {
+                said.extend_from_slice(&part[..read]);
+                if memchr::memmem::find(&said, b"\"capabilities\"").is_some() {
+                    return tx.send(()).unwrap();
+                }
+            }
+        });
+        let mut wrong = server.stderr.take().unwrap();
+        let complaint = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            wrong.read_to_end(&mut said).map(|_| String::from_utf8_lossy(&said[..said.len().min(600)]).into_owned())
+        });
+        // Its end is heard at once; what is waited out is one that says nothing.
+        let answered = rx.recv_timeout(std::time::Duration::from_secs(60)).is_ok();
+        server.kill_all();
+        server.wait().map_err(|err| err.to_string())?;
+        let complaint = complaint.join().unwrap().map_err(|err| err.to_string())?;
+        if answered { Ok(()) } else { Err(format!("no answer: {complaint}")) }
     }
 }

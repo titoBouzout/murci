@@ -312,6 +312,24 @@ fn default_servers() -> BTreeMap<String, Server> {
                 ..Server::default()
             },
         ),
+        // Each needs a TypeScript, and asks where there is one.
+        ("astro-ls".to_string(), Server { initialization_options: serde_json::json!({ "typescript": { "tsdk": "{typescript}/lib" } }), ..Server::default() }),
+        (
+            "mdx-language-server".to_string(),
+            Server { initialization_options: serde_json::json!({ "typescript": { "enabled": true, "tsdk": "{typescript}/lib" } }), ..Server::default() },
+        ),
+        // Off until told, and what else it asks for it has an answer to.
+        ("vscode-eslint-language-server".to_string(), Server { settings: serde_json::json!({ "validate": "on" }), ..Server::default() }),
+        // What it runs, which it does not know by itself.
+        (
+            "golangci-lint-langserver".to_string(),
+            Server {
+                initialization_options: serde_json::json!({
+                    "command": ["golangci-lint", "run", "--output.json.path", "stdout", "--show-stats=false", "--issues-exit-code=1"],
+                }),
+                ..Server::default()
+            },
+        ),
         // It says at the start whether it colours, so it is told by then.
         ("gopls".to_string(), Server { initialization_options: go, ..Server::default() }),
         ("lua-language-server".to_string(), Server { settings: lua, ..Server::default() }),
@@ -454,9 +472,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long to wait for an answer from a server, in milliseconds. After three unanswered in a row it is restarted. 0 waits forever."),
     ("signature_while_typing", "Show a function's parameters as you type a call. Off, they are shown only when asked for."),
     ("generated_line_length", "Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file."),
-    ("use", "The language servers of a language, by the language's name, or that of any syntax: {\"python\": [\"basedpyright-langserver\", \"ruff\"], \"lua\": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`."),
+    ("use", "The language servers of a language, by the language's name, or that of any syntax: {\"python\": [\"basedpyright-langserver\", \"ruff\"], \"lua\": []}. All of those named are used, and no other, and [] is none. \"...\" among them is what Murci chooses by itself beside those: the linters the project has a configuration for and, where the list names no other, the best server installed. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`."),
     ("server_memory_percent", "Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac."),
-    ("servers", "What to say to each language server, by its name. `command` is the program to run, where that is not the name: {\"my-server\": {\"command\": \"/opt/my-server\", \"args\": [\"--stdio\"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
+    ("servers", "What to say to each language server, by its name. `command` is the program to run, where that is not the name: {\"my-server\": {\"command\": \"/opt/my-server\", \"args\": [\"--stdio\"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, where {typescript} is the folder of the project's TypeScript, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
 ];
 
 /// Where the settings window puts a heading in this file: the entry a section

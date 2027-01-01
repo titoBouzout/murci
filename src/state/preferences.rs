@@ -102,7 +102,7 @@ impl AppState {
             UserFile::Git => Read::Git((*self.git_settings).clone(), none()),
             UserFile::Find => Read::Find((*self.find_settings).clone(), none()),
             UserFile::Format => Read::Format((*self.format_settings).clone(), none()),
-            UserFile::External => Read::External((*self.external).clone(), none()),
+            UserFile::External => Read::External(self.external.clone(), none()),
             UserFile::Folders => Read::Folders(self.folders.clone(), none()),
             UserFile::ColorScheme | UserFile::Syntaxes => return None,
         })
@@ -227,7 +227,7 @@ impl AppState {
             // file said at the time, and re-deciding it half way through would
             // apply one tool's answer under another tool's name.
             Read::Format(format, _) => self.format_settings = std::sync::Arc::new(format),
-            Read::External(external, _) => self.external = std::sync::Arc::new(external),
+            Read::External(external, _) => self.external = external,
             Read::Folders(folders, _) => self.folders_changed(folders, w),
         }
     }

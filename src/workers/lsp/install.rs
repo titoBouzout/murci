@@ -84,7 +84,7 @@ impl Plan {
     /// Every server this install brings: one package has those of HTML, CSS
     /// and JSON.
     pub fn servers(&self) -> HashSet<&'static str> {
-        let all = || Language::ALL.iter().flat_map(|language| installable(*language));
+        let all = || every().filter(|known| !known.install.is_empty());
         let Some(this) = all().find(|known| known.command == self.command) else {
             return HashSet::new();
         };
@@ -108,19 +108,23 @@ pub fn installable(language: Language) -> impl Iterator<Item = &'static Known> {
 /// the registry's order. Empty when every one of them needs a package manager
 /// we should not drive.
 pub fn install_plans(language: Language, external: &External) -> Vec<Plan> {
-    let Some(root) = crate::user::servers_dir() else {
-        return Vec::new();
-    };
-    installable(language)
-        .map(|known| {
-            let folder = known.release.map(|release| root.join(release.folder));
-            let steps = known.install.iter().map(|step| PlanStep {
-                argv: step.argv.iter().map(|word| expand_word(word, external)).collect(),
-                env: expand_env(step.env),
-            });
-            Plan { command: known.command.to_string(), needs: known.hint, steps: steps.collect(), root: root.clone(), folder }
-        })
-        .collect()
+    installable(language).filter_map(|known| install_plan(known, external)).collect()
+}
+
+/// The same by its name, whatever it is for.
+pub fn install_plan_of(name: &str, external: &External) -> Option<Plan> {
+    by_name(name).and_then(|known| install_plan(known, external))
+}
+
+/// How one server is installed here, if it can be.
+pub fn install_plan(known: &Known, external: &External) -> Option<Plan> {
+    let root = crate::user::servers_dir().filter(|_| !known.install.is_empty())?;
+    let folder = known.release.map(|release| root.join(release.folder));
+    let steps = known.install.iter().map(|step| PlanStep {
+        argv: step.argv.iter().map(|word| expand_word(word, external)).collect(),
+        env: expand_env(step.env),
+    });
+    Some(Plan { command: known.command.to_string(), needs: known.hint, steps: steps.collect(), root, folder })
 }
 
 #[cfg(test)]

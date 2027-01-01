@@ -813,7 +813,7 @@ impl AppState {
                         palette::Palette::commands(self.win().last_command.as_ref())
                     }
                     // Listed off the UI thread, above.
-                    palette::Kind::ColorScheme | palette::Kind::Font => return,
+                    palette::Kind::ColorScheme | palette::Kind::Font | palette::Kind::Servers(_) => return,
                     palette::Kind::WindowTitle => palette::Palette::window_titles(&self.settings().window_title),
                     // The definitions the highlight worker actually loaded,
                     // the user's own included: the enum knows twenty names and

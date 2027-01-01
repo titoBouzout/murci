@@ -173,6 +173,8 @@ const FILES: &[File] = &[
 /// that are a fixed set, the two numbers that may be absent, and the one map
 /// nothing but the status bar should be writing.
 enum Kind {
+    /// Which servers each language has.
+    Servers,
     Bool,
     /// A whole number, and a fractional one — the same widget, different steps.
     Int,
@@ -250,7 +252,8 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // shape that server's own documentation describes. Not a row, and
         // inventing a widget for it would be inventing a vocabulary the editor
         // does not have — it is edited in the file, which the heading names.
-        "use" | "servers" => Kind::Skip,
+        "servers" => Kind::Skip,
+        "use" => Kind::Servers,
         // The formatters: a list of entries, each of them a name, two lists of
         // what it answers for, a list of files that have to exist and an argv.
         // A row cannot hold that, and a widget invented for it would be a
@@ -1631,8 +1634,48 @@ fn widget(
         Kind::Color => color(state, ui, value),
         Kind::Lines => lines(state, ui, value, false),
         Kind::Numbers => lines(state, ui, value, true),
+        Kind::Servers => servers(state, ui),
         Kind::Skip => None,
     }
+}
+
+/// The servers of each language somebody chose them for, and of the open files:
+/// a box a language, whose list says which are used.
+fn servers(state: &AppState, ui: &mut egui::Ui) -> Option<Value> {
+    use crate::syntax::Language;
+    use crate::workers::lsp::{choices, picked, Pick};
+    let config = &state.lsp_settings;
+    let said = config.chosen.keys().map(|name| Language::called(name));
+    let open = state.docs.values().map(|doc| doc.spoken()).filter(|language| state.servers.serves(*language));
+    let languages: BTreeMap<&str, Language> = said.chain(open).map(|language| (language.name(), language)).collect();
+    if languages.is_empty() {
+        crate::ui::words::label(ui, RichText::new("Open a file to choose the servers of its language").color(state.theme().text_dim));
+    }
+    let mut now = None;
+    // Against the right edge, where every other answer is.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        for language in languages.into_values() {
+            let names = config.chosen_for(language);
+            let caption = match names {
+                None => format!("{}: Automatic", language.name()),
+                Some(names) if names.is_empty() => format!("{}: None", language.name()),
+                Some(names) => format!("{}: {}", language.name(), names.join(", ")),
+            };
+            egui::ComboBox::from_id_salt(ui.scope_id().with(language.lsp_id())).width(state.ui_font_size() * WORDS).truncate().selected_text(caption).show_ui(ui, |ui| {
+                let mut offer = |ui: &mut egui::Ui, is_used: bool, caption: &str, pick: Pick| {
+                    if ui.selectable_label(is_used, caption).clicked() {
+                        now = serde_json::to_value(picked(config, language, &pick)).ok();
+                    }
+                };
+                offer(ui, names.is_none(), "Automatic", Pick::Automatic);
+                offer(ui, names.is_some_and(Vec::is_empty), "None", Pick::Nothing);
+                for choice in choices(config, language) {
+                    offer(ui, choice.picked, &choice.name, Pick::Server(choice.name.clone()));
+                }
+            });
+        }
+    });
+    now
 }
 
 /// A field whose text is held in egui's memory while it is typed in, and handed
@@ -1945,7 +1988,6 @@ mod tests {
                 "by_syntax",
                 "syntax_by_extension",
                 "complete_triggers",
-                "use",
                 "servers",
                 "formatters"
             ]
@@ -2046,6 +2088,33 @@ mod tests {
                 assert!(off.abs() <= 1.05, "{what} at {scale}: {off} pixels off the middle");
             }
         }
+    }
+
+    /// A box for each language chosen for or open, inside the page and one under
+    /// another.
+    #[test]
+    fn the_servers_of_each_language_are_a_box() {
+        let mut state = AppState::default();
+        let config = crate::user::lsp::Lsp { chosen: [("python".to_string(), vec!["ty".to_string(), "ruff".to_string()])].into(), ..Default::default() };
+        state.lsp_settings = std::sync::Arc::new(config);
+        let doc = state.docs.insert(crate::state::document::Document::new(Some("/a.go".into()), ropey::Rope::from_str("a")));
+        state.docs[doc].language = crate::syntax::Language::Go;
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+        let out = crate::testing::frame(&ctx, raw, |ui| {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widget(&state, ui, Group::Lsp, &Kind::Servers, "use", &Value::Null));
+            });
+        });
+        let boxes: Vec<(String, egui::Rect)> = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().contains(": ") => Some((text.galley.text().to_string(), text.galley.rect.translate(text.pos.to_vec2()))),
+            _ => None,
+        }).collect();
+        let captions: Vec<&str> = boxes.iter().map(|(caption, _)| caption.as_str()).collect();
+        assert_eq!(captions, ["Go: Automatic", "Python: ty, ruff"]);
+        assert!(boxes[0].1.bottom() <= boxes[1].1.top(), "{boxes:?}");
+        assert!(boxes.iter().all(|(_, rect)| rect.left() > 450.0 && rect.right() < 900.0), "{boxes:?}");
     }
 
     /// The cross in the search box empties it and leaves the keyboard there.

@@ -1140,7 +1140,8 @@ mod tests {
         assert_eq!([at(2), at(3), at(4)], [Some((Language::JavaScript, 2..5)), Some((Language::JavaScript, 2..5)), Some((Language::JavaScript, 2..5))]);
         assert_eq!([at(5), at(6), at(8)], [None, None, None]);
         assert_eq!(at(16), Some((Language::Rust, 16..18)), "no end yet");
-        for language in Language::ALL {
+        // Those whose files end as another's do have none of their own.
+        for language in Language::ALL.iter().filter(|language| **language == Language::PlainText || language.extension() != Language::PlainText.extension()) {
             assert_eq!(Language::from_path(std::path::Path::new(&format!("a.b.{}", language.extension()))), *language);
         }
     }

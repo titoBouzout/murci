@@ -762,6 +762,10 @@ pub fn servers_dir() -> Option<PathBuf> {
     }
 }
 
+/// Where the servers written in Python are, under the folder of servers: each in
+/// an environment of its own.
+pub const ENVIRONMENTS: &str = "venvs";
+
 /// Where an installed server's executable can end up: one directory per
 /// ecosystem's idea of where binaries go. Looked at in order when resolving a
 /// server's command, before falling back to `PATH`.
@@ -773,10 +777,10 @@ pub fn server_bin_dirs() -> Vec<PathBuf> {
         root.join("bin"),
         // Where npm puts them on Windows: the prefix itself.
         root.clone(),
-        root.join("venv").join("bin"),
-        root.join("venv").join("Scripts"),
         root.join("gems").join("bin"),
     ];
+    let environments = std::fs::read_dir(root.join(ENVIRONMENTS)).into_iter().flatten().flatten().map(|entry| entry.path());
+    dirs.extend(environments.map(|dir| dir.join(if cfg!(windows) { "Scripts" } else { "bin" })));
     dirs.extend(crate::workers::lsp::release_bin_dirs(&root));
     dirs
 }
@@ -979,7 +983,7 @@ pub enum Read {
     Git(git::Git, Vec<String>),
     Find(find::Find, Vec<String>),
     Format(format::Format, Vec<String>),
-    External(external::External, Vec<String>),
+    External(std::sync::Arc<external::External>, Vec<String>),
     Folders(Vec<PathBuf>, Vec<String>),
 }
 
@@ -1005,7 +1009,7 @@ impl Read {
             Read::Git(last, _) => with(git::Git::load(&last), Read::Git),
             Read::Find(last, _) => with(find::Find::load(&last), Read::Find),
             Read::Format(last, _) => with(format::Format::load(&last), Read::Format),
-            Read::External(last, _) => with(external::External::load(&last), Read::External),
+            Read::External(last, _) => with(external::External::load(&last), |read, errors| Read::External(read.into(), errors)),
             Read::Folders(last, _) => with(folders::load(&last), Read::Folders),
         }
     }

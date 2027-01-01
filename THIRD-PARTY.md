@@ -32,6 +32,7 @@ copyright.
 | --- | --- | --- |
 | syntax definitions and `.tmPreferences` | [sublimehq/Packages](https://github.com/sublimehq/Packages) at the commit in [`.syntaxes/stamp`](.syntaxes/stamp) | its own terms, verbatim at [`.syntaxes/Packages/LICENSE`](.syntaxes/Packages/LICENSE) |
 | third-party syntax definitions | curated by [sharkdp/bat](https://github.com/sharkdp/bat) at the commit in [`.syntaxes/extra-stamp`](.syntaxes/extra-stamp) | per definition — verbatim, under [`.syntaxes/extra-licences/syntaxes/`](.syntaxes/extra-licences/syntaxes) |
+| syntax definitions of a repository of their own | each in [`src/syntax/sources.json`](src/syntax/sources.json), at the commit in [`.syntaxes/sources/commits`](.syntaxes/sources/commits) | permissive, as each row says — verbatim, under [`.syntaxes/extra-licences/sources/`](.syntaxes/extra-licences/sources) |
 | `.tmTheme` colour schemes | same | per scheme — verbatim under [`.syntaxes/extra-licences/themes/`](.syntaxes/extra-licences/themes) |
 
 ## Bundled assets

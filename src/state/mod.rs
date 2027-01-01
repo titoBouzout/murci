@@ -3140,6 +3140,17 @@ impl AppState {
                 self.list_asked = Some((palette::Kind::Font, self.window));
                 crate::workers::fonts::list(&w.actions);
             }
+            Action::OpenPalette(palette::Kind::Servers(language)) => {
+                self.list_asked = Some((palette::Kind::Servers(language), self.window));
+                let root = self.active_doc().and_then(|doc| doc.lsp_root());
+                let (tx, config) = (w.actions.clone(), self.lsp_settings.clone());
+                crate::workers::start("servers", move || {
+                    let _task = crate::state::progress::Work::new("Listing language servers").passing().start(&tx);
+                    let _ = tx.send(Action::ServersListed { language, here: crate::workers::lsp::here(&config, language, root.as_deref()) });
+                });
+            }
+            Action::ServersListed { language, here } => self.list_arrived(palette::Palette::servers(language, &self.lsp_settings, &here)),
+            Action::PickLanguageServer { language, pick, missing } => self.pick_language_server(language, &pick, missing, w),
             Action::FontsListed(families) => {
                 let palette = palette::Palette::fonts(families, &self.settings().font);
                 self.list_arrived(palette);

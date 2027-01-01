@@ -16,10 +16,10 @@ pub(super) fn environment_in(root: &Path) -> Option<PathBuf> {
 }
 
 /// The `PATH` of a server: what is in its project's environment, what is beside
-/// it in ours, then `theirs`. Our own environment is after all of it: it has a
-/// `python` too, which knows of no project's packages.
+/// it in ours, then `theirs`. Our own environments are after all of it: each has
+/// a `python` too, which knows of no project's packages.
 pub(super) fn path_with(environment: Option<&Path>, ours: Vec<PathBuf>, theirs: &OsStr) -> Vec<PathBuf> {
-    let (own, beside): (Vec<_>, Vec<_>) = ours.into_iter().partition(|dir| dir.parent().is_some_and(|dir| dir.ends_with("venv")));
+    let (own, beside): (Vec<_>, Vec<_>) = ours.into_iter().partition(|dir| dir.ancestors().nth(2).is_some_and(|dir| dir.ends_with(crate::user::ENVIRONMENTS)));
     environment.map(programs_of).into_iter().chain(beside).chain(std::env::split_paths(theirs)).chain(own).collect()
 }
 
@@ -44,10 +44,10 @@ mod tests {
 
     #[test]
     fn the_python_of_a_project_is_found_before_any_other() {
-        let ours = vec![PathBuf::from("/s/bin"), PathBuf::from("/s").join("venv").join("bin")];
+        let ours = vec![PathBuf::from("/s/bin"), PathBuf::from("/s").join("venvs").join("ty").join("bin")];
         let theirs = std::env::join_paths(["/usr/bin"]).expect("a path");
         let environment = Path::new("/p/.venv");
         let path = path_with(Some(environment), ours, &theirs);
-        assert_eq!(path, [programs_of(environment), "/s/bin".into(), "/usr/bin".into(), "/s/venv/bin".into()]);
+        assert_eq!(path, [programs_of(environment), "/s/bin".into(), "/usr/bin".into(), "/s/venvs/ty/bin".into()]);
     }
 }

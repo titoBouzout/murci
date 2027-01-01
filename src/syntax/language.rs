@@ -14,8 +14,7 @@ pub struct Facts {
     pub name: &'static str,
     /// LSP `languageId`, and its name in a config file.
     pub id: &'static str,
-    /// The definition that colours it, where that goes by another name.
-    syntax: Option<&'static str>,
+    syntax: Coloured,
     /// See [`Language::line_comment`].
     comment: Option<&'static str>,
     /// What its files end in, after a dot and in lower case. The first is what
@@ -27,10 +26,32 @@ pub struct Facts {
     aliases: &'static [&'static str],
 }
 
-const PLAIN: Facts = Facts { name: "", id: "", syntax: None, comment: None, extensions: &[], files: &[], aliases: &[] };
+/// The definition that colours a language.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Coloured {
+    /// The one of its own name.
+    Itself,
+    By(&'static str),
+    /// There is none for it.
+    Not,
+}
+
+const PLAIN: Facts = Facts { name: "", id: "", syntax: Coloured::Itself, comment: None, extensions: &[], files: &[], aliases: &[] };
 const SLASHES: Facts = Facts { comment: Some("//"), ..PLAIN };
 const HASH: Facts = Facts { comment: Some("#"), ..PLAIN };
 const DASHES: Facts = Facts { comment: Some("--"), ..PLAIN };
+const PERCENT: Facts = Facts { comment: Some("%"), ..PLAIN };
+const SEMICOLON: Facts = Facts { comment: Some(";"), ..PLAIN };
+
+impl Facts {
+    fn coloured(&self) -> Option<&'static str> {
+        match self.syntax {
+            Coloured::Itself => Some(self.name),
+            Coloured::By(name) => Some(name),
+            Coloured::Not => None,
+        }
+    }
+}
 
 macro_rules! languages {
     ($($language:ident: $facts:expr,)*) => {
@@ -57,7 +78,7 @@ macro_rules! languages {
 }
 
 languages! {
-    PlainText: Facts { name: "Plain Text", id: "plaintext", extensions: &["txt"], aliases: &["text"], ..PLAIN },
+    PlainText: Facts { name: "Plain Text", id: "plaintext", syntax: Coloured::Not, extensions: &["txt"], aliases: &["text"], ..PLAIN },
     Rust: Facts { name: "Rust", id: "rust", extensions: &["rs"], ..SLASHES },
     Json: Facts {
         name: "JSON",
@@ -74,7 +95,7 @@ languages! {
     Python: Facts { name: "Python", id: "python", extensions: &["py", "pyi"], aliases: &["python3"], ..HASH },
     Toml: Facts { name: "TOML", id: "toml", extensions: &["toml"], files: &["Cargo.lock"], ..HASH },
     Html: Facts { name: "HTML", id: "html", extensions: &["html", "htm"], ..PLAIN },
-    Css: Facts { name: "CSS", id: "css", extensions: &["css", "scss"], ..PLAIN },
+    Css: Facts { name: "CSS", id: "css", extensions: &["css"], ..PLAIN },
     Markdown: Facts { name: "Markdown", id: "markdown", extensions: &["md", "markdown"], ..PLAIN },
     C: Facts { name: "C", id: "c", extensions: &["c", "h"], ..SLASHES },
     Cpp: Facts { name: "C++", id: "cpp", extensions: &["cpp", "cc", "cxx", "hpp", "hh", "hxx"], ..SLASHES },
@@ -87,13 +108,123 @@ languages! {
     Bash: Facts {
         name: "Shell",
         id: "shellscript",
-        syntax: Some("Bash"),
+        syntax: Coloured::By("Bash"),
         extensions: &["sh", "bash", "zsh"],
         files: &[".bashrc", ".bash_profile", ".zshrc", ".profile"],
         aliases: &["console"],
         ..HASH
     },
     Yaml: Facts { name: "YAML", id: "yaml", extensions: &["yaml", "yml"], ..HASH },
+    Scss: Facts { name: "SCSS", id: "scss", extensions: &["scss"], ..SLASHES },
+    Less: Facts { name: "Less", id: "less", extensions: &["less"], ..SLASHES },
+    Sass: Facts { name: "Sass", id: "sass", extensions: &["sass"], ..SLASHES },
+    Vue: Facts { name: "Vue", id: "vue", syntax: Coloured::By("Vue Component"), extensions: &["vue"], ..PLAIN },
+    Svelte: Facts { name: "Svelte", id: "svelte", extensions: &["svelte"], ..PLAIN },
+    Astro: Facts { name: "Astro", id: "astro", syntax: Coloured::By("HTML (Astro)"), extensions: &["astro"], ..PLAIN },
+    Mdx: Facts { name: "MDX", id: "mdx", extensions: &["mdx"], ..PLAIN },
+    Handlebars: Facts { name: "Handlebars", id: "handlebars", extensions: &["hbs", "handlebars"], ..PLAIN },
+    Liquid: Facts { name: "Liquid", id: "liquid", syntax: Coloured::By("HTML (Liquid)"), extensions: &["liquid"], ..PLAIN },
+    Blade: Facts { name: "Blade", id: "blade", syntax: Coloured::By("HTML (Blade)"), extensions: &["blade.php"], ..PLAIN },
+    Twig: Facts { name: "Twig", id: "twig", syntax: Coloured::By("HTML (Twig)"), extensions: &["twig"], ..PLAIN },
+    Erb: Facts { name: "ERB", id: "erb", syntax: Coloured::By("HTML (Rails)"), extensions: &["erb", "rhtml"], ..PLAIN },
+    Xml: Facts { name: "XML", id: "xml", extensions: &["xml", "xsd", "xsl", "svg"], ..PLAIN },
+    Dtd: Facts { name: "DTD", id: "dtd", extensions: &["dtd"], ..PLAIN },
+    ObjectiveC: Facts { name: "Objective-C", id: "objective-c", ..SLASHES },
+    ObjectiveCpp: Facts { name: "Objective-C++", id: "objective-cpp", extensions: &["mm"], ..SLASHES },
+    Cmake: Facts { name: "CMake", id: "cmake", extensions: &["cmake"], files: &["CMakeLists.txt"], ..HASH },
+    Zig: Facts { name: "Zig", id: "zig", extensions: &["zig", "zon"], ..SLASHES },
+    D: Facts { name: "D", id: "d", extensions: &["d", "di"], ..SLASHES },
+    Odin: Facts { name: "Odin", id: "odin", extensions: &["odin"], ..SLASHES },
+    Nim: Facts { name: "Nim", id: "nim", extensions: &["nim", "nims", "nimble"], ..HASH },
+    Crystal: Facts { name: "Crystal", id: "crystal", extensions: &["cr"], ..HASH },
+    Gleam: Facts { name: "Gleam", id: "gleam", extensions: &["gleam"], ..SLASHES },
+    Vala: Facts { name: "Vala", id: "vala", extensions: &["vala", "vapi"], ..SLASHES },
+    Roc: Facts { name: "Roc", id: "roc", extensions: &["roc"], ..HASH },
+    Pony: Facts { name: "Pony", id: "pony", syntax: Coloured::Not, extensions: &["pony"], ..SLASHES },
+    Haxe: Facts { name: "Haxe", id: "haxe", extensions: &["hx"], ..SLASHES },
+    Kotlin: Facts { name: "Kotlin", id: "kotlin", extensions: &["kt", "kts"], ..SLASHES },
+    Scala: Facts { name: "Scala", id: "scala", extensions: &["scala", "sbt", "sc"], ..SLASHES },
+    Groovy: Facts { name: "Groovy", id: "groovy", extensions: &["groovy", "gradle"], ..SLASHES },
+    Apex: Facts { name: "Apex", id: "apex", syntax: Coloured::By("Java (Apex)"), extensions: &["apex"], ..SLASHES },
+    Clojure: Facts { name: "Clojure", id: "clojure", extensions: &["clj", "cljc", "edn"], ..SEMICOLON },
+    ClojureScript: Facts { name: "ClojureScript", id: "clojurescript", extensions: &["cljs"], ..SEMICOLON },
+    FSharp: Facts { name: "F#", id: "fsharp", extensions: &["fs", "fsi", "fsx"], ..SLASHES },
+    Luau: Facts { name: "Luau", id: "luau", extensions: &["luau"], ..DASHES },
+    Teal: Facts { name: "Teal", id: "teal", extensions: &["tl"], ..DASHES },
+    Perl: Facts { name: "Perl", id: "perl", extensions: &["pl", "pm"], ..HASH },
+    R: Facts { name: "R", id: "r", extensions: &["r"], ..HASH },
+    Julia: Facts { name: "Julia", id: "julia", extensions: &["jl"], ..HASH },
+    Matlab: Facts { name: "MATLAB", id: "matlab", extensions: &["matlab"], ..PERCENT },
+    Swift: Facts { name: "Swift", id: "swift", extensions: &["swift"], ..SLASHES },
+    Dart: Facts { name: "Dart", id: "dart", extensions: &["dart"], ..SLASHES },
+    Elixir: Facts { name: "Elixir", id: "elixir", extensions: &["ex", "exs"], ..HASH },
+    Eex: Facts { name: "EEx", id: "eelixir", syntax: Coloured::By("HTML (EEx)"), extensions: &["eex", "leex"], ..PLAIN },
+    Erlang: Facts { name: "Erlang", id: "erlang", extensions: &["erl", "hrl"], ..PERCENT },
+    Elm: Facts { name: "Elm", id: "elm", extensions: &["elm"], ..DASHES },
+    Haskell: Facts { name: "Haskell", id: "haskell", extensions: &["hs"], ..DASHES },
+    Cabal: Facts { name: "Cabal", id: "cabal", extensions: &["cabal"], ..DASHES },
+    OCaml: Facts { name: "OCaml", id: "ocaml", extensions: &["ml", "mli"], ..PLAIN },
+    PureScript: Facts { name: "PureScript", id: "purescript", extensions: &["purs"], ..DASHES },
+    ReScript: Facts { name: "ReScript", id: "rescript", extensions: &["res", "resi"], ..SLASHES },
+    Rocq: Facts { name: "Rocq", id: "coq", aliases: &["coq"], ..PLAIN },
+    Dhall: Facts { name: "Dhall", id: "dhall", extensions: &["dhall"], ..DASHES },
+    Sml: Facts { name: "SML", id: "sml", extensions: &["sml"], ..PLAIN },
+    Lean: Facts { name: "Lean", id: "lean4", syntax: Coloured::By("Lean 4"), extensions: &["lean"], ..DASHES },
+    Idris: Facts { name: "Idris", id: "idris2", extensions: &["idr"], ..DASHES },
+    Racket: Facts { name: "Racket", id: "racket", extensions: &["rkt"], ..SEMICOLON },
+    Lisp: Facts { name: "Lisp", id: "lisp", extensions: &["lisp"], ..SEMICOLON },
+    Fish: Facts { name: "Fish", id: "fish", extensions: &["fish"], ..HASH },
+    Nushell: Facts { name: "Nushell", id: "nushell", syntax: Coloured::By("nushell"), extensions: &["nu"], ..HASH },
+    Just: Facts { name: "Just", id: "just", extensions: &["just"], files: &["justfile", "Justfile", ".justfile"], ..HASH },
+    PowerShell: Facts { name: "PowerShell", id: "powershell", extensions: &["ps1", "psm1", "psd1"], ..HASH },
+    VimL: Facts { name: "VimL", id: "vim", extensions: &["vim"], files: &[".vimrc", ".gvimrc"], ..PLAIN },
+    Awk: Facts { name: "AWK", id: "awk", extensions: &["awk"], ..HASH },
+    Helm: Facts { name: "Helm", id: "helm", ..PLAIN },
+    Bicep: Facts { name: "Bicep", id: "bicep", extensions: &["bicep"], ..SLASHES },
+    Bicepparam: Facts { name: "Bicep Parameters", id: "bicep-params", syntax: Coloured::By("Bicepparam"), extensions: &["bicepparam"], ..SLASHES },
+    Pkl: Facts { name: "Pkl", id: "pkl", extensions: &["pkl"], ..SLASHES },
+    Kdl: Facts { name: "KDL", id: "kdl", extensions: &["kdl"], ..SLASHES },
+    BitBake: Facts { name: "BitBake", id: "bitbake", extensions: &["bb", "bbappend", "bbclass"], ..HASH },
+    Devicetree: Facts { name: "Devicetree", id: "dts", extensions: &["dts", "dtsi"], ..SLASHES },
+    Dockerfile: Facts { name: "Dockerfile", id: "dockerfile", extensions: &["dockerfile"], files: &["Dockerfile", "Containerfile"], ..HASH },
+    Terraform: Facts { name: "Terraform", id: "terraform", extensions: &["tf"], ..HASH },
+    Nix: Facts { name: "Nix", id: "nix", extensions: &["nix"], ..HASH },
+    Puppet: Facts { name: "Puppet", id: "puppet", extensions: &["pp"], ..HASH },
+    Nginx: Facts { name: "nginx", id: "nginx", files: &["nginx.conf"], ..HASH },
+    Jsonnet: Facts { name: "Jsonnet", id: "jsonnet", syntax: Coloured::By("jsonnet"), extensions: &["jsonnet", "libsonnet"], ..SLASHES },
+    Cue: Facts { name: "CUE", id: "cue", extensions: &["cue"], ..SLASHES },
+    Rego: Facts { name: "Rego", id: "rego", extensions: &["rego"], ..HASH },
+    Sql: Facts { name: "SQL", id: "sql", extensions: &["sql"], ..DASHES },
+    PostgreSql: Facts { name: "PostgreSQL", id: "postgresql", extensions: &["pgsql"], ..DASHES },
+    GraphQl: Facts { name: "GraphQL", id: "graphql", extensions: &["graphql", "graphqls", "gql"], ..HASH },
+    Protobuf: Facts { name: "Protocol Buffer", id: "proto", extensions: &["proto"], aliases: &["protobuf"], ..SLASHES },
+    Prisma: Facts { name: "Prisma", id: "prisma", extensions: &["prisma"], ..SLASHES },
+    Smithy: Facts { name: "Smithy", id: "smithy", extensions: &["smithy"], ..SLASHES },
+    Latex: Facts { name: "LaTeX", id: "latex", extensions: &["tex", "ltx"], ..PERCENT },
+    Bibtex: Facts { name: "BibTeX", id: "bibtex", extensions: &["bib"], ..PLAIN },
+    Typst: Facts { name: "Typst", id: "typst", extensions: &["typ"], ..SLASHES },
+    Restructuredtext: Facts { name: "reStructuredText", id: "restructuredtext", extensions: &["rst"], aliases: &["rst"], ..PLAIN },
+    Gherkin: Facts { name: "Gherkin", id: "cucumber", extensions: &["feature"], ..HASH },
+    Glsl: Facts { name: "GLSL", id: "glsl", extensions: &["glsl", "vert", "frag", "comp", "geom", "tesc", "tese"], ..SLASHES },
+    Hlsl: Facts { name: "HLSL", id: "hlsl", extensions: &["hlsl", "hlsli"], ..SLASHES },
+    Slang: Facts { name: "Slang", id: "slang", extensions: &["slang"], ..SLASHES },
+    Wgsl: Facts { name: "WGSL", id: "wgsl", extensions: &["wgsl"], ..SLASHES },
+    Slint: Facts { name: "Slint", id: "slint", extensions: &["slint"], ..SLASHES },
+    GdScript: Facts { name: "GDScript", id: "gdscript", syntax: Coloured::By("GDScript (Godot Engine)"), extensions: &["gd"], ..HASH },
+    Qml: Facts { name: "QML", id: "qml", extensions: &["qml"], ..SLASHES },
+    Verilog: Facts { name: "Verilog", id: "verilog", extensions: &["v"], ..SLASHES },
+    SystemVerilog: Facts { name: "SystemVerilog", id: "systemverilog", extensions: &["sv", "svh", "vh"], ..SLASHES },
+    Vhdl: Facts { name: "VHDL", id: "vhdl", extensions: &["vhd", "vhdl"], ..DASHES },
+    Fortran: Facts { name: "Fortran", id: "fortran", syntax: Coloured::By("Fortran (Modern)"), extensions: &["f90", "f95", "f03", "f08"], ..PLAIN },
+    FortranFixed: Facts { name: "Fortran (Fixed Form)", id: "FortranFixedForm", extensions: &["f", "f77", "for"], ..PLAIN },
+    Ada: Facts { name: "Ada", id: "ada", extensions: &["adb", "ads"], ..DASHES },
+    Assembly: Facts { name: "Assembly", id: "asm", syntax: Coloured::By("x86_64 Assembly"), extensions: &["asm", "nasm"], ..SEMICOLON },
+    ArmAssembly: Facts { name: "ARM Assembly", id: "arm", extensions: &["s"], ..PLAIN },
+    Solidity: Facts { name: "Solidity", id: "solidity", extensions: &["sol"], ..SLASHES },
+    RobotFramework: Facts { name: "Robot Framework", id: "robotframework", extensions: &["robot"], ..HASH },
+    Graphviz: Facts { name: "Graphviz", id: "dot", syntax: Coloured::By("Graphviz (DOT)"), extensions: &["dot", "gv"], ..SLASHES },
+    Starlark: Facts { name: "Starlark", id: "starlark", extensions: &["bzl", "bazel", "star"], files: &["BUILD", "WORKSPACE"], ..HASH },
+    GithubActions: Facts { name: "GitHub Actions", id: "github-actions-workflow", syntax: Coloured::By("Github Actions"), ..HASH },
 }
 
 impl Language {
@@ -121,6 +252,11 @@ impl Language {
         self.facts().name
     }
 
+    /// What is mostly read, not run.
+    pub fn is_prose(self) -> bool {
+        matches!(self, Language::PlainText | Language::Markdown | Language::Mdx | Language::Latex | Language::Typst | Language::Restructuredtext)
+    }
+
     /// JavaScript, or TypeScript in either of its spellings.
     pub fn is_script(self) -> bool {
         matches!(self, Language::JavaScript | Language::TypeScript | Language::Tsx)
@@ -139,13 +275,13 @@ impl Language {
         let id = id.trim().to_ascii_lowercase();
         let of = |is: &dyn Fn(&Facts) -> bool| Language::ALL.iter().copied().find(|language| is(language.facts()));
         of(&|facts| facts.id == id)
-            .or_else(|| of(&|facts| facts.name.eq_ignore_ascii_case(&id) || facts.syntax.is_some_and(|name| name.eq_ignore_ascii_case(&id))))
+            .or_else(|| of(&|facts| facts.name.eq_ignore_ascii_case(&id) || facts.coloured().is_some_and(|name| name.eq_ignore_ascii_case(&id))))
             .or_else(|| of(&|facts| facts.extensions.contains(&&*id) || facts.aliases.contains(&&*id)))
     }
 
     /// The language a syntax colours, by the name the definition gives itself.
     pub fn of_syntax(name: &str) -> Language {
-        let known = Language::ALL.iter().copied().find(|language| language.facts().syntax.unwrap_or(language.name()) == name);
+        let known = Language::ALL.iter().copied().find(|language| language.syntax_name() == Some(name));
         known.unwrap_or_else(|| Language::Other(unlisted(name)))
     }
 
@@ -175,7 +311,7 @@ impl Language {
     /// Guarded by a test: a name that no longer exists in the set is a
     /// language that silently stopped being coloured.
     pub fn syntax_name(self) -> Option<&'static str> {
-        (self != Language::PlainText).then(|| self.facts().syntax.unwrap_or(self.name()))
+        self.facts().coloured()
     }
 }
 

@@ -36,6 +36,8 @@ pub enum Kind {
     Font,
     /// What the titles of the windows say.
     WindowTitle,
+    /// The language servers of a language.
+    Servers(crate::syntax::Language),
     /// What to colour *this* file with, and — the other question with the same
     /// list of answers — what to colour every file with its extension with.
     /// Both were a menu hanging off the status bar's syntax button, which meant
@@ -122,6 +124,7 @@ impl Kind {
             Kind::ColorScheme => "pick the colours of the code".to_string(),
             Kind::Font => "pick the font of the text".to_string(),
             Kind::WindowTitle => "what the title of a window says".to_string(),
+            Kind::Servers(language) => format!("the language servers of {}", language.name()),
             Kind::Syntax => "colour this file with…".to_string(),
             Kind::SyntaxPin(key) => format!("open every {key} as…"),
             Kind::Folder => "open a folder you have worked in".to_string(),
@@ -248,6 +251,7 @@ pub enum Value {
     Font(String),
     /// What `window_title` is set to.
     WindowTitle(String),
+    Server { language: crate::syntax::Language, pick: crate::workers::lsp::Pick, missing: bool },
     /// A folder out of `folders.json` — every root this editor has ever been
     /// pointed at. Picking one shows it beside the roots already there rather
     /// than replacing them, which is what *Promote* means everywhere else.
@@ -309,6 +313,7 @@ impl Row {
             Value::Scheme(name) => Action::SetColorScheme(name.clone()),
             Value::Font(name) => Action::SetFont(name.clone()),
             Value::WindowTitle(title) => Action::SetWindowTitle(title.clone()),
+            Value::Server { language, pick, missing } => Action::PickLanguageServer { language: *language, pick: pick.clone(), missing: *missing },
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
             Value::Git { op, paths, branch } => Action::GitRun {
                 op: op.with_text(branch),
@@ -680,6 +685,34 @@ impl Palette {
             })
             .collect();
         Palette::new(Kind::Font, rows, String::new(), selected, None)
+    }
+
+    /// The servers there are for a language, what is used now first said.
+    pub fn servers(language: crate::syntax::Language, config: &crate::user::lsp::Lsp, here: &std::collections::HashSet<String>) -> Palette {
+        use crate::workers::lsp::{choices, Pick};
+        let said = config.chosen_for(language);
+        let row = |caption: String, pick: Pick, missing: bool| Row::plain(caption, Value::Server { language, pick, missing });
+        let mark = |is_used: bool| if is_used { ", in use" } else { "" };
+        let mut rows = vec![
+            row(format!("Automatic: the best one installed, and the linters of the project{}", mark(said.is_none())), Pick::Automatic, false),
+            row(format!("None{}", mark(said.is_some_and(Vec::is_empty))), Pick::Nothing, false),
+        ];
+        let choices = choices(config, language);
+        let selected = match said {
+            None => 0,
+            Some(_) => choices.iter().position(|choice| choice.picked).map_or(1, |at| at + rows.len()),
+        };
+        rows.extend(choices.into_iter().map(|choice| {
+            let is_here = here.contains(&choice.name);
+            let state = match (is_here, choice.can_install) {
+                (true, _) => "",
+                (false, true) => ", to install",
+                (false, false) => ", not installed",
+            };
+            let about = if choice.about.is_empty() { String::new() } else { format!(" ({})", choice.about) };
+            row(format!("{}{}{state}{about}", choice.name, mark(choice.picked)), Pick::Server(choice.name.clone()), !is_here && !choice.picked)
+        }));
+        Palette::new(Kind::Servers(language), rows, String::new(), selected, None)
     }
 
     /// The titles there are to choose from, and the user's own where it is none

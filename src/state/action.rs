@@ -1083,6 +1083,11 @@ pub enum Action {
     FontRead { wanted: crate::workers::fonts::Wanted, faces: crate::workers::fonts::Faces },
     /// Every family installed, listed off the UI thread for the palette.
     FontsListed(Vec<String>),
+    /// Which servers of a language are on this machine, for the list to pick from.
+    ServersListed { language: crate::syntax::Language, here: std::collections::HashSet<String> },
+    /// Use this server for a language, or not any more. One that is `missing` is
+    /// then offered.
+    PickLanguageServer { language: crate::syntax::Language, pick: crate::workers::lsp::Pick, missing: bool },
     /// Draw text with the font of this name from now on.
     SetFont(String),
     /// Wear this look from now on.

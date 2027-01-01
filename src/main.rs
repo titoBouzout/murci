@@ -31,6 +31,11 @@ fn main() -> eframe::Result<()> {
     {
         std::process::exit(workers::os::administrator::write_for(text.as_ref(), path.as_ref()));
     }
+    if let [_, asked, address] = std::env::args().collect::<Vec<_>>().as_slice()
+        && asked == workers::lsp::RELAY
+    {
+        std::process::exit(workers::lsp::relay(address));
+    }
     if launch::asks_version(std::env::args_os().skip(1)) {
         let version = format!("{} {}\n", state::window::NAME, env!("CARGO_PKG_VERSION"));
         #[cfg(windows)]

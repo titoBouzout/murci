@@ -14925,7 +14925,9 @@ fn main(el: DOMElement)
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::OfferInstall { view: tab }, &w);
         let view = state.win().tabs[state.win().active_tab.unwrap()].id;
-        let plans = crate::workers::lsp::install_plans(Language::Python, &Default::default());
+        // What stands beside is offered where a project misses it.
+        let mut plans = crate::workers::lsp::install_plans(Language::Python, &Default::default());
+        plans.retain(|plan| crate::workers::lsp::candidates(Language::Python).iter().any(|known| known.command == plan.command));
         assert!(plans.len() > 1, "python has more than one server to offer");
         let picks = |state: &AppState| -> Vec<(String, bool)> {
             state.shelves[&view]
@@ -14954,6 +14956,45 @@ fn main(el: DOMElement)
         state.apply(Action::PickServer { view, index: 1 }, &w);
         assert_eq!(state.shelves[&view].plan().map(|p| p.command.clone()), Some(plans[1].command.clone()));
         assert_eq!(picks(&state)[1], (plans[1].command.clone(), true));
+    }
+
+    /// The list of servers is asked for, said once the disk answered, and what
+    /// is picked of it is written to `lsp.json`.
+    #[test]
+    fn language_servers_are_chosen_from_a_list() {
+        use crate::workers::lsp::Pick;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(Some(crate::testing::temp_path("chosen.py")), Rope::from_str("x = 1\n")));
+        state.docs[doc].language = Language::Python;
+        state.open_doc_tab(doc);
+        let action = Command::ChooseLanguageServers.to_action(&state).expect("a file has a language");
+        state.apply(action, &w);
+        assert!(state.win().palette.is_none(), "nothing is drawn before the disk answers");
+        state.apply(Action::ServersListed { language: Language::Python, here: ["ruff".to_string()].into() }, &w);
+        let captions: Vec<String> = state.win().palette.as_ref().expect("the list").rows().iter().map(|row| row.caption.clone()).collect();
+        assert!(captions[0].ends_with("in use"), "{captions:?}");
+        assert!(captions.iter().any(|caption| caption.starts_with("ruff") && !caption.contains("install")), "{captions:?}");
+        assert!(captions.iter().any(|caption| caption.starts_with("ty, to install")), "{captions:?}");
+
+        let pick = |name: &str, missing| Action::PickLanguageServer { language: Language::Python, pick: Pick::Server(name.into()), missing };
+        state.apply(pick("ty", false), &w);
+        assert!(state.win().palette.is_none());
+        assert_eq!(state.lsp_settings.chosen["python"], ["ty", "..."]);
+        // One that is missing is offered first in the tab that installs it.
+        state.apply(pick("pylsp", true), &w);
+        assert_eq!(state.lsp_settings.chosen["python"], ["pylsp", "..."]);
+        let view = state.active_tab_id().expect("the offer");
+        assert_eq!(state.shelves[&view].plan().map(|plan| plan.command.as_str()), Some("pylsp"));
+        // One of no language is among those offered too, and is the one picked.
+        state.apply(pick("harper-ls", true), &w);
+        assert_eq!(state.lsp_settings.chosen["python"], ["pylsp", "...", "harper-ls"]);
+        let view = state.active_tab_id().expect("the offer");
+        assert_eq!(state.shelves[&view].plan().map(|plan| plan.command.as_str()), Some("harper-ls"));
+        let lit = |state: &AppState| state.shelves[&view].buttons.iter().filter(|b| b.on && matches!(b.command, Command::PickServer(_))).map(|b| b.caption.clone()).collect::<Vec<_>>();
+        assert_eq!(lit(&state), ["harper-ls"]);
+        state.apply(Action::PickLanguageServer { language: Language::Python, pick: Pick::Automatic, missing: false }, &w);
+        assert!(state.lsp_settings.chosen.is_empty());
     }
 
     /// Two projects run two servers of one kind, and one of them failing says

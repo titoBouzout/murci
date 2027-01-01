@@ -1063,7 +1063,7 @@ mod tests {
     #[test]
     fn a_fence_names_its_syntax() {
         let segments = |fence: &str| render(&format!("```{fence}\nx\n```"), Language::Rust, None).segments;
-        assert_eq!(segments("graphql")[0].name.as_deref(), Some("graphql"));
+        assert_eq!(segments("nsis")[0].name.as_deref(), Some("nsis"));
         assert_eq!(segments("ts {1,2}")[0].language, Language::TypeScript);
         assert_eq!(segments("ignore")[0].language, Language::Rust);
         assert_eq!(segments("text")[0].language, Language::PlainText);

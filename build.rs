@@ -20,6 +20,11 @@
 //! is one set with one definition per language, Sublime's wherever there is a
 //! choice.
 //!
+//! And under those, what neither has: the languages whose definitions have a
+//! repository of their own, each a row of `src/syntax/sources.json` with the
+//! licence it is under. One that is gone, or is under another licence than its
+//! row says, leaves the copy there is, and the build says so.
+//!
 //! **From their YAML, never from a dump.** `two-face` publishes that same
 //! curation as a `bincode` dump built by an unmodified `syntect`, which is
 //! where these used to come from, and it was a rope tying the parser's
@@ -35,7 +40,7 @@
 //!
 //! ### The network
 //!
-//! A build that cannot reach GitHub is not a build that fails. Both downloads
+//! A build that cannot reach GitHub is not a build that fails. The downloads
 //! are cached in `.syntaxes/` beside this file, each keyed by the commit it
 //! came from, and a build with a cache and no network uses the cache. A build
 //! with neither says so — one `cargo:warning` — and produces a set with Plain
@@ -57,6 +62,8 @@ use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 mod untangle;
 #[path = "src/syntax/harvest.rs"]
 mod harvest;
+#[path = "src/syntax/sources.rs"]
+mod sources;
 
 
 /// Sublime Text's default packages. `codeload` is GitHub's plain-file
@@ -92,6 +99,9 @@ const STAMP_SHAPE: &str = "+metadata";
 /// can read.
 const OURS_FIND_RESULTS: &str = include_str!("src/syntax/Find Results.sublime-syntax");
 
+/// The repositories of what neither Sublime nor `bat` has.
+const SOURCES: &str = include_str!("src/syntax/sources.json");
+
 /// What Explorer shows of the program, and what it asks of Windows. Only where
 /// it is built on Windows, whose tools make them.
 #[cfg(windows)]
@@ -117,6 +127,9 @@ fn main() {
     println!("cargo:rerun-if-changed={CRATES}");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-changed=src/syntax/harvest.rs");
+    println!("cargo:rerun-if-changed=src/syntax/sources.rs");
+    println!("cargo:rerun-if-changed=src/syntax/sources.json");
+    println!("cargo:rerun-if-changed=.syntaxes/sources/commits");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
@@ -134,6 +147,8 @@ fn main() {
     let mut report = vec![fetched];
     let extra_fetched = fetch_extra(&cache, &extra_at, &out, &mut report);
     report.push(extra_fetched);
+    let sources = sources::read(SOURCES).expect("reading src/syntax/sources.json");
+    fetch_sources(&cache, &sources, &out, &mut report);
 
     // Flattened and validated into `OUT_DIR`, one file at a time, because
     // `add_from_folder` gives up on the whole folder at the first definition
@@ -145,7 +160,7 @@ fn main() {
     // about knowing; order of adding is about who wins.
     let staged = out.join("packages");
     let _ = std::fs::remove_dir_all(&staged);
-    let sublime = stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
+    let sublime = stage(&packages, &staged.join("Packages"), "", &mut report, &as_is, &|_, _| false);
     let (loaded, skipped) = (sublime.loaded, sublime.skipped);
     let mut ours = sublime.ours;
 
@@ -179,14 +194,39 @@ fn main() {
     let third_party = stage(
         &extra_at,
         &extra_staged.join("Packages"),
+        "",
         &mut report,
+        &as_is,
         &|name, scope| ours.contains(name) || ours.contains(scope),
     );
-    let (extra, extra_skipped) = (third_party.loaded, third_party.skipped);
+    let (mut extra, mut extra_skipped, mut extra_metadata) = (third_party.loaded, third_party.skipped, third_party.metadata);
+    ours.extend(third_party.ours);
+    let mut untangled = sublime.untangled + third_party.untangled;
+    if (extra > 0 || third_party.metadata > 0)
+        && let Err(e) = builder.add_from_folder(&extra_staged)
+    {
+        println!("cargo:warning=syntaxes: third-party: {e}");
+    }
+    // Then a repository at a time, each without what is there already.
+    for source in &sources {
+        let at = out.join("sources").join(&source.package);
+        let _ = std::fs::remove_dir_all(&at);
+        let written = |text: &str| sources::rewritten(text, &source.written);
+        let drop_if = |name: &str, scope: &str| ours.contains(name) || ours.contains(scope);
+        let from = cache.join("sources").join(&source.package);
+        let one = stage(&from, &at.join("Packages").join(&source.package), &source.package, &mut report, &written, &drop_if);
+        if one.loaded > 0
+            && let Err(e) = builder.add_from_folder(&at)
+        {
+            println!("cargo:warning=syntaxes: {}: {e}", source.repository);
+        }
+        (extra, extra_skipped, extra_metadata) = (extra + one.loaded, extra_skipped + one.skipped, extra_metadata + one.metadata);
+        ours.extend(one.ours);
+        untangled += one.untangled;
+    }
     // Upstream rewrote a pattern a row was written for: the row is dead, and
     // whether its replacement is still slow is a question for the probe again.
     let untangle_rows = untangle::UNTANGLE.len();
-    let untangled = sublime.untangled + third_party.untangled;
     if loaded > 0 && extra > 0 && untangled != untangle_rows {
         println!(
             "cargo:warning=syntaxes: {} of {untangle_rows} untangle rows no longer match upstream",
@@ -196,11 +236,6 @@ fn main() {
     report.push(format!(
         "untangled: {untangled} of {untangle_rows} patterns rewritten"
     ));
-    if (extra > 0 || third_party.metadata > 0)
-        && let Err(e) = builder.add_from_folder(&extra_staged)
-    {
-        println!("cargo:warning=syntaxes: third-party: {e}");
-    }
     report.push(format!(
         "third-party: {extra} definitions, {extra_skipped} skipped or already Sublime's"
     ));
@@ -297,7 +332,7 @@ fn main() {
          {comments} of them with a comment token, {scopeless} dropped for \
          having no scope",
         sublime.metadata,
-        third_party.metadata,
+        extra_metadata,
     ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {summary}");
@@ -435,6 +470,7 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
     for (what, from, wanted) in [
         ("Syntax definitions (Sublime Text)", cache.join("Packages"), licence),
         ("Syntax definitions", extra.join("syntaxes"), anything),
+        ("Syntax definitions, each from its own repository", extra.join("sources"), anything),
         ("Colour schemes", extra.join("themes"), anything),
         ("The collection those two are from (bat)", extra.join("bat"), anything),
     ] {
@@ -492,6 +528,7 @@ fn licences(cache: &Path, out: &Path, report: &mut Vec<String>) {
 /// matching the end of the path a file was loaded from. `to` therefore ends in
 /// `Packages/`, and everything keeps the place it had upstream.
 ///
+/// `package` is the folder they are in there, where `from` is that folder.
 /// `drop_if` is asked about each definition by name and by scope, and the ones
 /// it claims are never written: that is how the third-party set is staged
 /// without the languages Sublime already answers for. It is asked *after* the
@@ -511,10 +548,17 @@ struct Staged {
     ours: std::collections::HashSet<String>,
 }
 
+/// A definition as it came.
+fn as_is(text: &str) -> String {
+    text.to_string()
+}
+
 fn stage(
     from: &Path,
     to: &Path,
+    package: &str,
     report: &mut Vec<String>,
+    written: &dyn Fn(&str) -> String,
     drop_if: &dyn Fn(&str, &str) -> bool,
 ) -> Staged {
     let mut staged = Staged {
@@ -535,14 +579,14 @@ fn stage(
             continue;
         };
         let text = match std::fs::read_to_string(file) {
-            Ok(text) => text,
+            Ok(text) => written(&text),
             Err(e) => {
                 report.push(format!("skipped {}: {e}", rel.display()));
                 staged.skipped += 1;
                 continue;
             }
         };
-        let (text, untangled) = untangle::untangle(&slashed(rel), &text);
+        let (text, untangled) = untangle::untangle(&slashed(&Path::new(package).join(rel)), &text);
         staged.untangled += untangled;
         // Parsed here and thrown away: this is the question "will the set
         // still build with this in it", asked before the answer can take the
@@ -605,7 +649,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let source = std::env::var("MURCI_SYNTAXES_SOURCE").unwrap_or_else(|_| SOURCE.into());
     let pinned = source != SOURCE;
 
-    if std::env::var_os("MURCI_SYNTAXES_FETCH").is_none() {
+    if !is_asked("sublime") {
         return match packages.is_dir() {
             true => format!("not asked to fetch, cached {have}"),
             false => "not asked to fetch and no cache: the third-party set only".into(),
@@ -746,7 +790,7 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     let have = have.trim().to_string();
     let short = |sha: &str| sha[..sha.len().min(12)].to_string();
 
-    if std::env::var_os("MURCI_SYNTAXES_FETCH").is_none() {
+    if !is_asked("bat") {
         return match extra.is_dir() {
             true => format!("third-party: not asked to fetch, cached {}", short(&have)),
             false => "third-party: not asked to fetch and no cache, none of them".into(),
@@ -913,6 +957,141 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
         notices.len(),
         short(&want)
     )
+}
+
+/// Brings each repository of `sources.json` up to date, and says what it did.
+///
+/// A clone without its files, and then only those that are kept: some of them
+/// are a definition of a few kilobytes in somebody's whole website. One that is
+/// gone, or is under another licence than its row says, leaves the copy there
+/// is. Never fatal, like [`fetch`].
+fn fetch_sources(cache: &Path, sources: &[sources::Source], out: &Path, report: &mut Vec<String>) {
+    let commits = cache.join("sources/commits");
+    let had = std::fs::read_to_string(&commits).unwrap_or_default();
+    let had: std::collections::BTreeMap<&str, &str> = had.lines().filter_map(|line| line.split_once(' ')).collect();
+    if !is_asked("sources") {
+        report.push(format!("sources: not asked to fetch, {} cached", had.len()));
+        return;
+    }
+    let work = out.join("fetched");
+    let _ = std::fs::remove_dir_all(&work);
+    // Waiting for the network is most of it.
+    let at_once = 8;
+    let fetched: Vec<Result<String, String>> = sources
+        .chunks(at_once)
+        .flat_map(|some| {
+            std::thread::scope(|scope| {
+                let all: Vec<_> = some
+                    .iter()
+                    .map(|source| {
+                        let (had, work) = (had.get(source.repository.as_str()).copied(), work.join(&source.package));
+                        scope.spawn(move || fetch_source(cache, source, had, &work))
+                    })
+                    .collect();
+                all.into_iter().map(|one| one.join().unwrap_or_else(|_| Err("it could not be fetched".into()))).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&work);
+    let mut now = String::new();
+    for (source, fetched) in sources.iter().zip(fetched) {
+        let had = had.get(source.repository.as_str());
+        let commit = match fetched {
+            Ok(commit) => Some(commit),
+            Err(why) => {
+                report.push(not_refreshed(format!("{}: {why}, {}", source.repository, if had.is_some() { "cached" } else { "none of it" })));
+                had.map(|had| had.to_string())
+            }
+        };
+        if let Some(commit) = commit {
+            now.push_str(&format!("{} {commit}\n", source.repository));
+        }
+    }
+    report.push(format!("sources: {} of {}", now.lines().count(), sources.len()));
+    if let Err(why) = std::fs::write(&commits, now) {
+        println!("cargo:warning=syntaxes: which commits they are of was not kept: {why}");
+    }
+}
+
+/// One of them, and the commit it is at.
+fn fetch_source(cache: &Path, source: &sources::Source, had: Option<&str>, work: &Path) -> Result<String, String> {
+    let into = cache.join("sources").join(&source.package);
+    let address = format!("https://github.com/{}", source.repository);
+    let said = run(Command::new("git").env("GIT_TERMINAL_PROMPT", "0").args(["ls-remote", &address, "HEAD"]))?;
+    let commit = said.split_whitespace().next().ok_or("it has nothing in it")?.to_string();
+    let has_all = into.is_dir() && source.files.iter().all(|file| into.join(file).is_file());
+    if had == Some(&commit) && has_all {
+        return Ok(commit);
+    }
+    let here = |file: &String| format!("/{}", Path::new(&source.folder).join(file).display());
+    let mut wanted: Vec<String> = match source.files.is_empty() {
+        true => ["sublime-syntax", "tmPreferences"].map(|ending| format!("{}/**/*.{ending}", source.folder)).to_vec(),
+        false => source.files.iter().map(here).collect(),
+    };
+    wanted.extend(source.notices.iter().chain(&source.licence_in).map(|file| format!("/{file}")));
+    wanted.extend(["/LICEN*", "/Licen*", "/COPYING*"].map(str::to_string));
+    sparse(&address, work, &wanted)?;
+
+    // Whose licence it is before anything of it is kept.
+    let mut notices = Vec::new();
+    match &source.licence_in {
+        Some(file) => notices.push(work.join(file)),
+        None => notices.extend(std::fs::read_dir(work).map_err(|why| why.to_string())?.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && is_licence(path))),
+    }
+    let is_under = |path: &PathBuf| std::fs::read_to_string(path).is_ok_and(|text| sources::licence_of(&text) == Some(source.licence.as_str()));
+    if !notices.iter().any(is_under) {
+        return Err(format!("its licence is not {} any more", source.licence));
+    }
+    notices.extend(source.notices.iter().map(|file| work.join(file)));
+    let licences = cache.join("extra-licences/sources").join(&source.package);
+    let from = work.join(&source.folder);
+    let mut files = Vec::new();
+    collect(&from, &mut files, &|path| is_definition(path) || is_metadata(path));
+    // What only its own tests are made of.
+    files.retain(|path| path.strip_prefix(&from).is_ok_and(|rel| !rel.starts_with("test") && !rel.starts_with("tests")));
+    if let Some(repository) = &source.licences_from {
+        let each = licences_of_each(repository, source, &files, &work.with_extension("licences"))?;
+        files = each.iter().map(|(file, _)| file.clone()).collect();
+        let texts: Vec<PathBuf> = each.into_iter().map(|(_, text)| text).collect();
+        harvest(&work.with_extension("licences"), &licences.with_extension("each"), &texts).map_err(|why| why.to_string())?;
+    }
+    harvest(&from, &into, &files).and_then(|()| harvest(work, &licences, &notices)).map_err(|why| why.to_string())?;
+    Ok(commit)
+}
+
+/// The definitions whose own licence may come in, each with the file that says
+/// it: Linguist keeps one for every grammar it has.
+fn licences_of_each(repository: &str, source: &sources::Source, files: &[PathBuf], work: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let texts = "vendor/licenses/git_submodule";
+    sparse(&format!("https://github.com/{repository}"), work, &["/grammars.yml".into(), format!("/{texts}/*")])?;
+    let table = std::fs::read_to_string(work.join("grammars.yml")).map_err(|why| why.to_string())?;
+    let grammars = sources::grammars(&table);
+    let mut each = Vec::new();
+    for file in files {
+        let scope = file.file_stem().unwrap_or_default().to_string_lossy();
+        let notice = grammars.get(&*scope).map(|name| work.join(texts).join(format!("{name}.dep.yml")));
+        let text = notice.as_ref().and_then(|notice| std::fs::read_to_string(notice).ok()).unwrap_or_default();
+        match notice.filter(|_| sources::is_permissive(sources::noticed(&text))) {
+            Some(notice) => each.push((file.clone(), notice)),
+            None => println!("cargo:warning=syntaxes: {}: {scope} left out, under {:?}", source.repository, sources::noticed(&text)),
+        }
+    }
+    Ok(each)
+}
+
+/// A clone of only the files that match these, as `.gitignore` writes them.
+fn sparse(address: &str, work: &Path, wanted: &[String]) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(work);
+    let at = work.to_string_lossy().into_owned();
+    run(Command::new("git").env("GIT_TERMINAL_PROMPT", "0").args(["clone", "--quiet", "--depth=1", "--filter=blob:none", "--no-checkout", address, &at]))?;
+    run(Command::new("git").args(["-C", &at, "sparse-checkout", "set", "--no-cone"]).args(wanted))?;
+    run(Command::new("git").args(["-C", &at, "checkout", "--quiet"])).map(drop)
+}
+
+/// Whether `make syntaxes` is asking what there is of this: everything, or the
+/// one it names.
+fn is_asked(what: &str) -> bool {
+    std::env::var("MURCI_SYNTAXES_FETCH").is_ok_and(|asked| asked == "1" || asked == what)
 }
 
 /// Somebody asked for what is new and has what there was: said, and not only reported.

@@ -163,6 +163,8 @@ pub struct Started {
     command: String,
     basis: Basis,
     tuning: Tuning,
+    /// What it is told as it starts.
+    options: Value,
 }
 
 /// Where asking about one file's diagnostics has got to.
@@ -507,6 +509,8 @@ pub(super) fn run(
     let mut due: Option<Instant> = None;
     // The servers on their way, and the numbers told apart by.
     let mut starting: HashMap<Key, Starting> = HashMap::new();
+    // What Vue's server asked of TypeScript's while that was on its way.
+    let mut for_typescript: Vec<LspMessage> = Vec::new();
     let mut numbers = 0u64..;
     // What was held for one that has started, ahead of what came since.
     let (again_tx, again) = crossbeam_channel::unbounded::<LspMessage>();
@@ -547,6 +551,12 @@ pub(super) fn run(
                     if let Some(waits) = starting.get_mut(&key) {
                         waits.held.push((Instant::now(), msg));
                         continue;
+                    }
+                }
+                // There now, or not coming: either way there is an answer.
+                if matches!(msg, LspMessage::Launched { .. }) {
+                    for question in for_typescript.drain(..) {
+                        let _ = self_tx.send(question);
                     }
                 }
                 match msg {
@@ -1075,6 +1085,36 @@ pub(super) fn run(
                             sweep::stop(server);
                         }
                     }
+
+                    // The server of Vue knows the templates, and has no TypeScript in
+                    // it: it asks ours, by way of its client.
+                    LspMessage::Internal(key, pid, Said::ForTypescript(asked))
+                        if !servers.iter().any(|(of, server)| of.1 == key.1 && typescript::takes_vue(&server.command))
+                            && starting.keys().any(|of| of.1 == key.1 && registry.specs(&of.0).iter().any(|spec| typescript::takes_vue(&spec.name))) =>
+                    {
+                        for_typescript.push(LspMessage::Internal(key, pid, Said::ForTypescript(asked)));
+                    }
+
+                    LspMessage::Internal(key, _, Said::ForTypescript([id, command, with])) => {
+                        let is_theirs = |(of, server): &(&Key, &mut Server)| of.1 == key.1 && typescript::takes_vue(&server.command);
+                        match servers.iter_mut().find(is_theirs) {
+                            Some((_, server)) => {
+                                let question = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": format!("{}{id}", typescript::FOR_VUE),
+                                    "method": "workspace/executeCommand",
+                                    "params": { "command": "typescript.tsserverRequest", "arguments": [command, with] },
+                                });
+                                match server.initialized {
+                                    true => server.writer.send(question),
+                                    false => server.queued.push(question.to_string()),
+                                }
+                            }
+                            None => answer_vue(&mut servers, &key.1, &id, &Value::Null),
+                        }
+                    }
+
+                    LspMessage::Internal(key, _, Said::FromTypescript { id, answer }) => answer_vue(&mut servers, &key.1, &id, &answer),
 
                     LspMessage::Internal(key, _, Said::Repaint) => {
                         if let Some(server) = servers.get_mut(&key) {
@@ -2644,7 +2684,9 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         match Running::start_owned(&mut command) {
             Ok(child) => {
                 let command = spec.name.clone();
-                return Ok(Started { child, command, basis, tuning });
+                let options = said.map(|said| said.initialization_options.clone()).unwrap_or_default();
+                let options = typescript::placed(options, &command, root, servers_dir.as_deref(), basis.vue.as_deref());
+                return Ok(Started { child, command, basis, tuning, options });
             }
             // Name every server that was tried, not just the first: "install
             // this one" is bad advice when any of three would have done.
@@ -2655,6 +2697,9 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
                     true => program.is_file().then_some(program),
                     false => crate::workers::program::on_path(&spec.command),
                 };
+                if let Found::Run { by, .. } = spec.found {
+                    return Err(LspStatus::Failed(format!("{} needs {by}, which was not found", spec.name)));
+                }
                 if let Some(there) = there {
                     return Err(LspStatus::Failed(format!("{} is there, but what runs it was not found", there.display())));
                 }
@@ -2873,6 +2918,13 @@ fn client_capabilities() -> Value {
             })
 }
 
+/// Hand what TypeScript's server said to the one of Vue that asked.
+fn answer_vue(servers: &mut HashMap<Key, Server>, root: &Root, id: &Value, answer: &Value) {
+    for (_, server) in servers.iter_mut().filter(|(key, server)| key.1 == *root && server.command == typescript::VUE) {
+        notify(server, "tsserver/response", json!([[id, answer]]));
+    }
+}
+
 /// Take on a process that has started: listen to it, and introduce ourselves.
 fn welcome(
     started: Started,
@@ -2883,7 +2935,7 @@ fn welcome(
     actions: &Sender<Action>,
     tuning: &Tuning,
 ) -> Result<Server, LspStatus> {
-    let Started { mut child, command: spec_command, basis, tuning: with } = started;
+    let Started { mut child, command: spec_command, basis, tuning: with, options } = started;
     let root = key.1.as_deref();
     // Said when it was asked for, by the name of the first to be tried.
     if registry.best(key) != spec_command {
@@ -2960,13 +3012,12 @@ fn welcome(
     }
 
     let root_uri = root.map(file_uri);
-    // What this server wants said at startup, which is different for every one
+    // What this server wants said at startup (`options`), which is different for every one
     // of them and is therefore not the editor's to know: it is what
     // `lsp.json` says under this server's name. The template ships the one
     // this editor has actually been bitten by — tsserver decides how much
     // memory it may use from what it is told here, and left to itself on a big
     // enough project it decides to use all of it and node aborts.
-    let options = with.of(&spec_command).map(|said| said.initialization_options.clone()).unwrap_or_default();
     writer.send(json!({
         "jsonrpc": "2.0",
         "id": INITIALIZE,

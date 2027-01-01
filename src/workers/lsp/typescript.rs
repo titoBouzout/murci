@@ -1,6 +1,7 @@
 //! Finding a TypeScript that is its own language server: from 7 on the package
 //! is a native `tsc`, and `tsc --lsp` is the server.
 
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The first release whose own server is used: the one before it had no way to
@@ -49,6 +50,69 @@ pub fn installed_for(dir: &Path) -> Option<(PathBuf, String)> {
 /// The one installed from here, into the folder of servers.
 pub(super) fn installed_in(servers: &Path) -> Option<PathBuf> {
     server_in(&package_under(&servers.join(OURS)))
+}
+
+/// Vue's server, by its name.
+pub(super) const VUE: &str = "vue-language-server";
+
+/// How the id of a question that Vue's server has for TypeScript's starts: what
+/// follows is its own.
+pub(super) const FOR_VUE: &str = "vue:";
+
+/// Whether a server of TypeScript answers those.
+pub(super) fn takes_vue(command: &str) -> bool {
+    matches!(command, "typescript-language-server" | "vtsls")
+}
+
+/// Whether Vue is among what a project depends on.
+pub(super) fn uses_vue(root: &Path) -> bool {
+    let package = std::fs::read(root.join("package.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let depends = |on: &str| ["dependencies", "devDependencies"].iter().any(|kind| package.as_ref().is_some_and(|package| package[kind].get(on).is_some()));
+    depends("vue") || depends("nuxt")
+}
+
+/// The package Vue's server is in, whoever installed it. npm leaves a link to
+/// what is in it, except on Windows, where the packages are beside that.
+pub(super) fn vue_server() -> Option<PathBuf> {
+    const PACKAGE: &str = "@vue/language-server";
+    let program = Some(PathBuf::from(super::registry::resolve(VUE))).filter(|path| path.is_absolute()).or_else(|| crate::workers::program::on_path(VUE))?;
+    let inside = crate::disk::real(&program).ok()?;
+    inside.ancestors().find(|dir| dir.ends_with(PACKAGE)).map(Path::to_path_buf).or_else(|| Some(program.parent()?.join("node_modules").join(PACKAGE)).filter(|dir| dir.is_dir()))
+}
+
+/// What a server is told as it starts, with the places filled in that only the
+/// machine and the project know: `{typescript}` is the project's, or ours.
+pub(super) fn placed(mut options: Value, command: &str, root: Option<&Path>, servers: Option<&Path>, vue: Option<&Path>) -> Value {
+    fn fill(value: &mut Value, with: &dyn Fn() -> Option<String>) {
+        match value {
+            Value::String(text) if text.contains(PLACE) => {
+                if let Some(place) = with() {
+                    *text = text.replace(PLACE, &place);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| fill(item, with)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| fill(field, with)),
+            _ => {}
+        }
+    }
+    const PLACE: &str = "{typescript}";
+    fill(&mut options, &|| {
+        let theirs = root.and_then(installed_for).map(|(dir, _)| dir);
+        let ours = || servers.map(|servers| if cfg!(windows) { servers.to_path_buf() } else { servers.join("lib") });
+        theirs.or_else(ours).map(|dir| package_under(&dir).to_string_lossy().into_owned())
+    });
+    // Only this one takes it here; the others have a setting of their own.
+    if let Some(vue) = vue.filter(|_| command == "typescript-language-server") {
+        if options.is_null() {
+            options = json!({});
+        }
+        if let Some(options) = options.as_object_mut()
+            && let Some(plugins) = options.entry("plugins").or_insert_with(|| json!([])).as_array_mut()
+        {
+            plugins.push(json!({ "name": "@vue/typescript-plugin", "location": vue, "languages": ["vue"] }));
+        }
+    }
+    options
 }
 
 fn package_under(dir: &Path) -> PathBuf {
@@ -134,12 +198,35 @@ mod tests {
     /// The install row spells the folder and the release for itself.
     #[test]
     fn what_is_installed_is_what_is_looked_for() {
-        use crate::workers::lsp::registry::{candidates, Found};
+        use crate::workers::lsp::known::{candidates, Found};
         let row = candidates(crate::syntax::Language::TypeScript).iter().find(|known| known.found == Found::Typescript).expect("a row");
         let argv = row.install[0].argv;
         assert!(argv.contains(&format!("{{root}}/{OURS}").as_str()), "{argv:?}");
         assert!(argv.contains(&"{native_typescript_server}"), "{argv:?}");
         assert_eq!(crate::user::external::External::default().native_typescript_server, format!("typescript@^{}.{}", FROM.0, FROM.1));
+    }
+
+    /// The project's TypeScript goes before ours where a server asks which.
+    #[test]
+    fn what_a_server_is_told_has_its_places_filled_in() {
+        let root = crate::testing::temp_root().join("murci-typescript-placed");
+        let (project, servers) = (root.join("project"), root.join("servers"));
+        let package = package_under(&project);
+        std::fs::create_dir_all(&package).expect("a folder");
+        let asked = || json!({ "typescript": { "tsdk": "{typescript}/lib" } });
+        let told = |root: &Path| placed(asked(), "astro-ls", Some(root), Some(&servers), None)["typescript"]["tsdk"].as_str().map(PathBuf::from);
+        let ours = if cfg!(windows) { servers.clone() } else { servers.join("lib") };
+        assert_eq!(told(&project), Some(package_under(&ours).join("lib")));
+        std::fs::write(package.join(MANIFEST), r#"{ "version": "5.9.0" }"#).expect("a manifest");
+        assert_eq!(told(&project), Some(package.join("lib")));
+
+        let vue = Path::new("vue");
+        let plugins = placed(Value::Null, "typescript-language-server", None, None, Some(vue))["plugins"].clone();
+        assert_eq!(plugins[0]["name"], "@vue/typescript-plugin");
+        assert!(placed(Value::Null, "gopls", None, None, Some(vue)).is_null());
+
+        std::fs::write(project.join(MANIFEST), r#"{ "devDependencies": { "vue": "^3" } }"#).expect("a manifest");
+        assert!(uses_vue(&project) && !uses_vue(&root));
     }
 
     #[test]

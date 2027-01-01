@@ -161,8 +161,9 @@ mac: ## what only a Mac has: its Trash, and disks of other kinds
 
 # Every test that downloads something big. For CI, and by hand only when what it
 # covers has changed: `install` and `check` never need it. In a folder of its own.
+# MURCI_DOWNLOADS="ty ruff" takes those servers alone.
 DOWNLOADS = what_is_installed_answers languagetool_for_real a_real_update
-downloads: ## the tests that download servers and LanguageTool (~300 MB) — never needed to install
+downloads: ## the tests that download servers and LanguageTool (~3 GB) — never needed to install
 	at=$$(mktemp -d) && MURCI_SERVERS_DIR=$$at $(BUDGET) $(TEST_BUDGET) "downloads" $(CARGO) test -- --ignored --nocapture $(DOWNLOADS); \
 	  ended=$$?; rm -rf "$$at"; exit $$ended
 

@@ -19,6 +19,7 @@
   { "caption": "Problems…", "command": "show_problems" },
   { "caption": "Check Whole Project", "command": "check_project" },
   { "caption": "-" },
+  { "caption": "Choose Servers…", "command": "choose_language_servers" },
   { "caption": "Restart", "command": "restart_language_server" },
   { "caption": "Stop", "command": "stop_language_server" },
   { "caption": "Show Log", "command": "show_language_server_log" }

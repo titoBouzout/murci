@@ -35,14 +35,41 @@
   // Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file.
   "generated_line_length": 1000,
 
-  // The language servers of a language, by the language's name, or that of any syntax: {"python": ["basedpyright-langserver", "ruff"], "lua": []}. All of those named are used, and no other, and [] is none. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`.
+  // The language servers of a language, by the language's name, or that of any syntax: {"python": ["basedpyright-langserver", "ruff"], "lua": []}. All of those named are used, and no other, and [] is none. "..." among them is what Murci chooses by itself beside those: the linters the project has a configuration for and, where the list names no other, the best server installed. What only one can answer, the first that can does. A language left out has the best one installed, of those Murci knows, or the one its project brings, and beside it the linters the project has a configuration for. A server Murci does not know is named here and said where to find in `servers`.
   "use": {},
 
   // Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac.
   "server_memory_percent": 90,
 
-  // What to say to each language server, by its name. `command` is the program to run, where that is not the name: {"my-server": {"command": "/opt/my-server", "args": ["--stdio"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
+  // What to say to each language server, by its name. `command` is the program to run, where that is not the name: {"my-server": {"command": "/opt/my-server", "args": ["--stdio"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, where {typescript} is the folder of the project's TypeScript, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
   "servers": {
+    "astro-ls": {
+      "args": [],
+      "command": "",
+      "env": {},
+      "initialization_options": {
+        "typescript": {
+          "tsdk": "{typescript}/lib"
+        }
+      },
+      "settings": null
+    },
+    "golangci-lint-langserver": {
+      "args": [],
+      "command": "",
+      "env": {},
+      "initialization_options": {
+        "command": [
+          "golangci-lint",
+          "run",
+          "--output.json.path",
+          "stdout",
+          "--show-stats=false",
+          "--issues-exit-code=1"
+        ]
+      },
+      "settings": null
+    },
     "gopls": {
       "args": [],
       "command": "",
@@ -90,6 +117,18 @@
           }
         }
       }
+    },
+    "mdx-language-server": {
+      "args": [],
+      "command": "",
+      "env": {},
+      "initialization_options": {
+        "typescript": {
+          "enabled": true,
+          "tsdk": "{typescript}/lib"
+        }
+      },
+      "settings": null
     },
     "rust-analyzer": {
       "args": [],
@@ -177,6 +216,15 @@
         "provideFormatter": true
       },
       "settings": null
+    },
+    "vscode-eslint-language-server": {
+      "args": [],
+      "command": "",
+      "env": {},
+      "initialization_options": null,
+      "settings": {
+        "validate": "on"
+      }
     },
     "vscode-html-language-server": {
       "args": [],

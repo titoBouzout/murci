@@ -7,6 +7,8 @@
 //! and what that comes to is `user::color_scheme`.
 
 mod language;
+#[cfg(test)]
+mod sources;
 pub mod blocks;
 /// Upstream's own syntax tests, which are the only thing that says what these
 /// definitions are *supposed* to produce. Tests only — the corpus is not

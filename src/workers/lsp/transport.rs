@@ -315,6 +315,12 @@ impl Listener {
         match (message.method.as_deref(), &message.id) {
             (None, Some(id)) if id == &json!(INITIALIZE) => self.initialized(&message),
             (None, Some(id)) if id == &json!(SHUTDOWN) => self.ears.writer.send(json!({ "jsonrpc": "2.0", "method": "exit" })),
+            (None, Some(Value::String(id))) if id.starts_with(typescript::FOR_VUE) => {
+                let id = serde_json::from_str(&id[typescript::FOR_VUE.len()..]).unwrap_or(Value::Null);
+                // All of what `tsserver` answered, where its body is asked for.
+                let answer = tree(message.result).get_mut("body").map(Value::take).unwrap_or(Value::Null);
+                self.tell(Said::FromTypescript { id, answer });
+            }
             (None, Some(id)) => self.replied(id, &message),
             (Some(method), Some(id)) => self.requested(method, id, message.params),
             (Some(method), None) => self.notified(method, message.params),
@@ -542,6 +548,18 @@ impl Listener {
                         _ => Vec::new(),
                     };
                     self.tell(Said::Published { path, version, raw, items });
+                }
+            }
+            "tsserver/request" => {
+                // One question, or several.
+                let params = tree(params);
+                let several = params.as_array().into_iter().flatten().filter(|one| one.is_array());
+                let mut asked: Vec<&Value> = several.collect();
+                if asked.is_empty() {
+                    asked.push(&params);
+                }
+                for question in asked {
+                    self.tell(Said::ForTypescript([0, 1, 2].map(|at| question.get(at).cloned().unwrap_or(Value::Null))));
                 }
             }
             "$/progress" => {
