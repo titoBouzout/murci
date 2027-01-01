@@ -543,7 +543,7 @@ impl AppState {
     /// installing TypeScript's too — a second run into the same folder at once
     /// is two package managers writing over each other.
     pub fn installing(&self, language: Language) -> bool {
-        self.installs.values().any(|install| install.plan.languages().contains(&language))
+        self.installs.iter().any(|(of, install)| *of == language || install.plan.languages().contains(&language))
     }
 
     /// What can be installed for a language: its main servers, those the user
@@ -616,7 +616,11 @@ impl AppState {
         };
         self.append_to_job(shelf::Job::Server(language), &note, w);
         let plan = install.as_ref().map(|install| install.plan.clone());
-        let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
+        // One that is only for who names it is of no language by itself.
+        let mut languages = plan.as_ref().map_or_else(Vec::new, |plan| plan.languages());
+        if !languages.contains(&language) {
+            languages.push(language);
+        }
         // Every offer this install answered: the one it was run from, and any
         // for a language the same server serves, which waited on it.
         for served in &languages {

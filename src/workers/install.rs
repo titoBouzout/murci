@@ -39,7 +39,11 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: L
                 stopped.clone_from(&running);
                 lsp.release(running);
             };
-            let done = plan.carry_out(&fs, let_go, || steps(&actions, language, &plan, &cancel));
+            let turn = match plan.folder {
+                Some(_) => Ok(None),
+                None => turn(&cancel).map(Some),
+            };
+            let done = turn.and_then(|_turn| plan.carry_out(&fs, let_go, || steps(&actions, language, &plan, &cancel)));
             for by in stopped.into_iter().filter(|_| done.is_err()) {
                 lsp.server(ServerOp::Restart, by);
             }
@@ -51,6 +55,20 @@ pub fn run(actions: &Sender<Action>, fs: &FsHandle, lsp: &LspHandle, language: L
                 detail: done.err().unwrap_or_default(),
             });
         });
+}
+
+/// Wait for the installs that write where this one does, which share packages.
+fn turn(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static SHARED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    loop {
+        match SHARED.try_lock() {
+            Ok(held) => return Ok(held),
+            Err(std::sync::TryLockError::Poisoned(left)) => return Ok(left.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if cancel.load(Ordering::Relaxed) => return Err("stopped".into()),
+            // Stopped while it waits, it has to hear of that as well.
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
 }
 
 /// A plan stops at the first of its steps that fails.

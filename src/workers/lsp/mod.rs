@@ -3335,7 +3335,7 @@ while True:
     /// short by whoever asked is none: neither gets a server killed.
     #[test]
     fn a_slow_server_is_not_a_wedged_one() {
-        let mute = FAKE_SERVER.replace("elif method == 'textDocument/hover':", "elif method == 'never':");
+        let mute = FAKE_SERVER.replace("elif method == 'textDocument/hover':", "elif method in ('never', 'textDocument/inlayHint'): pass\n    elif method == 'never':").replace("'capabilities': {}", "'capabilities': {'inlayHintProvider': True}");
         let Some((handle, path, wait)) = stand_in(Language::Css, "murci-lsp-slow", &mute) else { return };
         let ask = |request, kind, patience| {
             handle.query(request, kind, path.clone(), to(None), 0, 0, Detail::None, patience);
@@ -3350,6 +3350,12 @@ while True:
         tell(&handle, crate::user::lsp::Lsp { answer_timeout_ms: 300, ..super::tests::said(Language::Css, "stand-in", &[&script]) });
         for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
             ask(request, kind, None);
+        }
+        // What is drawn is asked for with nobody there, however often.
+        for request in 14..15 + u64::from(MAX_SILENT) {
+            ask(request, Ask::Hints, None);
+            let again = wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request));
+            assert!(matches!(again, Some(Action::LspReply { reply: LspReply::AskAgain, .. })), "{request}");
         }
         let killed = wait(1_000, &|a| matches!(a, Action::LspServerLost { .. }));
         assert!(killed.is_none(), "killed over one pause");

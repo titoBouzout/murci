@@ -1711,7 +1711,7 @@ impl Document {
 
     /// Whether text in this language could only be a block of code in this file.
     pub fn hosts(&self, language: Language) -> bool {
-        crate::syntax::embed::is_host(self.language) && language != self.language
+        crate::syntax::embed::is_host(self.spoken()) && language != self.spoken()
     }
 
     /// Whether a server has the text as it is here, all of it or a block.

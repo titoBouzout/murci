@@ -1238,6 +1238,7 @@ pub(super) fn run(
                             if changes.is_empty() {
                                 continue;
                             }
+                            server.painted = None;
                             notify(
                                 server,
                                 "workspace/didChangeWatchedFiles",
@@ -1520,7 +1521,9 @@ pub(super) fn run(
                         // A short wait somebody asked for says nothing about
                         // the server, nor does one the last silence was part of.
                         let asked = at.checked_sub(patience);
-                        if sent && !talking && extends && server.silent_at.is_none_or(|last| asked.is_some_and(|asked| asked >= last)) {
+                        // Nor one nobody asked, which is put again by itself.
+                        let is_drawn = DRAWN.contains(&owed.kind);
+                        if sent && !talking && extends && !is_drawn && server.silent_at.is_none_or(|last| asked.is_some_and(|asked| asked >= last)) {
                             server.silent += 1;
                             server.silent_at = Some(now);
                         }
@@ -1535,7 +1538,7 @@ pub(super) fn run(
                             false if server.initialized => format!("{} is still being read", owed.about.display()),
                             false => format!("{} is still starting", server.command),
                         };
-                        reply(&actions, owed.request, LspReply::Failed(why.clone()));
+                        reply(&actions, owed.request, if is_drawn { LspReply::AskAgain } else { LspReply::Failed(why.clone()) });
                         owed.settle(Ended::Failed(why));
                     }
                     let again: Vec<PathBuf> = server
@@ -1749,7 +1752,8 @@ fn close(server: &mut Server, path: &Path) {
     server.held.remove(path);
     server.complaints.remove(path);
     server.pulls.remove(path);
-    server.painted.take_if(|painted| painted.path == path);
+    // Another's too, whose names may have been said in this one.
+    server.painted = None;
     if known {
         notify(server, "textDocument/didClose", json!({ "textDocument": { "uri": file_uri(path) } }));
     }

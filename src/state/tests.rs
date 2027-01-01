@@ -15195,6 +15195,36 @@ fn main(el: DOMElement)
         assert_eq!(state.shelves[&shown].plan().map(|plan| plan.command.as_str()), Some("ty"));
         state.apply(ended(), &w);
         assert!(!state.shelves[&shown].buttons.is_empty(), "ty is still to be installed");
+
+        // One of no language by itself is of the one it was asked for.
+        let plan = crate::workers::lsp::install_plan_of("typos-lsp", &Default::default()).expect("a plan");
+        state.install_begins(Language::Python, plan);
+        assert!(state.installing(Language::Python));
+        state.apply(ended(), &w);
+        assert!(!state.installing(Language::Python));
+    }
+
+    /// What a file hosts goes by what it was found to be, whatever its name.
+    #[test]
+    fn a_file_coloured_as_markdown_hosts_code() {
+        let mut doc = Document::new(Some("notes.mdown".into()), Rope::from_str("```js\n1\n```\n"));
+        assert!(!doc.hosts(Language::JavaScript));
+        doc.colour_as("Markdown".into(), None, Some(Language::Markdown));
+        assert!(doc.hosts(Language::JavaScript) && !doc.hosts(Language::Markdown));
+    }
+
+    /// Files that change on disk have what is drawn asked for again where a
+    /// server of theirs reads them, and nowhere else.
+    #[test]
+    fn a_change_on_disk_is_heard_by_the_servers_that_read_it() {
+        use crate::workers::lsp::Touch;
+        let (mut state, _w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].servers = vec![by(Language::Rust, Some("/project".into()))];
+        for (path, heard) in [("/project/src/lib.rs", 1), ("/elsewhere/lib.rs", 1), ("/project/notes.txt", 1), ("/project/a.rs", 2)] {
+            state.heard_on_disk(&[(path.into(), Touch::Changed)]);
+            assert_eq!(state.docs[doc].beside, heard, "{path}");
+        }
     }
 
     /// Where no server can be installed from here, the tab says how to get one.
@@ -20403,12 +20433,12 @@ fn main(el: DOMElement)
         state.apply(Action::Edit { tab: two, op: EditOp::Insert("x".into()) }, &w);
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (1, 1));
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (0, 0));
-        // One it could answer and did not is put again.
-        let able = crate::workers::lsp::Abilities { answers: crate::workers::lsp::DRAWN.into_iter().collect(), ..Default::default() };
-        state.able.insert(server, std::sync::Arc::new(able));
-        let request = ask(&mut state, one, Ask::Hints);
-        state.apply(Action::LspReply { request, reply: LspReply::Failed("timed out".into()) }, &w);
-        assert_eq!(asked(&mut state, one), 1);
+        // One it may answer later is put again, and one it refused is not.
+        for (reply, again) in [(LspReply::AskAgain, 1), (LspReply::Failed("it does not".into()), 0)] {
+            let request = ask(&mut state, one, Ask::Hints);
+            state.apply(Action::LspReply { request, reply }, &w);
+            assert_eq!(asked(&mut state, one), again);
+        }
         // Typed in and closed unsaved, a file is what the disk holds again.
         state.apply(Action::Edit { tab: two, op: EditOp::Insert("y".into()) }, &w);
         assert_eq!(asked(&mut state, one), 1);

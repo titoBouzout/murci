@@ -425,6 +425,7 @@ impl Listener {
             Some(error) if DRAWN.contains(&kind) && worth_asking_again(error) => LspReply::AskAgain,
             // It has forgotten what it said before: asked for all of it.
             Some(_) if matches!(detail, Detail::Changed { .. }) => self.repaint(),
+            Some(error) if DRAWN.contains(&kind) && is_passing(error) => LspReply::AskAgain,
             Some(error) => LspReply::Failed(error_text(error)),
             None => match self.read_reply(request, kind, about, version, detail, message.result) {
                 Some(reply) => reply,
@@ -796,6 +797,12 @@ fn error_text(error: &Value) -> String {
 fn worth_asking_again(error: &Value) -> bool {
     let retrigger = error.pointer("/data/retriggerRequest").and_then(Value::as_bool);
     matches!(error.get("code").and_then(Value::as_i64), Some(-32802..=-32800)) && retrigger != Some(false)
+}
+
+/// Whether an error is of a server that could not just now, its project still
+/// being read maybe, and not one of a question it does not take.
+fn is_passing(error: &Value) -> bool {
+    !matches!(error.get("code").and_then(Value::as_i64), Some(-32700 | -32602..=-32600 | -32802..=-32800))
 }
 
 #[cfg(test)]

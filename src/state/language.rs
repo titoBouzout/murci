@@ -144,6 +144,12 @@ impl AppState {
         self.docs.get(id).filter(|doc| doc.embedded_path().as_deref() == Some(path)).map(|_| id)
     }
 
+    /// Whether this is what a block of code in an open file is called at its
+    /// server, or was: what is said of it may come after it is taken back.
+    fn is_of_a_host(&self, path: &Path) -> bool {
+        self.doc_by_path(&path.with_extension("")).and_then(|id| self.docs.get(id)).is_some_and(|doc| doc.hosts(Language::from_path(path)))
+    }
+
     /// The buffer a server's word for a file is about.
     fn doc_named(&self, path: &Path) -> Option<DocId> {
         self.doc_by_path(path).or_else(|| self.host_of(path))
@@ -1327,10 +1333,6 @@ impl AppState {
             }
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
             LspReply::AskAgain => self.ask_later(ask.view, ask.kind),
-            // It can, and did not this time: still loading, or too slow.
-            LspReply::Failed(_) if DRAWN.contains(&ask.kind) && ask.by().and_then(|by| self.able.get(by)).is_some_and(|able| able.answers.contains(&ask.kind)) => {
-                self.ask_later(ask.view, ask.kind)
-            }
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
             LspReply::Blocks(blocks) => {
                 if let Some(doc) = self.docs.get_mut(ask.doc) {
@@ -3465,7 +3467,7 @@ impl AppState {
                     } else if items.is_empty() {
                         // Only its own words are its to take back.
                         self.take_back(&path, by);
-                    } else if said == document::Channel::Pushed && self.host_of(&path).is_none() {
+                    } else if said == document::Channel::Pushed && !self.is_of_a_host(&path) {
                         // Not of a block of code in Markdown: half of an
                         // example is no mistake.
                         self.elsewhere.entry(path).or_default().insert(by.clone(), items);
@@ -3670,10 +3672,18 @@ impl AppState {
     /// The same for files that changed on disk, where the project of a server
     /// has them and it reads their language.
     pub(super) fn heard_on_disk(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)]) {
-        let servers = &self.servers;
-        let reads = |by: &Key| touched.iter().any(|(path, _)| by.1.as_ref().is_some_and(|root| path.starts_with(root)) && servers.languages(&by.0).any(|language| language == Language::from_path(path)));
+        let keys: HashSet<Key> = self.docs.values().flat_map(|doc| doc.servers.iter().cloned()).collect();
+        if keys.is_empty() {
+            return;
+        }
+        let touched: Vec<(&Path, Language)> = touched.iter().map(|(path, _)| (path.as_path(), Language::from_path(path))).collect();
+        let reads = |by: &Key| {
+            let languages: HashSet<Language> = self.servers.languages(&by.0).collect();
+            by.1.as_ref().is_some_and(|root| touched.iter().any(|(path, language)| languages.contains(language) && path.starts_with(root)))
+        };
+        let heard: HashSet<Key> = keys.into_iter().filter(reads).collect();
         for doc in self.docs.values_mut() {
-            doc.beside += u64::from(doc.servers.iter().any(reads));
+            doc.beside += u64::from(doc.servers.iter().any(|by| heard.contains(by)));
         }
     }
 
