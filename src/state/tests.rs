@@ -8994,7 +8994,7 @@ delete::file(&a.join("one")).unwrap();
     fn server(state: &AppState, doc: DocId) -> crate::workers::lsp::Key {
         let doc = &state.docs[doc];
         let root = state.served_root(doc);
-        let of = |language| crate::workers::lsp::key_of(language, &root);
+        let of = |language| state.servers.key(language, root.clone());
         of(doc.language).or_else(|| of(Language::Rust)).expect("rust has one")
     }
 
@@ -10731,7 +10731,7 @@ fn main() { pri
         state.apply(Action::Undo { tab }, &w);
 
         // Complaints about an example are not listed as the project's.
-        let by = crate::workers::lsp::key_of(Language::JavaScript, &Some("/js".into())).unwrap();
+        let by = state.servers.key(Language::JavaScript, Some("/js".into())).unwrap();
         state.diagnostics(&by, named.clone(), None, document::Channel::Pushed, vec![complaint(4, Severity::Error, "bad")]);
         assert!(state.elsewhere.is_empty());
 
@@ -15619,7 +15619,7 @@ fn main(el: DOMElement)
         let path = state.docs[doc].path.clone().unwrap();
         let own = server(&state, doc).0;
         for by in [(own.clone(), Some(PathBuf::from("/elsewhere"))), ("another".into(), None)] {
-            assert!(!state.docs[doc].is_served_by(&by));
+            assert!(!state.docs[doc].is_served_by(&by, &state.servers));
             state.apply(Action::Diagnostics { by, path: path.clone(), version: None, said: Default::default(), items: Vec::new() }, &w);
             assert!(state.docs[doc].diagnostics.get().is_none(), "taken");
         }
@@ -20224,7 +20224,7 @@ fn main(el: DOMElement)
             let status = LspStatus::Running("rust-analyzer".into());
             state.apply(Action::LspStatusChanged { language: Language::Rust, root: root.clone(), status }, &w);
         }
-        state.apply(Action::LspRetired(crate::workers::lsp::key_of(Language::Rust, &gone).unwrap()), &w);
+        state.apply(Action::LspRetired(state.servers.key(Language::Rust, gone.clone()).unwrap()), &w);
         assert_eq!(state.lsp_status(Language::Rust, &gone), LspStatus::NotConfigured);
         assert!(matches!(state.lsp_status(Language::Rust, &kept), LspStatus::Running(_)));
     }

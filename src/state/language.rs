@@ -102,7 +102,7 @@ impl AppState {
             return None;
         }
         crate::syntax::embed::block_in(doc.language, &doc.text, doc.line_of(pos))
-            .filter(|block| block.language != doc.language && crate::workers::lsp::serves(block.language))
+            .filter(|block| block.language != doc.language && self.servers.serves(block.language))
             // A page's own server answers for its scripts too, if with less.
             .filter(|block| doc.language != Language::Html || !self.is_missing(block.language))
     }
@@ -303,7 +303,7 @@ impl AppState {
         // Which server to ask is not known until its project is. A save does
         // not wait for that, no more than for a server that is starting.
         if let Some((path, language, ..)) = &place
-            && crate::workers::lsp::serves(*language)
+            && self.servers.serves(*language)
             && self.asked_of(doc_id, path, *language).is_none()
             && !self.project_known(path, *language, w)
         {
@@ -432,7 +432,7 @@ impl AppState {
         let Some((path, language, line, character)) = place else {
             return Err(Refusal::NoFile);
         };
-        if !crate::workers::lsp::serves(language) {
+        if !self.servers.serves(language) {
             return Err(Refusal::NoServer(language));
         }
         let own_file = self.docs.get(doc).filter(|d| d.path.is_some());
@@ -706,12 +706,12 @@ impl AppState {
         let palette::Kind::ProjectSymbol { view, asked } = &palette.kind else { return };
         let (view, query) = (*view, palette.query().to_string());
         let answered = |by: &Key| asked.iter().any(|answer| answer.by == *by && answer.sent == query);
-        let own = self.served(view).and_then(|(language, root)| crate::workers::lsp::key_of(language, &root));
+        let own = self.served(view).and_then(|(language, root)| self.servers.key(language, root));
         let mut others: Vec<(Key, Language)> = self
             .lsp
             .iter()
             .filter(|(_, status)| matches!(status, LspStatus::Running(_)))
-            .filter_map(|((language, root), _)| Some((crate::workers::lsp::key_of(*language, root)?, *language)))
+            .filter_map(|((language, root), _)| Some((self.servers.key(*language, root.clone())?, *language)))
             .filter(|(by, _)| Some(by) != own.as_ref())
             .collect();
         others.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -743,9 +743,15 @@ impl AppState {
         }
     }
 
+    /// The server a question went to.
+    fn answerer(&self, ask: &PendingAsk) -> Option<Key> {
+        let asked = ask.asked.as_ref()?;
+        self.servers.key(asked.language, asked.root.clone())
+    }
+
     /// Whether a server still owes this view an answer about what it declares.
     fn asking_symbols(&self, view: TabId, by: &Key) -> bool {
-        self.asks.values().any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none() && answerer(ask).as_ref() == Some(by))
+        self.asks.values().any(|ask| ask.kind == Ask::Named && ask.view == view && ask.chase.is_none() && self.answerer(ask).as_ref() == Some(by))
     }
 
     /// One server's answer for the palette that asked, in whichever window
@@ -757,7 +763,7 @@ impl AppState {
             _ => (Vec::new(), None),
         };
         let folders = self.folders();
-        let by = answerer(ask);
+        let by = self.answerer(ask);
         let still = self.asks.values().any(|other| other.kind == Ask::Named && other.view == ask.view && other.chase.is_none());
         let showing = self.windows.iter_mut().find_map(|win| match win.palette.as_mut() {
             Some(palette) if matches!(palette.kind, palette::Kind::ProjectSymbol { view, .. } if view == ask.view) => Some((win.id, palette)),
@@ -848,7 +854,7 @@ impl AppState {
         let chase = Chase { named: true, ..chase };
         let word = chase.word.clone();
         let from = chase.from.clone();
-        if !crate::workers::lsp::serves(from.language) {
+        if !self.servers.serves(from.language) {
             return;
         }
         let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
@@ -930,7 +936,7 @@ impl AppState {
         // server that answered is part of the question, not something to be
         // worked out again from the path a level further down.
         let sent = self.addressed(at, w);
-        if !crate::workers::lsp::serves(sent.language) {
+        if !self.servers.serves(sent.language) {
             return;
         }
         let request = self.file_ask(kind, &sent, about, auto);
@@ -2110,7 +2116,7 @@ impl AppState {
     pub fn checks_project(&self, view: TabId) -> Option<bool> {
         let doc = self.doc_of(view)?;
         self.able_of(doc).filter(|able| able.check && doc.lsp_open && doc.lsp_root.is_some())?;
-        let by = crate::workers::lsp::key_of(doc.language, &doc.lsp_root)?;
+        let by = self.servers.key(doc.language, doc.lsp_root.clone())?;
         Some(self.checked.get(&by) == Some(&true))
     }
 
@@ -2155,7 +2161,7 @@ impl AppState {
 
     /// The errors and warnings known of in a server's project, open or not.
     fn problems_of(&self, by: &Key) -> (usize, usize) {
-        let open = self.docs.values().filter(|doc| doc.is_served_by(by)).filter_map(|doc| doc.diagnostics.get()).flat_map(|items| items.iter());
+        let open = self.docs.values().filter(|doc| doc.is_served_by(by, &self.servers)).filter_map(|doc| doc.diagnostics.get()).flat_map(|items| items.iter());
         let rest = self.elsewhere.values().filter(|(whose, _)| whose == by).flat_map(|(_, items)| items);
         open.chain(rest).fold((0, 0), |(errors, warnings), item| match item.severity {
             document::Severity::Error => (errors + 1, warnings),
@@ -2315,13 +2321,22 @@ impl AppState {
     /// around for the life of the process.
     pub(super) fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
         let config = std::sync::Arc::new(config);
-        w.lsp.settings(
-            config.answer_timeout_ms,
-            config.native_typescript,
-            config.server_memory_percent,
-            std::sync::Arc::new(config.servers.clone()),
-        );
-        self.lsp_settings = config;
+        let servers = std::sync::Arc::new(crate::workers::lsp::Registry::of(&config));
+        // The files of a language served by others now leave those they were
+        // with first, while it is still known who that is.
+        let changed: HashSet<Language> = servers.changed(&self.servers).collect();
+        let theirs = |doc: &Document| changed.contains(&doc.language) || doc.embedded.as_ref().is_some_and(|told| changed.contains(&told.language));
+        let moved: Vec<DocId> = self.docs.iter().filter(|(_, doc)| !changed.is_empty() && theirs(doc)).map(|(id, _)| id).collect();
+        for id in &moved {
+            self.withdraw(*id, w);
+        }
+        self.lsp.retain(|(language, _), _| !changed.contains(language));
+        self.able.retain(|(language, _), _| !changed.contains(language));
+        w.lsp.settings(config.clone(), servers.clone());
+        (self.lsp_settings, self.servers) = (config, servers);
+        for id in moved {
+            self.announce_if_shown(id, w);
+        }
     }
 
     /// Which server a question about `path` goes to.
@@ -3234,7 +3249,7 @@ impl AppState {
                 // Not once the file has left that server: one on its way then
                 // would never be taken back.
                 if let Some(id) = self.doc_by_path(&path)
-                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.is_served_by(by)) {
+                    && let Some(doc) = self.docs.get_mut(id).filter(|doc| doc.is_served_by(by, &self.servers)) {
                         // The version the server was talking about, when it
                         // said: `Derived` then drops the answer that lost a
                         // race — a publish for text three keystrokes ago
@@ -3507,8 +3522,4 @@ impl PendingAsk {
     }
 }
 
-/// The server a question went to.
-fn answerer(ask: &PendingAsk) -> Option<Key> {
-    let asked = ask.asked.as_ref()?;
-    crate::workers::lsp::key_of(asked.language, &asked.root)
-}
+

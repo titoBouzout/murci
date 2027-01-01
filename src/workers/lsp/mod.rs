@@ -5,7 +5,6 @@
 //! channel push; everything that comes back is an `Action`. A server that is
 //! missing, slow, or wedged degrades the diagnostics layer and nothing else.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,7 +27,7 @@ pub mod typescript;
 pub use install::{install_plans, installable, Plan, ARCHIVE};
 #[cfg(test)]
 pub use install::PlanStep;
-pub use registry::{candidates, key_of, override_of, release_bin_dirs, serves};
+pub use registry::{candidates, release_bin_dirs, Registry};
 use parse::*;
 use registry::*;
 use supervisor::*;
@@ -823,7 +822,7 @@ pub fn on_sidebar(root: &Path, folders: &[PathBuf]) -> bool {
     folders.iter().any(|folder| root.starts_with(folder) || folder.starts_with(root))
 }
 
-/// Which server, as [`Registry::key`] spells it — the argv, not the language.
+/// Which server, as [`Registry::key`] spells it: what there is to try, by name.
 pub type ServerId = String;
 
 pub enum LspMessage {
@@ -936,10 +935,9 @@ pub enum LspMessage {
     /// from whatever is current, so that half reaches it at once. What it is
     /// started with starts it again, once the changing stops.
     Settings {
-        answer_timeout_ms: u64,
-        native_typescript: crate::user::lsp::NativeTypescript,
-        server_memory_percent: u8,
-        servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
+        config: Arc<crate::user::lsp::Lsp>,
+        /// Which servers that comes to.
+        registry: Arc<Registry>,
     },
     /// A file is about to be written, for the servers that want to know.
     WillSave { path: PathBuf, language: Language, root: Root },
@@ -1145,19 +1143,8 @@ impl LspHandle {
     pub fn cancel(&self, request: u64) {
         let _ = self.tx.send(LspMessage::Cancel(request));
     }
-    pub fn settings(
-        &self,
-        answer_timeout_ms: u64,
-        native_typescript: crate::user::lsp::NativeTypescript,
-        server_memory_percent: u8,
-        servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
-    ) {
-        let _ = self.tx.send(LspMessage::Settings {
-            answer_timeout_ms,
-            native_typescript,
-            server_memory_percent,
-            servers,
-        });
+    pub fn settings(&self, config: Arc<crate::user::lsp::Lsp>, registry: Arc<Registry>) {
+        let _ = self.tx.send(LspMessage::Settings { config, registry });
     }
     pub fn did_save(&self, path: PathBuf, language: Language, root: Root, text: Rope) {
         let _ = self.tx.send(LspMessage::DidSave { path, language, root, text });
@@ -1271,7 +1258,7 @@ impl LspHandle {
 pub fn spawn(actions: Sender<Action>) -> LspHandle {
     let (tx, rx) = crossbeam_channel::unbounded();
     let self_tx = tx.clone();
-    let registry = Registry::from_env();
+    let registry = Arc::default();
     crate::workers::start("lsp-supervisor", move || run(rx, self_tx, actions, registry));
     LspHandle { tx }
 }
@@ -1286,6 +1273,27 @@ mod tests {
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// What `lsp.json` says for a stand-in to be a language's one server.
+    fn said(language: Language, name: &str, args: &[&str]) -> crate::user::lsp::Lsp {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        let server = crate::user::lsp::Server { command: "python3".into(), args, ..Default::default() };
+        let mut config = crate::user::lsp::Lsp { chosen: [(language.lsp_id().to_string(), vec![name.to_string()])].into(), ..Default::default() };
+        config.servers.insert(name.to_string(), server);
+        config
+    }
+
+    fn tell(handle: &LspHandle, config: crate::user::lsp::Lsp) {
+        let registry = Registry::of(&config);
+        handle.settings(Arc::new(config), Arc::new(registry));
+    }
+
+    /// The worker, with a stand-in for a language.
+    fn spawn_with(actions: Sender<Action>, language: Language, args: &[&str]) -> LspHandle {
+        let handle = spawn(actions);
+        tell(&handle, said(language, "stand-in", args));
+        handle
+    }
 
     /// A `Content-Length` is a number another program wrote, and it used to be
     /// believed: `vec![0u8; len]` on the server's word alone. A header saying
@@ -1449,7 +1457,7 @@ mod tests {
 
     #[test]
     fn the_languages_one_server_answers_for_share_it() {
-        let registry = Registry::from_env();
+        let registry = Registry::default();
         let id = |language| registry.key(language, None).map(|(id, _)| id);
         let js = id(Language::JavaScript).expect("a server for JavaScript");
         assert_eq!(id(Language::TypeScript).as_ref(), Some(&js));
@@ -1493,13 +1501,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_server_named_by_where_it_is_goes_by_its_name() {
-        assert_eq!(name_of("/opt/bin/rust-analyzer"), "rust-analyzer");
-        assert_eq!(name_of("/opt/v1.2/zls-0.13"), "zls-0.13");
-        assert_eq!(name_of("vscode-css-language-server"), "vscode-css-language-server");
-    }
-
     /// A row of a list that is never answered is left out of it, and a list
     /// nobody waits for has none of its questions left at the server.
     #[test]
@@ -1536,7 +1537,8 @@ mod tests {
         handle.cancel(1);
         assert_eq!(said("$/cancelRequest").rsplit(' ').next(), held.rsplit(' ').next(), "called off, and no word of the save before it");
 
-        handle.settings(300, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
+        let script = path.with_file_name("server.py").display().to_string();
+        tell(&handle, crate::user::lsp::Lsp { answer_timeout_ms: 300, ..super::tests::said(Language::Html, "stand-in", &[&script]) });
         ask(2);
         let answer = wait(10_000, &|a| matches!(a, Action::LspReply { request: 2, .. }));
         let Some(Action::LspReply { reply: LspReply::Actions(lenses), .. }) = answer else { panic!("no list") };
@@ -2368,17 +2370,9 @@ while True:
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
-        // Toml, because the other end-to-end test has Lua and the two run at
-        // the same time in the same process.
-        unsafe {
-            std::env::set_var(
-                "MURCI_LSP_TOML",
-                format!("python3 {}", script.display()),
-            );
-        }
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Toml, &[&script.to_string_lossy()]);
         let path = dir.join("x.toml");
         let mut doc = Document::new(
             Some(path.clone()),
@@ -2466,19 +2460,11 @@ while True:
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
-        // Yaml: the other two end-to-end tests have Toml and Lua, and all
-        // three run at once in one process, where an environment is shared.
-        unsafe {
-            std::env::set_var(
-                "MURCI_LSP_YAML",
-                format!("python3 {}", script.display()),
-            );
-        }
         let path = dir.join("nobody-has-this-open.yaml");
         std::fs::write(&path, "borrowed: true\n").expect("write the file");
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Yaml, &[&script.to_string_lossy()]);
         // Straight to the question: no `did_open`, because nothing here is
         // showing that file. The echo server answers a hover with the text it
         // was given, so the answer *is* whether it was given any.
@@ -2570,12 +2556,8 @@ while True:
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("nosy-server.py");
         std::fs::write(&script, NOSY_SERVER).expect("write the server");
-        // Php, because nothing else in the tests goes near it.
-        unsafe {
-            std::env::set_var("MURCI_LSP_PHP", format!("python3 {}", script.display()));
-        }
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Php, &[&script.to_string_lossy()]);
         let path = dir.join("x.php");
         let until = std::time::Instant::now() + Duration::from_secs(20);
         let wait = |want: &mut dyn FnMut(&Action) -> bool| loop {
@@ -2643,12 +2625,13 @@ while True:
         std::fs::write(&refuses, error).expect("write the server");
         let mute = dir.join("mute.py");
         std::fs::write(&mute, "import sys\nsys.stdin.buffer.read()\n").expect("write the server");
-        unsafe {
-            std::env::set_var("MURCI_LSP_JAVA", format!("python3 {}", refuses.display()));
-            std::env::set_var("MURCI_LSP_C", format!("python3 {}", mute.display()));
-        }
         let (tx, rx) = crossbeam_channel::unbounded();
+        let mut config = said(Language::Java, "refuses", &[&refuses.to_string_lossy()]);
+        let other = said(Language::C, "mute", &[&mute.to_string_lossy()]);
+        config.chosen.extend(other.chosen);
+        config.servers.insert("mute".into(), other.servers["mute"].clone());
         let handle = spawn(tx);
+        tell(&handle, config.clone());
         let failed = |language: Language, within: u64| {
             let until = std::time::Instant::now() + Duration::from_secs(within);
             while let Ok(action) = rx.recv_deadline(until) {
@@ -2666,7 +2649,8 @@ while True:
         handle.did_open(java, Language::Java, None, 1, Rope::from_str("class X {}\n"));
         assert_eq!(failed(Language::Java, 1), None, "started again");
 
-        handle.settings(200, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
+        config.answer_timeout_ms = 200;
+        tell(&handle, config);
         let c = dir.join("x.c");
         handle.query(8, Ask::Format, c, Language::C, None, 0, 0, Detail::None, Some(Duration::from_millis(50)));
         let asked = std::time::Instant::now();
@@ -2758,16 +2742,9 @@ while True:
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("fake-server.py");
         std::fs::write(&script, FAKE_SERVER).expect("write fake server");
-        // Lua, because nothing else in the tests goes near it.
-        unsafe {
-            std::env::set_var(
-                "MURCI_LSP_LUA",
-                format!("python3 {}", script.display()),
-            );
-        }
 
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Lua, &[&script.to_string_lossy()]);
         let path = dir.join("x.lua");
         handle.did_open(
             path.clone(),
@@ -2815,12 +2792,8 @@ while True:
             1,
         );
         std::fs::write(&script, chatty).expect("write fake server");
-        // Go, because nothing else in the tests goes near it.
-        unsafe {
-            std::env::set_var("MURCI_LSP_GO", format!("python3 {}", script.display()));
-        }
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Go, &[&script.to_string_lossy()]);
         let path = dir.join("x.go");
         let open = || handle.did_open(path.clone(), Language::Go, None, 1, Rope::from_str("package x\n"));
         let wait = |want: &dyn Fn(&Action) -> bool| {
@@ -2913,12 +2886,8 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        // Ruby, because nothing else in the tests goes near it.
-        unsafe {
-            std::env::set_var("MURCI_LSP_RUBY", "python3 -c exit(1)");
-        }
         let (tx, rx) = crossbeam_channel::unbounded();
-        let handle = spawn(tx);
+        let handle = spawn_with(tx, Language::Ruby, &["-c", "exit(1)"]);
         let path = crate::testing::temp_root().join("x.rb");
         let open = || handle.did_open(path.clone(), Language::Ruby, None, 1, Rope::from_str("x = 1\n"));
         let starts = |within: Duration| {
@@ -3031,16 +3000,12 @@ while True:
         std::fs::create_dir_all(&dir).ok()?;
         let script = dir.join("server.py");
         std::fs::write(&script, body).ok()?;
-        // Nothing else in the tests goes near the languages this is used for.
-        unsafe {
-            std::env::set_var(format!("MURCI_LSP_{}", language.lsp_id().to_uppercase()), format!("python3 {}", script.display()));
-        }
         let (tx, rx) = crossbeam_channel::unbounded();
         let wait = move |ms: u64, want: &dyn Fn(&Action) -> bool| {
             let until = std::time::Instant::now() + Duration::from_millis(ms);
             std::iter::from_fn(|| rx.recv_deadline(until).ok()).find(|action| want(action))
         };
-        Some((spawn(tx), dir.join("x"), wait))
+        Some((spawn_with(tx, language, &[&script.to_string_lossy()]), dir.join("x"), wait))
     }
 
     /// The questions in two halves, the ones about a kind, and what a server
@@ -3253,14 +3218,26 @@ while True:
         handle.did_open(path.clone(), Language::CSharp, None, 1, Rope::from_str("x\n"));
         hover(1, "opened 1 args 1");
 
-        let (named, _) = key_of(Language::CSharp, &None).expect("the stand-in");
-        let command = named.split_whitespace().next().unwrap_or_default().to_string();
-        let args = vec![path.with_file_name("server.py").display().to_string(), "more".into()];
-        let mine = crate::user::lsp::Server { args, ..Default::default() };
-        handle.settings(20_000, crate::user::lsp::NativeTypescript::Never, crate::user::lsp::Lsp::default().server_memory_percent, Arc::new([(command, mine)].into()));
+        let script = path.with_file_name("server.py").display().to_string();
+        tell(&handle, said(Language::CSharp, "stand-in", &[&script, "more"]));
         wait(20_000, &|action| matches!(action, Action::LspNotOpened(_) | Action::LspServerLost { .. })).expect("its files handed back");
         handle.did_open(path.clone(), Language::CSharp, None, 2, Rope::from_str("x\n"));
         hover(2, "opened 1 args 2");
+    }
+
+    /// Two languages with one server between them, and another chosen for one:
+    /// the other's is left as it was.
+    #[test]
+    fn choosing_for_one_language_leaves_the_others_server_alone() {
+        let registry = Registry::default();
+        let key = |registry: &Registry, language| registry.key(language, None).expect("a server");
+        let chosen = Registry::of(&crate::user::lsp::Lsp {
+            chosen: [("javascript".to_string(), vec!["typescript-language-server".to_string()])].into(),
+            ..Default::default()
+        });
+        assert_eq!(key(&registry, Language::JavaScript), key(&registry, Language::TypeScript));
+        assert_eq!(key(&chosen, Language::TypeScript), key(&registry, Language::TypeScript));
+        assert_ne!(key(&chosen, Language::JavaScript), key(&chosen, Language::TypeScript));
     }
 
     /// Settings arrive with the first file, and settle once it is running.
@@ -3268,11 +3245,12 @@ while True:
     fn a_server_started_under_the_settings_is_not_started_again_for_them() {
         let _alone = HTML.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((handle, path, wait)) = stand_in(Language::Html, "murci-lsp-as-said", FAKE_SERVER) else { return };
-        let servers = || Arc::new(crate::user::lsp::Lsp::default().servers.clone());
-        handle.settings(20_000, Default::default(), 0, servers());
+        let script = path.with_file_name("server.py").display().to_string();
+        let limited = |server_memory_percent| tell(&handle, crate::user::lsp::Lsp { server_memory_percent, ..said(Language::Html, "stand-in", &[&script]) });
+        limited(0);
         handle.did_open(path.clone(), Language::Html, None, 1, Rope::from_str("x\n"));
         assert!(wait(1_500, &|a| matches!(a, Action::LspServerLost { .. })).is_none(), "started again");
-        handle.settings(20_000, Default::default(), 90, servers());
+        limited(90);
         assert!(wait(10_000, &|a| matches!(a, Action::LspServerLost { .. })).is_some(), "left under the old limit");
         handle.shutdown();
     }
@@ -3292,7 +3270,8 @@ while True:
             ask(request, Ask::Format, Some(Duration::from_millis(50)));
             wait(5_000, &|a| matches!(a, Action::LspReply { request: r, .. } if *r == request)).expect("given up on");
         }
-        handle.settings(300, Default::default(), crate::user::lsp::Lsp::default().server_memory_percent, Default::default());
+        let script = path.with_file_name("server.py").display().to_string();
+        tell(&handle, crate::user::lsp::Lsp { answer_timeout_ms: 300, ..super::tests::said(Language::Css, "stand-in", &[&script]) });
         for (request, kind) in [(10, Ask::Hover), (11, Ask::Occurrences), (12, Ask::Definition), (13, Ask::References)] {
             ask(request, kind, None);
         }
@@ -3362,7 +3341,7 @@ while True:
     #[test]
     fn a_server_without_its_compiler_is_a_server_that_ended() {
         let logged = "[lspserver] [tsclient] [tsserver] Exited. Code: null. Signal: SIGABRT";
-        assert!(typescript::lost_its_compiler("/x/typescript-language-server", logged));
+        assert!(typescript::lost_its_compiler("typescript-language-server", logged));
         assert!(!typescript::lost_its_compiler("other", logged));
         assert!(!typescript::lost_its_compiler("typescript-language-server", "[tsserver] Started"));
         assert!(typescript::why_lost("FATAL ERROR: JavaScript heap out of memory").contains("maxTsServerMemory"));

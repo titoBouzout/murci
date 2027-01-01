@@ -143,11 +143,9 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 	@if [ "$$(uname -s)" = "Darwin" ]; then codesign --force --sign - $(APP); fi
 
 # Drawn by the tests, into memory: no window, no screen, nobody's mouse. Two
-# servers are asked for real, LanguageTool being the one Murci installed. The
-# rest are told to be none, so that the status line offers nothing.
+# servers are asked for real, LanguageTool being the one Murci installed.
 film: ## the film and the pictures of the website — needs ffmpeg, rust-analyzer and LanguageTool; ONLY=grammar narrows it
-	MURCI_SERVERS_DIR="$(INSTALL_DIR)/servers" MURCI_LSP_RUST=rust-analyzer MURCI_LSP_TYPESCRIPT= MURCI_LSP_MARKDOWN= \
-	  $(BUDGET) $(BENCH_BUDGET) "film" $(CARGO) test -- --ignored --nocapture film_the
+	MURCI_SERVERS_DIR="$(INSTALL_DIR)/servers" $(BUDGET) $(BENCH_BUDGET) "film" $(CARGO) test -- --ignored --nocapture film_the
 
 dialogs: ## on a Mac, the message there is when no window can open — opens one, and answers it
 	$(BUDGET) $(CLIPBOARD_BUDGET) "dialogs" $(CARGO) test -- --ignored --test-threads=1 what_kept_a_window
@@ -214,24 +212,21 @@ bench: ## what a line of colouring costs, in microseconds
 
 # What a frame of the editor costs on the UI thread, idle, scrolling and typing.
 bench-frame: ## what a frame of the editor costs, in microseconds
-	$(BUDGET) $(BENCH_BUDGET) "bench-frame" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_a_frame_costs
-
-# rust-analyzer started on the file measured would be measured with it.
-BENCH_ENV := MURCI_LSP_RUST=
+	$(BUDGET) $(BENCH_BUDGET) "bench-frame" $(CARGO) test --release -- --ignored --nocapture what_a_frame_costs
 
 bench-linked: ## what find results cost while their files and they are edited
-	$(BUDGET) $(BENCH_BUDGET) "bench-linked" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_linked_results_cost
+	$(BUDGET) $(BENCH_BUDGET) "bench-linked" $(CARGO) test --release -- --ignored --nocapture what_linked_results_cost
 
 bench-edits: ## what many edits in one go cost, against one at a time
 	$(BUDGET) $(BENCH_BUDGET) "bench-edits" $(CARGO) test --release -- --ignored --nocapture state::costs::edits
 
 bench-open: ## what a file costs from being asked for to being closed (Linux)
-	$(BUDGET) $(BENCH_BUDGET) "bench-open" env $(BENCH_ENV) $(CARGO) test --release -- --ignored --nocapture what_opening_a_file_costs
+	$(BUDGET) $(BENCH_BUDGET) "bench-open" $(CARGO) test --release -- --ignored --nocapture what_opening_a_file_costs
 
 # The profile with symbols, since what holds a large block is named by its
 # backtrace; the feature puts the counting allocator in, which slows any run.
 bench-memory: ## what the editor holds in memory, by phase and thread (Linux)
-	$(BUDGET) $(BUILD_BUDGET) "bench-memory" env $(BENCH_ENV) $(CARGO) test --profile profiling --features count-memory -- --ignored --nocapture what_memory_is_held
+	$(BUDGET) $(BUILD_BUDGET) "bench-memory" $(CARGO) test --profile profiling --features count-memory -- --ignored --nocapture what_memory_is_held
 
 # Where that time goes: the same test, sampled by `perf`, with the report
 # written beside the samples. PROFILE names another test to sample instead.

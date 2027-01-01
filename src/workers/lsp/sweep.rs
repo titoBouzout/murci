@@ -81,7 +81,7 @@ pub(super) fn builtins_beside(program: &Path) -> std::io::Result<Vec<PathBuf>> {
 pub(super) fn way(command: &str, caps: &Value) -> Option<Way> {
     if caps.pointer("/diagnosticProvider/workspaceDiagnostics") == Some(&Value::Bool(true)) {
         Some(Way::Workspace)
-    } else if name_of(command) == "rust-analyzer" {
+    } else if command == "rust-analyzer" {
         Some(Way::Compiler)
     } else if relays_to_tsserver(caps) {
         Some(Way::TypeScript)
@@ -409,7 +409,7 @@ mod tests {
         let caps = |provider: Value| json!({ "diagnosticProvider": provider });
         assert_eq!(way("x", &caps(json!({ "workspaceDiagnostics": true }))), Some(Way::Workspace));
         assert_eq!(way("x", &caps(json!({ "workspaceDiagnostics": false }))), Some(Way::Files));
-        assert_eq!(way("/usr/bin/rust-analyzer", &caps(json!({}))), Some(Way::Compiler));
+        assert_eq!(way("rust-analyzer", &caps(json!({}))), Some(Way::Compiler));
         assert_eq!(way("x", &json!({ "executeCommandProvider": { "commands": [TSSERVER] } })), Some(Way::TypeScript));
         assert_eq!(way("x", &json!({})), None, "one that only speaks of what it was told of");
     }

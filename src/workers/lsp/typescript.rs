@@ -17,7 +17,7 @@ pub(super) fn is_install(name: &str) -> bool {
 /// under it is gone. Killed by a signal, that is all it does about it: it goes
 /// on running, and answers everything with nothing.
 pub(super) fn lost_its_compiler(command: &str, logged: &str) -> bool {
-    super::registry::name_of(command) == "typescript-language-server" && logged.contains("[tsserver] Exited")
+    command == "typescript-language-server" && logged.contains("[tsserver] Exited")
 }
 
 /// Why, by what it logged on the way there.

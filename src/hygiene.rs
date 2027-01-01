@@ -163,8 +163,7 @@ fn every_make_target_is_on_the_help_list() {
 ///
 /// A variable nobody wrote down is a variable nobody can use, and the one most
 /// likely to be missing is the one added last — by whoever was thinking about
-/// the feature rather than about the README. `MURCI_LSP_<LANG>` is one entry
-/// with a language on the end, so every spelling of it counts as that entry.
+/// the feature rather than about the README.
 #[test]
 fn every_environment_variable_is_in_the_readme() {
     let files = committed();
@@ -186,12 +185,8 @@ fn every_environment_variable_is_in_the_readme() {
                 .find(|c: char| !(c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()))
                 .unwrap_or(rest.len());
             let (name, tail) = rest.split_at(end);
-            let name = match name.starts_with("MURCI_LSP_") {
-                true => "MURCI_LSP_".to_string(),
-                false => name.to_string(),
-            };
-            if !wanted.contains(&name) {
-                wanted.push(name);
+            if !wanted.iter().any(|known| known == name) {
+                wanted.push(name.to_string());
             }
             rest = tail;
         }

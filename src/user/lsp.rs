@@ -108,8 +108,11 @@ pub struct Lsp {
     /// paragraph to a line is in the hundreds. tsserver handed a 600 KB Vite
     /// bundle grew past 7 GB and was killed by the kernel.
     pub generated_line_length: usize,
-    /// Which projects TypeScript's own server answers for.
-    pub native_typescript: NativeTypescript,
+    /// The servers of each language, by the language's name in the protocol.
+    /// One left out has whichever of those Murci knows is installed, the best
+    /// first.
+    #[serde(rename = "use")]
+    pub chosen: BTreeMap<String, Vec<String>>,
     /// How much of the machine's memory one server may use, with what it
     /// starts, in percent. `0` is no limit. Past it the server is ended, where
     /// it would have had the kernel choose what to end.
@@ -133,20 +136,6 @@ pub struct Lsp {
     pub servers: BTreeMap<String, Server>,
 }
 
-/// When TypeScript's own language server is used.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NativeTypescript {
-    /// It has fewer quick fixes and no refactorings.
-    Never,
-    /// Where the project has a TypeScript with one, whose errors are then the
-    /// ones its build gives.
-    #[default]
-    Projects,
-    /// Everywhere, though its errors may not be those of the project's build.
-    Always,
-}
-
 /// What `lsp.json` says about one language server.
 ///
 /// Every field is empty by default and an empty one changes nothing: a server
@@ -155,13 +144,12 @@ pub enum NativeTypescript {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
+    /// The program to run, where that is not its name: for one Murci does not
+    /// know, or a copy of its own.
+    pub command: String,
     /// The arguments to start it with instead of the ones the editor knows —
     /// for a server whose defaults do not suit this machine. Empty leaves the
     /// editor's own, which for most of them is `--stdio` and nothing else.
-    ///
-    /// Not the command: which server runs for a language is worked out from
-    /// what is installed, and `MURCI_LSP_<LANG>` is what replaces that
-    /// outright.
     pub args: Vec<String>,
     /// Environment for it, on top of what it already needs.
     pub env: BTreeMap<String, String>,
@@ -227,7 +215,7 @@ impl Default for Lsp {
             answer_timeout_ms: 30_000,
             signature_while_typing: true,
             generated_line_length: GENERATED_LINE,
-            native_typescript: NativeTypescript::default(),
+            chosen: BTreeMap::new(),
             server_memory_percent: 90,
             servers: default_servers(),
         }
@@ -426,6 +414,13 @@ impl Lsp {
         self
     }
 
+    /// The servers somebody chose for a language. The names a config file would
+    /// spell it by are good too.
+    pub fn chosen_for(&self, language: crate::syntax::Language) -> Option<&Vec<String>> {
+        let spelled = || self.chosen.iter().find(|(name, _)| crate::syntax::Language::from_id(name) == Some(language)).map(|(_, names)| names);
+        self.chosen.get(language.lsp_id()).or_else(spelled)
+    }
+
     /// Whether a file of this shape is one no server is to be told about.
     pub fn is_generated(&self, text: &ropey::Rope) -> bool {
         self.generated_line_length > 0
@@ -459,9 +454,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "How long to wait for an answer from a server, in milliseconds. After three unanswered in a row it is restarted. 0 waits forever."),
     ("signature_while_typing", "Show a function's parameters as you type a call. Off, they are shown only when asked for."),
     ("generated_line_length", "Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file."),
-    ("native_typescript", "When to use the language server built into TypeScript from 7.1 on. It is faster and smaller, with fewer quick fixes and no refactorings yet. \"never\" always uses typescript-language-server, \"projects\" uses the built-in one where the project has such a version, \"always\" uses it everywhere, through the copy Install Language Server gets where the project has none; errors may then differ from the project's own version."),
+    ("use", "The language servers of a language, by the language's name: {\"python\": [\"basedpyright-langserver\"], \"lua\": []}. Only those named are used, and [] is none. A language left out has the best one installed, of those Murci knows, or the one its project brings. A server Murci does not know is named here and said where to find in `servers`."),
     ("server_memory_percent", "Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac."),
-    ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
+    ("servers", "What to say to each language server, by its name. `command` is the program to run, where that is not the name: {\"my-server\": {\"command\": \"/opt/my-server\", \"args\": [\"--stdio\"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before."),
 ];
 
 /// Where the settings window puts a heading in this file: the entry a section
@@ -475,7 +470,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("answer_timeout_ms", "Timeouts"),
     ("signature_while_typing", "Signature Help"),
     ("generated_line_length", "Generated Files"),
-    ("native_typescript", "Servers"),
+    ("use", "Servers"),
 ];
 
 

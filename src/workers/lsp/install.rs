@@ -92,11 +92,9 @@ impl Plan {
     }
 }
 
-/// The candidates for a language that we can actually install, best first. None
-/// where `MURCI_LSP_*` names its server: another would be installed for nothing.
+/// The candidates for a language that we can actually install, best first.
 pub fn installable(language: Language) -> impl Iterator<Item = &'static Known> {
-    let ours = if override_of(language).is_some() { &[] } else { candidates(language) };
-    ours.iter().filter(|known| !known.install.is_empty())
+    candidates(language).iter().filter(|known| !known.install.is_empty())
 }
 
 /// Every candidate for a language that we can actually install, expanded, in

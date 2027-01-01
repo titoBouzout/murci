@@ -18,7 +18,6 @@ use crate::state::action::Action;
 use crate::state::progress::{Ended, Reporter};
 use crate::state::document::{Change, Channel};
 use crate::syntax::Language;
-use crate::user::lsp::NativeTypescript;
 use crate::workers::program::{quiet, Running};
 
 /// Requests we are waiting on, shared with the reader thread — the one thing
@@ -164,8 +163,6 @@ pub struct Started {
     command: String,
     basis: Basis,
     tuning: Tuning,
-    /// What the user is to know about which one it is.
-    note: Option<String>,
 }
 
 /// Where asking about one file's diagnostics has got to.
@@ -199,8 +196,7 @@ pub(super) struct Server {
     pub(super) command: String,
     /// What it was started on and with: anything else, and it is started again.
     basis: Basis,
-    said: crate::user::lsp::Server,
-    memory_percent: u8,
+    with: Tuning,
     /// Whether what it would be started on is being looked at, and whether that
     /// is to be done once more after.
     looking: Option<bool>,
@@ -422,8 +418,6 @@ pub(super) struct Tuning {
     /// How long a question may go unanswered. `None` when the user turned the
     /// waiting off, and then nothing is ever given up on.
     timeout: Option<Duration>,
-    /// Whether TypeScript's own server is for every project.
-    native_typescript: NativeTypescript,
     /// How much of the machine's memory a server may use, and 0 for all of it.
     memory_percent: u8,
     /// What the user said about each server, by the name it is started under.
@@ -440,41 +434,52 @@ impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
-            native_typescript: NativeTypescript::default(),
             memory_percent: crate::user::lsp::Lsp::default().server_memory_percent,
             servers: Arc::new(BTreeMap::new()),
         }
     }
 }
 
+impl From<&crate::user::lsp::Lsp> for Tuning {
+    fn from(config: &crate::user::lsp::Lsp) -> Tuning {
+        Tuning {
+            timeout: (config.answer_timeout_ms > 0).then(|| Duration::from_millis(config.answer_timeout_ms)),
+            memory_percent: config.server_memory_percent,
+            servers: Arc::new(config.servers.clone()),
+        }
+    }
+}
+
 impl Tuning {
-    /// What was said about the server started as `command`, if anything.
-    ///
-    /// By its name ([`name_of`]), which is what a person writing the file knows
-    /// it as.
-    fn of(&self, command: &str) -> Option<&crate::user::lsp::Server> {
-        self.servers.get(name_of(command))
+    /// What was said about a server, if anything.
+    fn of(&self, name: &str) -> Option<&crate::user::lsp::Server> {
+        self.servers.get(name)
     }
 
-    /// Whether a server started as `command` would be started the same way.
-    fn starts_as(&self, command: &str, said: &crate::user::lsp::Server) -> bool {
-        match self.of(command) {
-            Some(now) => now.starts_as(said),
-            None => said.starts_as(&crate::user::lsp::Server::default()),
-        }
+    /// Whether a server starts under this as it would under `other`.
+    fn starts(&self, name: &str, other: &Tuning) -> bool {
+        let said = |tuning: &Tuning| tuning.of(name).cloned().unwrap_or_default();
+        self.memory_percent == other.memory_percent && said(self).starts_as(&said(other))
     }
 
     /// The settings to push at it, when any were written.
-    fn settings_of(&self, command: &str) -> Option<&Value> {
-        self.of(command).map(|said| &said.settings).filter(|settings| !settings.is_null())
+    fn settings_of(&self, name: &str) -> Option<&Value> {
+        self.of(name).map(|said| &said.settings).filter(|settings| !settings.is_null())
     }
+}
+
+/// How a server has been dying, and under which settings.
+pub(super) struct Crashes {
+    last: Instant,
+    strikes: u32,
+    with: Tuning,
 }
 
 pub(super) fn run(
     rx: Receiver<LspMessage>,
     self_tx: Sender<LspMessage>,
     actions: Sender<Action>,
-    registry: Registry,
+    mut registry: Arc<Registry>,
 ) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
     let mut pending: HashMap<PathBuf, Batch> = HashMap::new();
@@ -482,7 +487,7 @@ pub(super) fn run(
     // When each server last died, and how many times in a row it has been
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
-    let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
+    let mut crashes: HashMap<Key, Crashes> = HashMap::new();
     // What each server that died had died of, until its replacement has it.
     let mut fatal: HashMap<Key, HashSet<Asked>> = HashMap::new();
     // The end of what each server wrote, about [`LOG_KEEP`] bytes of each kind.
@@ -507,8 +512,8 @@ pub(super) fn run(
     let mut numbers = 0u64..;
     // What was held for one that has started, ahead of what came since.
     let (again_tx, again) = crossbeam_channel::unbounded::<LspMessage>();
-    // What `lsp.json` said before it began to change, and when it has settled.
-    let mut settling: Option<(Instant, Tuning)> = None;
+    // When `lsp.json` has settled, while it is changing.
+    let mut settling: Option<Instant> = None;
 
     loop {
         let incoming = if again.is_empty() { &rx } else { &again };
@@ -520,7 +525,7 @@ pub(super) fn run(
         // nothing in flight there is nothing to wake up for.
         let overdue = match servers.iter().flat_map(|((_, root), server)| server.next_deadline().into_iter().chain(server.idle_at(root, &on_show)))
             .chain(starting.values().filter_map(|waits| waits.next_deadline(tuning.timeout)))
-            .chain(settling.iter().map(|(at, _)| *at))
+            .chain(settling)
             .min()
         {
             Some(at) => crossbeam_channel::at(at),
@@ -537,8 +542,8 @@ pub(super) fn run(
                     if starts && !starting.contains_key(&key) && !servers.contains_key(&key) && !given_up(&crashes, &key) {
                         let attempt = numbers.next().unwrap_or_default();
                         let specs = registry.specs(language).to_vec();
-                        registry.announce(&actions, &key, LspStatus::Starting(specs[0].name().to_string()));
-                        let task = work(specs[0].name(), "starting", Some(language), &key.1).start(&actions);
+                        registry.announce(&actions, &key, LspStatus::Starting(specs[0].name.clone()));
+                        let task = work(&specs[0].name, "starting", Some(language), &key.1).start(&actions);
                         starting.insert(key.clone(), Starting { attempt, task: Some(task), ..Default::default() });
                         begin(key.clone(), attempt, specs, on_show.clone(), tuning.clone(), &self_tx);
                     }
@@ -593,7 +598,7 @@ pub(super) fn run(
                         if op == ServerOp::Log {
                             let (server, log) = match logs.get(&key) {
                                 Some((command, log)) => (command.clone(), Some(log.read())),
-                                None => (registry.specs(language)[0].name().to_string(), None),
+                                None => (registry.specs(language)[0].name.clone(), None),
                             };
                             let _ = actions.send(Action::LspLog { server, language, root: key.1.clone(), log });
                             continue;
@@ -650,7 +655,7 @@ pub(super) fn run(
                             give_back(other, &path);
                         }
                         let Some(server) = key.and_then(|key| servers.get_mut(&key)) else {
-                            if !serves(language) {
+                            if !registry.serves(language) {
                                 let _ = actions.send(Action::LspStatusChanged { language, root, status: LspStatus::NotConfigured });
                             }
                             // Said, or it would be taken for announced: the
@@ -699,14 +704,20 @@ pub(super) fn run(
                         }
                     }
 
-                    LspMessage::Settings { answer_timeout_ms, native_typescript, server_memory_percent, servers: configured } => {
-                        let before = std::mem::replace(&mut tuning, Tuning {
-                            timeout: (answer_timeout_ms > 0)
-                                .then(|| Duration::from_millis(answer_timeout_ms)),
-                            native_typescript,
-                            memory_percent: server_memory_percent,
-                            servers: configured,
-                        });
+                    LspMessage::Settings { config, registry: now } => {
+                        // What serves a language has changed: the one that did
+                        // goes, for the files announced after this.
+                        let before = std::mem::replace(&mut registry, now);
+                        let gone = |(id, _): &&Key| before.specs_of(id) != registry.specs_of(id);
+                        let gone: HashSet<Key> = servers.keys().chain(starting.keys()).chain(crashes.keys()).chain(logs.keys()).filter(gone).cloned().collect();
+                        for key in gone {
+                            stop(&mut servers, &mut starting, &mut pending, &key, &actions);
+                            crashes.remove(&key);
+                            fatal.remove(&key);
+                            logs.remove(&key);
+                            let _ = actions.send(Action::LspRetired(key));
+                        }
+                        let before = std::mem::replace(&mut tuning, Tuning::from(&*config));
                         // The servers already running hear the half of it that
                         // can reach them: what they were told about their
                         // settings is a notification they take at any time. Told rather than made to ask — a server
@@ -724,8 +735,9 @@ pub(super) fn run(
                             notify(server, "workspace/didChangeConfiguration", json!({ "settings": settings }));
                         }
                         // The half they are started with, once it stops changing.
-                        let since = settling.take().map_or(before, |(_, since)| since);
-                        settling = (since != tuning).then(|| (Instant::now() + SETTLED, since));
+                        if before != tuning {
+                            settling = Some(Instant::now() + SETTLED);
+                        }
                     }
 
                     LspMessage::Query { request, kind, path, language, root, line, character, detail, patience } => {
@@ -937,9 +949,8 @@ pub(super) fn run(
                         let started = outcome.and_then(|started| {
                             // `lsp.json` changed meanwhile: looked at like any
                             // other change to it.
-                            let with = started.tuning.clone();
-                            if with != tuning && settling.is_none() {
-                                settling = Some((Instant::now() + SETTLED, with));
+                            if started.tuning != tuning {
+                                settling.get_or_insert_with(|| Instant::now() + SETTLED);
                             }
                             welcome(*started, &key, &mut logs, &registry, &self_tx, &actions, &tuning)
                         });
@@ -970,7 +981,7 @@ pub(super) fn run(
                     LspMessage::Returned => {
                         let keys: Vec<Key> = servers.keys().cloned().collect();
                         for key in keys {
-                            catch_up(&mut servers, &key, &registry, &self_tx, &tuning);
+                            catch_up(&mut servers, &key, &registry, &self_tx);
                         }
                     }
 
@@ -988,8 +999,10 @@ pub(super) fn run(
                     // It will say the same however often it is started, so it
                     // is given up on at once.
                     LspMessage::Internal(key, _, Said::Initialized(Err(why))) => {
+                        if let Some(server) = servers.get(&key) {
+                            crashes.insert(key.clone(), Crashes { last: Instant::now(), strikes: MAX_CRASHES + 1, with: server.with.clone() });
+                        }
                         end(&mut servers, &mut pending, &key, &actions, &why, false);
-                        crashes.insert(key.clone(), (Instant::now(), MAX_CRASHES + 1));
                         registry.announce(&actions, &key, LspStatus::Failed(why));
                         registry.lost(&actions, &key, false);
                     }
@@ -1199,7 +1212,7 @@ pub(super) fn run(
                         };
                         let keys: Vec<Key> = servers.keys().filter(|(_, root)| installs.iter().any(|path| has(root.as_deref(), path))).cloned().collect();
                         for key in keys {
-                            catch_up(&mut servers, &key, &registry, &self_tx, &tuning);
+                            catch_up(&mut servers, &key, &registry, &self_tx);
                         }
                     }
 
@@ -1220,7 +1233,7 @@ pub(super) fn run(
                         if basis != server.basis {
                             renew(&mut servers, &mut pending, &key, &registry, &actions);
                         } else if dirty {
-                            look(server, &key, &registry, tuning.native_typescript, &self_tx);
+                            look(server, &key, &registry, &self_tx);
                         }
                     }
 
@@ -1353,7 +1366,7 @@ pub(super) fn run(
 
                     LspMessage::Internal(key, _, Said::Exited { why, over }) => {
                         let Some(server) = servers.get_mut(&key) else { continue };
-                        let command = server.command.clone();
+                        let (command, with) = (server.command.clone(), server.with.clone());
                         let mut deadly = std::mem::take(&mut server.fatal);
                         // What it died of is not put to the next one, so that
                         // everything else it answers goes on being answered.
@@ -1374,15 +1387,15 @@ pub(super) fn run(
                         // it: there are only so many, and it may be cured.
                         let strike = u32::from(!over.as_ref().is_some_and(Asked::is_all_of_its_kind));
                         let strikes = match crashes.get(&key) {
-                            Some((at, n)) if now.duration_since(*at) < CRASH_WINDOW => n + strike,
+                            Some(before) if now.duration_since(before.last) < CRASH_WINDOW => before.strikes + strike,
                             _ => strike,
                         };
-                        crashes.insert(key.clone(), (now, strikes));
+                        crashes.insert(key.clone(), Crashes { last: now, strikes, with });
                         registry.announce(&actions, &key, LspStatus::Failed(why));
                         registry.lost(&actions, &key, had_files && strikes <= MAX_CRASHES);
                         if let Some(asked) = over.filter(Asked::is_all_of_its_kind) {
                             let file = asked.about.file_name().unwrap_or_default().to_string_lossy();
-                            let text = format!("{} died working on the {} of {file}: they are off there until the file is opened again or the server restarted", name_of(&command), asked.kind.label());
+                            let text = format!("{command} died working on the {} of {file}: they are off there until the file is opened again or the server restarted", asked.kind.label());
                             let _ = actions.send(Action::LspSaid { by: key, text });
                         }
                     }
@@ -1401,13 +1414,13 @@ pub(super) fn run(
             // status line said "hover…" for the rest of the afternoon.
             recv(overdue) -> _ => {
                 let now = Instant::now();
-                if let Some((_, since)) = settling.take_if(|(at, _)| *at <= now) {
-                    resettle(&mut servers, &mut pending, &mut crashes, &registry, &since, &tuning, &self_tx, &actions);
+                if settling.take_if(|at| *at <= now).is_some() {
+                    resettle(&mut servers, &mut pending, &crashes, &registry, &tuning, &self_tx, &actions);
                 }
                 for (key, waits) in &mut starting {
                     let late = |(at, message): &mut (Instant, LspMessage)| Starting::due(*at, message, tuning.timeout).is_some_and(|due| due <= now);
                     let late: Vec<_> = waits.held.extract_if(.., late).collect();
-                    abandon(late, &actions, Some(&format!("{} is still starting", key.0)));
+                    abandon(late, &actions, Some(&format!("{} is still starting", registry.best(key))));
                 }
                 // No file is lost with one: it has none but what we lent it.
                 let idle: Vec<Key> = servers
@@ -2309,8 +2322,8 @@ pub(super) fn notify(server: &mut Server, method: &str, params: impl Serialize) 
 
 /// Whether a server died more often than `MAX_CRASHES` inside the window,
 /// and is not to be started again before that has passed, but by name.
-pub(super) fn given_up(crashes: &HashMap<Key, (Instant, u32)>, key: &Key) -> bool {
-    crashes.get(key).is_some_and(|(at, strikes)| *strikes > MAX_CRASHES && at.elapsed() < CRASH_WINDOW)
+pub(super) fn given_up(crashes: &HashMap<Key, Crashes>, key: &Key) -> bool {
+    crashes.get(key).is_some_and(|crashes| crashes.strikes > MAX_CRASHES && crashes.last.elapsed() < CRASH_WINDOW)
 }
 
 /// End a server taken out of the map, and settle what it leaves open: every
@@ -2396,13 +2409,22 @@ fn end(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>
 /// Settle what was held for a server that is not coming: every question is
 /// answered, and no file is taken for announced.
 fn abandon(held: Vec<(Instant, LspMessage)>, actions: &Sender<Action>, why: Option<&str>) {
+    // One closed since is no longer this server's to speak of.
+    let mut open: HashSet<PathBuf> = HashSet::new();
+    for (_, message) in &held {
+        match message {
+            LspMessage::DidOpen { path, .. } => drop(open.insert(path.clone())),
+            LspMessage::DidClose { path, .. } => drop(open.remove(path)),
+            _ => {}
+        }
+    }
     for (_, message) in held {
         let _ = actions.send(match message {
             LspMessage::Query { request, language, .. } => {
                 let why = why.map_or_else(|| format!("no server for {}", language.name()), str::to_string);
                 Action::LspReply { request, reply: LspReply::Failed(why) }
             }
-            LspMessage::DidOpen { path, .. } => Action::LspNotOpened(path),
+            LspMessage::DidOpen { path, .. } if open.remove(&path) => Action::LspNotOpened(path),
             _ => continue,
         });
     }
@@ -2417,9 +2439,9 @@ fn renew(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batc
 /// Have a server take in what may have changed on disk where nobody watched,
 /// where it is one that does not look for itself. And see whether it is still
 /// the one its project wants.
-fn catch_up(servers: &mut HashMap<Key, Server>, key: &Key, registry: &Registry, self_tx: &Sender<LspMessage>, tuning: &Tuning) {
+fn catch_up(servers: &mut HashMap<Key, Server>, key: &Key, registry: &Registry, self_tx: &Sender<LspMessage>) {
     let Some(server) = servers.get_mut(key) else { return };
-    look(server, key, registry, tuning.native_typescript, self_tx);
+    look(server, key, registry, self_tx);
     // It reads nothing again until told, and takes a folder said to be new for
     // everything under it.
     if let Some(root) = key.1.as_deref().filter(|_| server.basis.program.is_some()) {
@@ -2430,10 +2452,11 @@ fn catch_up(servers: &mut HashMap<Key, Server>, key: &Key, registry: &Registry, 
 
 /// See what would be started for a project now, where that depends on what is
 /// installed in it. Off this thread: it asks the disk.
-fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypescript, self_tx: &Sender<LspMessage>) {
-    let Some(specs) = registry.languages(&key.0).next().map(|language| registry.specs(language)).filter(|specs| is_of_its_project(specs)) else {
+fn look(server: &mut Server, key: &Key, registry: &Registry, self_tx: &Sender<LspMessage>) {
+    let specs = registry.specs_of(&key.0);
+    if !is_of_its_project(specs) {
         return;
-    };
+    }
     if let Some(again) = &mut server.looking {
         *again = true;
         return;
@@ -2442,7 +2465,7 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypes
     let task = work(&server.command, "looking at what the project has installed", server.language, &server.root).start(&server.actions);
     let looked = std::thread::Builder::new().name("lsp-look".into()).spawn(move || {
         let _task = task;
-        let now = || basis(&specs, key.1.as_deref(), crate::user::servers_dir().as_deref(), native);
+        let now = || basis(&specs, key.1.as_deref(), crate::user::servers_dir().as_deref());
         let mut found = now();
         // Until it holds still: an install half done is no answer, nor is one
         // that never ends.
@@ -2463,41 +2486,27 @@ fn look(server: &mut Server, key: &Key, registry: &Registry, native: NativeTypes
     server.looking = looked.is_ok().then_some(false);
 }
 
-/// `lsp.json` has settled: start again the servers it now starts another way,
-/// and see which it wants others for. The ones given up on are tried again
-/// where something was changed about them.
-#[expect(clippy::too_many_arguments, reason = "each is a thing of its own that the caller has in hand")]
+/// `lsp.json` has settled: start again the servers it now starts another way.
+/// The ones given up on are tried again where something was changed about them.
 fn resettle(
     servers: &mut HashMap<Key, Server>,
     pending: &mut HashMap<PathBuf, Batch>,
-    crashes: &mut HashMap<Key, (Instant, u32)>,
+    crashes: &HashMap<Key, Crashes>,
     registry: &Registry,
-    since: &Tuning,
     tuning: &Tuning,
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
 ) {
-    let another = since.native_typescript != tuning.native_typescript;
-    let held = since.memory_percent != tuning.memory_percent;
-    let keys: Vec<Key> = servers.keys().cloned().collect();
-    for key in keys {
-        let Some(server) = servers.get_mut(&key) else { continue };
-        // Settings said as it was starting are ones it has.
-        if server.memory_percent != tuning.memory_percent || !tuning.starts_as(&server.command, &server.said) {
-            renew(servers, pending, &key, registry, actions);
-        } else if another {
-            look(server, &key, registry, tuning.native_typescript, self_tx);
-        }
+    let starts = |with: &Tuning, name: &str| with.starts(name, tuning);
+    let changed: Vec<Key> = servers.iter().filter(|(_, server)| !starts(&server.with, &server.command)).map(|(key, _)| key.clone()).collect();
+    for key in changed {
+        renew(servers, pending, &key, registry, actions);
     }
-    let changed = |spec: &ServerSpec| {
-        let was = since.of(&spec.command).cloned().unwrap_or_default();
-        held || (another && spec.found == Found::Typescript) || !tuning.starts_as(&spec.command, &was)
-    };
     let tried: Vec<(Key, Language)> = crashes
-        .keys()
-        .filter(|key| !servers.contains_key(*key))
-        .filter_map(|key| Some((key.clone(), registry.languages(&key.0).next()?)))
-        .filter(|(_, language)| registry.specs(*language).iter().any(changed))
+        .iter()
+        .filter(|(key, _)| !servers.contains_key(*key))
+        .filter(|(key, crashes)| registry.specs_of(&key.0).iter().any(|spec| !starts(&crashes.with, &spec.name)))
+        .filter_map(|(key, _)| Some((key.clone(), registry.languages(&key.0).next()?)))
         .collect();
     for (key, language) in tried {
         let _ = self_tx.send(LspMessage::Server { op: ServerOp::Restart, language, root: key.1 });
@@ -2573,7 +2582,7 @@ fn begin(key: Key, attempt: u64, specs: Vec<ServerSpec>, on_show: Vec<PathBuf>, 
 fn offer(specs: &[ServerSpec], there: impl Fn(&str) -> bool) -> Option<String> {
     let mut can = specs.iter().filter_map(|spec| Some((spec, spec.installer?)));
     let first = can.clone().next();
-    can.find(|(_, installer)| there(installer)).or(first).map(|(spec, _)| spec.command.clone())
+    can.find(|(_, installer)| there(installer)).or(first).map(|(spec, _)| spec.name.clone())
 }
 
 /// The folder a server keeps what it knows of a project in: beside the servers,
@@ -2590,10 +2599,10 @@ fn workspace_of(servers: Option<&Path>, server: &str, root: Option<&Path>) -> Pa
 /// one waits for its folder: never on the supervisor's thread.
 fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning: Tuning) -> Result<Started, LspStatus> {
     let servers_dir = crate::user::servers_dir();
-    let basis = basis(specs, root, servers_dir.as_deref(), tuning.native_typescript);
-    let launches = launches(specs, root, servers_dir.as_deref(), tuning.native_typescript);
+    let basis = basis(specs, root, servers_dir.as_deref());
+    let launches = launches(specs, root, servers_dir.as_deref());
     let not_installed = || LspStatus::NotInstalled {
-        tried: specs.iter().map(ServerSpec::name).collect::<Vec<_>>().join(", "),
+        tried: specs.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>().join(", "),
         offer: offer(specs, |program| crate::workers::program::on_path(&crate::workers::program::installer(program)).is_some()),
     };
 
@@ -2611,12 +2620,12 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         // on top of the environment it needs. Both are read here rather than
         // in `specs_for`, which answers about the registry and knows nothing
         // about the user's file.
-        let said = tuning.of(&spec.command);
+        let said = tuning.of(&spec.name);
         let args: Vec<String> = match said.map(|s| &s.args) {
             Some(args) if !args.is_empty() => args.clone(),
             _ => spec.args.clone(),
         };
-        let workspace = workspace_of(servers_dir.as_deref(), spec.name(), root);
+        let workspace = workspace_of(servers_dir.as_deref(), &spec.name, root);
         let args = args.iter().map(|arg| arg.replace("{workspace}", &workspace.to_string_lossy()));
         // Where it was found, or what we installed for ourselves, else what
         // `PATH` has.
@@ -2647,14 +2656,8 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         }
         match Running::start_owned(&mut command) {
             Ok(child) => {
-                let missing = tuning.native_typescript == NativeTypescript::Always
-                    && is_typescript(specs)
-                    && !launches.iter().any(|launch| launch.spec.found == Found::Typescript);
-                let command = spec.name().to_string();
-                let note = missing.then(|| {
-                    format!("TypeScript's own server is not installed, so {command} answers: Install Language Server has it, as tsc")
-                });
-                return Ok(Started { child, command, basis, tuning, note });
+                let command = spec.name.clone();
+                return Ok(Started { child, command, basis, tuning });
             }
             // Name every server that was tried, not just the first: "install
             // this one" is bad advice when any of three would have done.
@@ -2893,14 +2896,11 @@ fn welcome(
     actions: &Sender<Action>,
     tuning: &Tuning,
 ) -> Result<Server, LspStatus> {
-    let Started { mut child, command: spec_command, basis, tuning: with, note } = started;
+    let Started { mut child, command: spec_command, basis, tuning: with } = started;
     let root = key.1.as_deref();
     // Said when it was asked for, by the name of the first to be tried.
-    if registry.languages(&key.0).next().is_some_and(|language| registry.specs(language)[0].name() != spec_command) {
+    if registry.best(key) != spec_command {
         registry.announce(actions, key, LspStatus::Starting(spec_command.clone()));
-    }
-    if let Some(note) = note {
-        let _ = actions.send(Action::LspSaid { by: key.clone(), text: note });
     }
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         reap(child, false, None);
@@ -2980,8 +2980,7 @@ fn welcome(
     // this editor has actually been bitten by — tsserver decides how much
     // memory it may use from what it is told here, and left to itself on a big
     // enough project it decides to use all of it and node aborts.
-    let said = with.of(&spec_command).cloned().unwrap_or_default();
-    let options = said.initialization_options.clone();
+    let options = with.of(&spec_command).map(|said| said.initialization_options.clone()).unwrap_or_default();
     writer.send(json!({
         "jsonrpc": "2.0",
         "id": INITIALIZE,
@@ -3001,8 +3000,7 @@ fn welcome(
             writer,
             command: spec_command,
             basis,
-            said,
-            memory_percent: memory,
+            with,
             looking: None,
             initialized: false,
             on_its_way: None,
@@ -3044,7 +3042,7 @@ mod tests {
 
     fn told(command: &str, args: &[&str]) -> Vec<ServerSpec> {
         let args = args.iter().map(|arg| arg.to_string()).collect();
-        vec![ServerSpec { command: command.into(), args, env: Vec::new(), found: Found::Told, python: false, installer: None }]
+        vec![ServerSpec { name: command.rsplit('/').next().unwrap_or(command).into(), command: command.into(), args, env: Vec::new(), found: Found::Told, python: false, installer: None, first_with: &[] }]
     }
 
     /// The `PATH` somebody wrote for a server is the one it has.
@@ -3095,8 +3093,9 @@ mod tests {
     /// install it with, the best there is.
     #[test]
     fn the_server_offered_is_one_this_machine_can_install() {
-        let python = specs_for(crate::syntax::Language::Python);
-        let with = |tools: &[&str]| offer(&python, |program| tools.contains(&program));
+        let registry = Registry::default();
+        let python = registry.specs(crate::syntax::Language::Python);
+        let with = |tools: &[&str]| offer(python, |program| tools.contains(&program));
         assert_eq!(with(&["npm", "python3"]).as_deref(), Some("pyright-langserver"));
         assert_eq!(with(&["python3"]).as_deref(), Some("basedpyright-langserver"));
         assert_eq!(with(&[]).as_deref(), Some("pyright-langserver"));

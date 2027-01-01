@@ -1727,7 +1727,7 @@ fn any_text_can_be_read_for_what_is_in_it() {
             let _ = (list::marker(&text), paths::is_url(&text), paths::file_uri(&text), paths::whole(&text), paths::span_at(&text, at));
             let _ = (paths::placed(&text), paths::unescape(&text), paths::of_uri(&text), paths::typed(&text));
             let _ = (needle::preserving(&text, &other), completion::score(&text, &other), completion::flatten(&text), palette::score(&text, &other), anything::split(&text));
-            let _ = (crate::git::message_from(&text), crate::git::parse_branches(&text), crate::workers::program::words(&text), crate::user::colors::parse(&text));
+            let _ = (crate::git::message_from(&text), crate::git::parse_branches(&text), crate::user::colors::parse(&text));
             let _ = (crate::user::jsonc::strip(&text), crate::user::jsonc::put(&text, "a", Some("1"), "what"), crate::user::jsonc::put_list(&text, std::slice::from_ref(&other)));
             let _ = (diff::patch(&text, &other, "a", "b"), diff::hunks(&text, &other));
             let rope = Rope::from_str(&text);

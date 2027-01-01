@@ -869,6 +869,9 @@ pub struct AppState {
     /// working. `lsp_settings` rather than `lsp`, which is already the map of
     /// which server is running for which language.
     pub lsp_settings: std::sync::Arc<crate::user::lsp::Lsp>,
+    /// Which servers that comes to, for every language. Set with it, by
+    /// `set_lsp_settings` alone.
+    pub servers: std::sync::Arc<crate::workers::lsp::Registry>,
     /// The argv the Git menu runs: `settings/git.json`. Program-wide for the
     /// same reason as the two above — it is about the tool being run, not
     /// about the window it was run from — and read by `Op::plan`, which is the
@@ -1418,6 +1421,7 @@ impl Default for AppState {
             log: log::Log::default(),
             goto_after: None,
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
+            servers: std::sync::Arc::default(),
             git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             find_settings: std::sync::Arc::new(crate::user::find::Find::default()),
             external: Default::default(),
@@ -1787,7 +1791,7 @@ impl AppState {
         let of_server = |id: &WindowId| {
             self.win_by(*id).is_some_and(|win| {
                 let mut docs = win.tabs.iter().filter_map(|tab| self.doc_of(tab.id));
-                docs.any(|doc| doc.is_served_by(by))
+                docs.any(|doc| doc.is_served_by(by, &self.servers))
             })
         };
         std::iter::once(self.window)
@@ -2806,7 +2810,7 @@ impl AppState {
             .get(&view)
             .and_then(|v| self.docs.get(v.doc))
             .is_some_and(|d| match d.path {
-                Some(_) => crate::workers::lsp::serves(d.language),
+                Some(_) => self.servers.serves(d.language),
                 None => d.read_only || d.linked.is_some(),
             })
     }
@@ -2823,7 +2827,7 @@ impl AppState {
             return Some((block.language, root));
         }
         let doc = self.served_doc(view).and_then(|d| self.docs.get(d))?;
-        crate::workers::lsp::serves(doc.language).then(|| (doc.language, self.served_root(doc)))
+        self.servers.serves(doc.language).then(|| (doc.language, self.served_root(doc)))
     }
 
     /// Whether a server command from this view has a server to act on.
@@ -4055,7 +4059,7 @@ impl AppState {
             }
             Action::LspStatusChanged { language, root, status } => {
                 if !matches!(status, LspStatus::Running(_))
-                    && let Some(by) = crate::workers::lsp::key_of(language, &root)
+                    && let Some(by) = self.servers.key(language, root.clone())
                 {
                     self.forget_elsewhere(&by);
                 }
@@ -4063,7 +4067,8 @@ impl AppState {
             }
             Action::LspRetired(by) => {
                 self.forget_elsewhere(&by);
-                self.lsp.retain(|(language, root), _| crate::workers::lsp::key_of(*language, root).as_ref() != Some(&by));
+                let servers = std::sync::Arc::clone(&self.servers);
+                self.lsp.retain(|(language, root), _| servers.key(*language, root.clone()).as_ref() != Some(&by));
             }
             Action::ProjectFound { path, language, root } => self.project_found(path, language, root, w),
             Action::LspAble { language, root, able } => {
@@ -5332,7 +5337,7 @@ impl AppState {
             return;
         };
         let language = document.language;
-        if crate::workers::lsp::serves(language) && !self.project_known(&path, language, w) {
+        if self.servers.serves(language) && !self.project_known(&path, language, w) {
             return;
         }
         let Some(root) = self.docs.get(doc).map(|document| self.root_of(document)) else {

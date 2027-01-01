@@ -127,7 +127,7 @@ class Murci:
 murci = None
 
 
-def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, editor=None, geometry=None, app=False, env=None, session=None, files=()):
+def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, editor=None, lsp=None, geometry=None, app=False, env=None, session=None, files=()):
     stop()
     shutil.rmtree(USER, ignore_errors=True)
     for folder in ("session", "theme", "shortcuts", "settings"):
@@ -144,6 +144,7 @@ def start(root=PROJECT, tabs=("two.txt", "three.txt"), settings=None, editor=Non
     ])
     write(USER / "settings/settings.json", settings or {})
     write(USER / "settings/editor.json", editor or {})
+    write(USER / "settings/lsp.json", lsp or {})
     if session is None:
         session = {
             "tree_roots": [str(root)],
@@ -412,7 +413,7 @@ def chords_of_servers():
     write(server, SERVER)
     write(heard, "")
     write(PROJECT / "one.py", "import os\n")
-    start(tabs=("one.py",), env={"MURCI_LSP_PYTHON": shlex.join([sys.executable, str(server), str(heard)])})
+    start(tabs=("one.py",), lsp={"use": {"python": ["heard"]}, "servers": {"heard": {"command": sys.executable, "args": [str(server), str(heard)]}}})
 
     def is_asked(what):
         until(lambda: what in heard.read_text().splitlines(), lambda: f"the server to be asked {what}, which heard {heard.read_text().splitlines()}", 30)

@@ -908,7 +908,7 @@ fn server(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
         )),
         // Either the worker has not said anything yet, which `Starting` is a
         // moment away from saying, or no server is meant to read this file —
-        // plain text, or one turned off with `MURCI_LSP_*`. Neither is
+        // plain text, or one turned off in `lsp.json`. Neither is
         // something to do, and "no server" over a text file is the line
         // talking about a feature the file never had.
         LspStatus::NotConfigured => {}

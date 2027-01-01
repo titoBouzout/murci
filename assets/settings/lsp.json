@@ -35,16 +35,17 @@
   // Average line length, in bytes, above which a file is treated as generated and not sent to language servers, which can use gigabytes of memory on one. 0 sends every file.
   "generated_line_length": 1000,
 
-  // When to use the language server built into TypeScript from 7.1 on. It is faster and smaller, with fewer quick fixes and no refactorings yet. "never" always uses typescript-language-server, "projects" uses the built-in one where the project has such a version, "always" uses it everywhere, through the copy Install Language Server gets where the project has none; errors may then differ from the project's own version.
-  "native_typescript": "projects",
+  // The language servers of a language, by the language's name: {"python": ["basedpyright-langserver"], "lua": []}. Only those named are used, and [] is none. A language left out has the best one installed, of those Murci knows, or the one its project brings. A server Murci does not know is named here and said where to find in `servers`.
+  "use": {},
 
   // Most memory a language server and its children may use, as a percentage of the machine's. A server that goes over is restarted, and stopped if it keeps happening. 0 is no limit. Changing it restarts the servers. Only on Linux with systemd, and on a Mac.
   "server_memory_percent": 90,
 
-  // What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
+  // What to say to each language server, by its name. `command` is the program to run, where that is not the name: {"my-server": {"command": "/opt/my-server", "args": ["--stdio"]}}. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server left out here, and either of those two, keeps the editor's own; {} is nothing at all. A server nobody writes a line about is started exactly as before.
   "servers": {
     "gopls": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "hints": {
@@ -57,6 +58,7 @@
     },
     "jdtls": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": null,
       "settings": {
@@ -74,6 +76,7 @@
     },
     "lua-language-server": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": null,
       "settings": {
@@ -90,6 +93,7 @@
     },
     "rust-analyzer": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "workspace": {
@@ -104,6 +108,7 @@
     },
     "taplo": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": null,
       "settings": {
@@ -121,6 +126,7 @@
     },
     "tsc": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "runExternalCode": true
@@ -140,6 +146,7 @@
     },
     "typescript-language-server": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "maxTsServerMemory": 4096,
@@ -164,6 +171,7 @@
     },
     "vscode-css-language-server": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "provideFormatter": true
@@ -172,6 +180,7 @@
     },
     "vscode-html-language-server": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "provideFormatter": true
@@ -184,6 +193,7 @@
     },
     "vscode-json-language-server": {
       "args": [],
+      "command": "",
       "env": {},
       "initialization_options": {
         "provideFormatter": true

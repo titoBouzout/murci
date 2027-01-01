@@ -259,28 +259,6 @@ pub fn whole(path: &Path) -> Option<PathBuf> {
     executable_in(path.parent()?, path.file_name()?.to_str()?, ENDINGS)
 }
 
-/// The words of a command line. Quotes keep what has spaces in it together,
-/// and a `\` is only ever itself: it is in every path on Windows.
-pub fn words(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote = None;
-    for c in line.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            // An apostrophe inside a word is somebody's name in a path.
-            None if c == '"' || (c == '\'' && word.is_none()) => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            None if c.is_whitespace() => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(c),
-        }
-    }
-    words.extend(word);
-    words
-}
-
 /// What an install runs, by the name it goes by on this machine; asks the
 /// disk. On Windows
 /// Python has several, of which an installation has some, and the `tar` found
@@ -496,21 +474,6 @@ fn lines(stream: impl Read, say: impl Fn(String)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_command_line_is_words() {
-        for (line, wanted) in [
-            (r"gopls -v  serve ", vec!["gopls", "-v", "serve"]),
-            (r#""C:\Program Files\x\y.exe" --stdio"#, vec![r"C:\Program Files\x\y.exe", "--stdio"]),
-            (r#"C:\tools\ --at="a b"c 'd e'"#, vec![r"C:\tools\", "--at=a bc", "d e"]),
-            (r"C:\Users\O'Brien\x.exe -a", vec![r"C:\Users\O'Brien\x.exe", "-a"]),
-            (r#"a "" "it's""#, vec!["a", "", "it's"]),
-            (r#"a "b c"#, vec!["a", "b c"]),
-            ("  ", vec![]),
-        ] {
-            assert_eq!(words(line), wanted, "{line}");
-        }
-    }
 
     /// Named without its ending, as npm's are on every other system.
     #[test]

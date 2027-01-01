@@ -53,7 +53,12 @@ struct Stage {
 impl Stage {
     fn new(size: Vec2, band: f32) -> Stage {
         let (workers, replies) = Workers::new();
-        let state = AppState::default();
+        let mut state = AppState::default();
+        // Of these one is asked for real, and the status line offers no other.
+        let none = ["typescript", "markdown"].map(|language| (language.to_string(), Vec::new()));
+        let mut lsp = crate::user::lsp::Lsp { chosen: none.into(), ..Default::default() };
+        lsp.servers.entry("rust-analyzer".into()).or_default().command = "rust-analyzer".into();
+        state.set_lsp_settings(lsp, &workers);
         let ctx = egui::Context::default();
         let notes = egui::Context::default();
         for ctx in [&ctx, &notes] {

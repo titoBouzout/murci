@@ -338,13 +338,14 @@ impl AppState {
             part(Language::Markdown, &format!("Installing {} failed: {why}\n\n", install.plan.command));
             part(Language::Markdown, "What is downloaded, and from where, is under External Downloads in the settings.\n\n");
         }
-        let variable = format!("MURCI_LSP_{}", language.lsp_id().to_uppercase());
-        let told = crate::workers::lsp::override_of(language);
-        if told.is_none() {
-            part(Language::Markdown, if served { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
-            for server in servers {
-                part(Language::Markdown, &format!("- {} — {}\n", server.command, server.hint));
-            }
+        let told = self.lsp_settings.chosen_for(language).map(|names| names.join(", "));
+        if let Some(told) = &told {
+            let told = if told.is_empty() { "none" } else { told };
+            part(Language::Markdown, &format!("Chosen in lsp.json, under `use`: {told}. No other is used.\n\n"));
+        }
+        part(Language::Markdown, if served || told.is_some() { "Known, in order:\n\n" } else { "Tried, in order:\n\n" });
+        for server in servers {
+            part(Language::Markdown, &format!("- {} — {}\n", server.command, server.hint));
         }
         match plans.first() {
             Some(plan) => {
@@ -378,10 +379,7 @@ impl AppState {
             }
             None => part(
                 Language::Markdown,
-                &match &told {
-                    Some(told) => format!("`{variable}` is set to `{told}`, so that is the only one used. Unset it to install another from here.\n"),
-                    None => format!("\nNone of these can be installed from here: get one by hand, or point `{variable}` at a server you already have.\n"),
-                },
+                "\nNone of these can be installed from here: get one by hand, or say where you have it, under `servers` in lsp.json.\n",
             ),
         }
         if let Some((install, _)) = &failed {
@@ -590,7 +588,7 @@ impl AppState {
             .map(|(key, _)| key.clone())
             .collect();
         for (served, root) in &looked_for {
-            let first = crate::workers::lsp::candidates(*served).first().map(|known| known.command);
+            let first = self.servers.key(*served, None);
             if restarted.insert((first, root)) {
                 w.lsp.server(ServerOp::Restart, *served, root.clone());
             }

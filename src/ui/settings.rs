@@ -236,7 +236,6 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("underline", "Underline"),
         ]),
         "new_line_ending" => Kind::Choice(&[("lf", "LF (Linux)"), ("crlf", "CRLF (Windows)"), ("cr", "CR (Classic Mac)")]),
-        "native_typescript" => Kind::Choice(&[("never", "Never"), ("projects", "When the Project Has It"), ("always", "Always")]),
         "binary_files" => Kind::Choice(&[
             ("desktop", "Open With Default App"),
             ("open", "Open Here"),
@@ -251,7 +250,7 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
         // shape that server's own documentation describes. Not a row, and
         // inventing a widget for it would be inventing a vocabulary the editor
         // does not have — it is edited in the file, which the heading names.
-        "servers" => Kind::Skip,
+        "use" | "servers" => Kind::Skip,
         // The formatters: a list of entries, each of them a name, two lists of
         // what it answers for, a list of files that have to exist and an argv.
         // A row cannot hold that, and a widget invented for it would be a
@@ -1946,6 +1945,7 @@ mod tests {
                 "by_syntax",
                 "syntax_by_extension",
                 "complete_triggers",
+                "use",
                 "servers",
                 "formatters"
             ]

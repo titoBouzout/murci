@@ -502,7 +502,8 @@ answers, and every colour function, are measured from Sublime
   marks are its row in `tiers` in `src/workers/project.rs`.
 - **An LSP server**: a row in `candidates` in `src/workers/lsp/registry.rs`, best first,
   installing into `servers/` beside the binary (`$MURCI_SERVERS_DIR`), never
-  globally or as root. `MURCI_LSP_<LANG>` overrides (empty disables).
+  globally or as root. `use` in `lsp.json` says which
+  a language has, and `servers` there where one is that we do not know.
 - **Anything downloaded while Murci runs**: its address or package is an entry of
   `src/user/external.rs`, never a literal where it is used, so that a user can
   put it right when it moves. An install names it in braces: `{clangd}`.

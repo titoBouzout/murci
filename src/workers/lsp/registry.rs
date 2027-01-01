@@ -7,13 +7,15 @@ use crossbeam_channel::Sender;
 use crate::state::action::Action;
 use crate::syntax::Language;
 use crate::user::external::External;
-use crate::user::lsp::NativeTypescript;
-use crate::workers::program::{executable_in, on_path, whole, words, ENDINGS};
+use crate::user::lsp::Lsp;
+use crate::workers::program::{executable_in, on_path, whole, ENDINGS};
 
 
 /// The plugin registry: one row per language server.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerSpec {
+    /// What it is called wherever it is spoken of, `lsp.json` included.
+    pub name: String,
     pub command: String,
     pub args: Vec<String>,
     /// Environment the server needs to find what was installed with it — a
@@ -24,20 +26,7 @@ pub struct ServerSpec {
     pub python: bool,
     /// The program its install runs first; `None` where we cannot install it.
     pub installer: Option<&'static str>,
-}
-
-impl ServerSpec {
-    /// What it is called wherever it is spoken of.
-    pub(super) fn name(&self) -> &str {
-        name_of(&self.command)
-    }
-}
-
-/// What a server is called, however it was named: `MURCI_LSP_*` may say where
-/// it is, and it is still that server.
-pub(super) fn name_of(command: &str) -> &str {
-    let file = command.rsplit(['/', '\\']).next().unwrap_or(command);
-    ENDINGS.iter().find_map(|ending| file.strip_suffix(ending)).filter(|name| !name.is_empty()).unwrap_or(file)
+    pub first_with: &'static [&'static str],
 }
 
 /// Where a server's executable is looked for.
@@ -45,7 +34,7 @@ pub(super) fn name_of(command: &str) -> &str {
 pub enum Found {
     /// By its name: our own folders, then `PATH`.
     Named,
-    /// By what `MURCI_LSP_<LANG>` says.
+    /// Where `lsp.json` says it is.
     Told,
     /// In a TypeScript package new enough to have it, the project's or ours: a
     /// `tsc` on `PATH` may be of any version, and most are no server.
@@ -80,6 +69,8 @@ pub struct Known {
     pub hint: &'static str,
     pub found: Found,
     pub release: Option<Release>,
+    /// It goes before the others in a project that has one of these.
+    pub first_with: &'static [&'static str],
 }
 
 /// Where a server that is downloaded goes.
@@ -178,10 +169,10 @@ pub fn candidates(language: Language) -> &'static [Known] {
     }
     macro_rules! row {
         ($command:expr, $args:expr, $install:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: None }
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: None, first_with: &[] }
         };
         ($command:expr, $args:expr, $install:expr, $env:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint, found: Found::Named, release: None }
+            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint, found: Found::Named, release: None, first_with: &[] }
         };
     }
     // The npm packages all install the same way; so do the pip ones, into a
@@ -209,7 +200,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
     }
     macro_rules! release {
         ($command:expr, $args:expr, $release:expr, $install:expr, $hint:expr) => {
-            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: Some($release) }
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint, found: Found::Named, release: Some($release), first_with: &[] }
         };
     }
 
@@ -239,7 +230,7 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 npm!("{typescript_language_server}", "{typescript}"),
                 "needs npm"
             ),
-            // First instead where it is asked for: see [`launches`].
+            // First instead where the project has one: see [`launches`].
             Known {
                 command: "tsc",
                 args: &["--lsp", "--stdio"],
@@ -248,9 +239,19 @@ pub fn candidates(language: Language) -> &'static [Known] {
                 hint: "TypeScript's own server, from 7.1 on; needs npm",
                 found: Found::Typescript,
                 release: None,
+                first_with: &[],
             },
             row!("vtsls", &["--stdio"], npm!("{vtsls}"), "needs npm"),
-            row!("deno", &["lsp"], &[], "install Deno from deno.land"),
+            Known {
+                command: "deno",
+                args: &["lsp"],
+                install: &[],
+                env: &[],
+                hint: "install Deno from deno.land",
+                found: Found::Named,
+                release: None,
+                first_with: &["deno.json", "deno.jsonc", "deno.lock"],
+            },
         ],
         Language::Json => &[
             row!(
@@ -460,7 +461,7 @@ pub(super) fn expand_env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// are perfectly well formed, and every JSON file goes in as `"jsonc"`.
 ///
 /// `lsp_id` itself stays what it is: it is also the name a markdown fence and
-/// `MURCI_LSP_*` go by, and neither of those is about comments.
+/// `use` in `lsp.json` go by, and neither of those is about comments.
 pub(super) fn open_id(language: Language) -> &'static str {
     match language {
         Language::Json => "jsonc",
@@ -492,36 +493,43 @@ pub(super) fn resolve(command: &str) -> String {
     command.to_string()
 }
 
-/// What to try for a language, in order. Overridable per language with e.g.
-/// `MURCI_LSP_RUST="'/path to/rust-analyzer' --flag"`, which replaces the
-/// list outright; an empty value disables the server for that language.
-pub(super) fn specs_for(language: Language) -> Vec<ServerSpec> {
-    if let Some(value) = override_of(language) {
-        let mut parts = words(&value).into_iter();
-        let Some(command) = parts.next() else {
-            return Vec::new();
-        };
-        return vec![ServerSpec {
-            command,
-            args: parts.collect(),
-            env: Vec::new(),
-            found: Found::Told,
-            python: language == Language::Python,
-            installer: None,
-        }];
+/// A server Murci knows, as something to start.
+fn known(server: &Known, language: Language, config: &Lsp) -> ServerSpec {
+    let told = told(server.command, config);
+    ServerSpec {
+        name: server.command.to_string(),
+        command: told.clone().unwrap_or_else(|| server.command.to_string()),
+        args: server.args.iter().map(|a| a.to_string()).collect(),
+        env: expand_env(server.env),
+        found: if told.is_some() { Found::Told } else { server.found },
+        python: language == Language::Python,
+        installer: server.install.first().map(|step| step.argv[0]),
+        first_with: server.first_with,
     }
+}
 
-    candidates(language)
-        .iter()
-        .map(|server| ServerSpec {
-            command: server.command.to_string(),
-            args: server.args.iter().map(|a| a.to_string()).collect(),
-            env: expand_env(server.env),
-            found: server.found,
-            python: language == Language::Python,
-            installer: server.install.first().map(|step| step.argv[0]),
-        })
-        .collect()
+/// Where `lsp.json` says a server is, if it does.
+fn told(name: &str, config: &Lsp) -> Option<String> {
+    config.servers.get(name).map(|said| said.command.trim()).filter(|command| !command.is_empty()).map(str::to_string)
+}
+
+/// A server by its name in `lsp.json`: one Murci knows, this language's first,
+/// or one that only the user does.
+fn named(name: &str, language: Language, config: &Lsp) -> ServerSpec {
+    let all = candidates(language).iter().chain(Language::ALL.iter().flat_map(|language| candidates(*language)));
+    if let Some(server) = all.into_iter().find(|server| server.command == name) {
+        return known(server, language, config);
+    }
+    ServerSpec {
+        name: name.to_string(),
+        command: told(name, config).unwrap_or_else(|| name.to_string()),
+        args: Vec::new(),
+        env: Vec::new(),
+        found: Found::Told,
+        python: language == Language::Python,
+        installer: None,
+        first_with: &[],
+    }
 }
 
 /// One thing to try starting.
@@ -532,8 +540,8 @@ pub(super) struct Launch<'a> {
 }
 
 /// What would be started for a project now, and the TypeScript or the Python
-/// there where that is what its server is about. Another than a server was started on makes it
-/// the wrong one.
+/// there where that is what its server is about. Another than a server was
+/// started on makes it the wrong one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Basis {
     command: Option<String>,
@@ -543,8 +551,8 @@ pub struct Basis {
 }
 
 /// Asks the disk, for a language whose server depends on it.
-pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&Path>, native: NativeTypescript) -> Basis {
-    let first = launches(specs, root, servers, native).into_iter().next();
+pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&Path>) -> Basis {
+    let first = launches(specs, root, servers).into_iter().next();
     Basis {
         command: first.as_ref().map(|launch| launch.spec.command.clone()),
         program: first.and_then(|launch| launch.program),
@@ -555,7 +563,7 @@ pub(super) fn basis(specs: &[ServerSpec], root: Option<&Path>, servers: Option<&
 
 /// Whether what serves a language depends on the TypeScript of its project.
 pub(super) fn is_typescript(specs: &[ServerSpec]) -> bool {
-    specs.iter().any(|spec| spec.found == Found::Typescript)
+    specs.iter().any(|spec| candidates(Language::TypeScript).iter().any(|known| known.command == spec.name))
 }
 
 /// Whether what serves a language depends on what is installed in its project.
@@ -563,19 +571,21 @@ pub(super) fn is_of_its_project(specs: &[ServerSpec]) -> bool {
     is_typescript(specs) || specs.iter().any(|spec| spec.python)
 }
 
-/// What to try for a project, best first. TypeScript's own server goes before
-/// everything where `native` asks for it: the project's, then the one under
-/// `servers`. Not asked for, ours is still there for want of the others.
-pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers: Option<&Path>, native: NativeTypescript) -> Vec<Launch<'a>> {
+/// What to try for a project, best first: TypeScript's own server where the
+/// project has one, and one that says it goes first there. TypeScript's under
+/// `servers` is there for want of the others.
+pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers: Option<&Path>) -> Vec<Launch<'a>> {
     let mut found: Vec<Launch> = Vec::with_capacity(specs.len());
     for spec in specs {
         match spec.found {
-            Found::Named | Found::Told => found.push(Launch { spec, program: None }),
+            Found::Named | Found::Told => {
+                let first = root.is_some_and(|root| spec.first_with.iter().any(|name| root.join(name).is_file()));
+                found.insert(if first { 0 } else { found.len() }, Launch { spec, program: None });
+            }
             Found::Typescript => {
-                let theirs = root.filter(|_| native != NativeTypescript::Never).and_then(typescript::of_project);
-                let first = theirs.is_some() || native == NativeTypescript::Always;
+                let theirs = root.and_then(typescript::of_project);
+                let at = if theirs.is_some() { 0 } else { found.len() };
                 if let Some(program) = theirs.or_else(|| typescript::installed_in(servers?)) {
-                    let at = if first { 0 } else { found.len() };
                     found.insert(at, Launch { spec, program: Some(program) });
                 }
             }
@@ -584,84 +594,77 @@ pub(super) fn launches<'a>(specs: &'a [ServerSpec], root: Option<&Path>, servers
     found
 }
 
-/// Whether any server is known for a language — what decides whether a
-/// question is worth asking at all. Read on the UI thread, which has no
-/// [`Registry`]; the same derivation answers both.
-pub fn serves(language: Language) -> bool {
-    match override_of(language) {
-        Some(value) => !value.trim().is_empty(),
-        None => !candidates(language).is_empty(),
-    }
-}
-
-/// What `MURCI_LSP_<LANG>` says for a language, if it is set at all.
-pub fn override_of(language: Language) -> Option<String> {
-    std::env::var(format!("MURCI_LSP_{}", language.lsp_id().to_uppercase())).ok()
-}
-
-/// Which *server* a list of candidates names: the argv of the first of them.
-///
-/// This is the thing there is one of per project, and it is not the language.
-/// `typescript-language-server` answers for JavaScript, TypeScript and TSX
-/// alike; keying a server by the language instead started three of them for
-/// one project — three node processes, three copies of the same index, and
-/// three disagreeing ideas of which files are open. A `.d.ts` named by the
-/// JavaScript one's answer went to the TypeScript one, which had never been
-/// told the file exists and said nothing at all.
-///
-/// The *first* candidate rather than the one that turns out to be installed,
-/// so the answer is the same for two languages however the machine is set up:
-/// falling through to a second candidate is a property of this machine, and
-/// the languages that share a server share it there too. A language pointed
-/// somewhere else by hand (`MURCI_LSP_JAVASCRIPT`) resolves to a
-/// different argv and therefore to a server of its own, which is the whole
-/// point of saying so.
-fn id_of(spec: &ServerSpec) -> ServerId {
-    std::iter::once(spec.command.as_str())
-        .chain(spec.args.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The server a language is served by, as everything here is keyed by it. Read
-/// on the UI thread, like [`serves`].
-fn server_of(language: Language) -> Option<ServerId> {
-    specs_for(language).first().map(id_of)
-}
-
-/// The one server that has the files of a language in a project.
-pub fn key_of(language: Language, root: &Root) -> Option<Key> {
-    Some((server_of(language)?, root.clone()))
-}
-
-/// Every language's servers, worked out once when the worker starts: the
-/// registry and `MURCI_LSP_*` do not change while it runs, so no message has
-/// to read the environment again to find out where it goes.
-pub(super) struct Registry {
+/// Which servers each language has, by what `lsp.json` says. Worked out when
+/// that is read, and the same on both sides: the state asks it whose a file is,
+/// the worker what to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry {
+    /// With the name of them all together ([`id_of`]).
     served: HashMap<Language, (ServerId, Vec<ServerSpec>)>,
 }
 
+/// What a server is known by: everything that may be tried for it, so that one
+/// chosen by name is not taken for the best of several that starts with it.
+fn id_of(specs: &[ServerSpec]) -> ServerId {
+    specs.iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+impl Default for Registry {
+    fn default() -> Registry {
+        Registry::of(&Lsp::default())
+    }
+}
+
 impl Registry {
-    pub(super) fn from_env() -> Registry {
-        let served = Language::ALL
-            .iter()
-            .filter_map(|&language| {
-                let specs = specs_for(language);
-                Some((language, (id_of(specs.first()?), specs)))
-            })
-            .collect();
+    /// A language `use` says nothing of has every server known for it, to be
+    /// tried in order. One it does has those, and no other in their place.
+    pub fn of(config: &Lsp) -> Registry {
+        let specs = |language: Language| match config.chosen_for(language) {
+            Some(names) => names.iter().map(|name| named(name, language, config)).collect(),
+            None => candidates(language).iter().map(|server| known(server, language, config)).collect::<Vec<_>>(),
+        };
+        let served = Language::ALL.iter().map(|&language| (language, specs(language))).filter(|(_, specs)| !specs.is_empty()).map(|(language, specs)| (language, (id_of(&specs), specs))).collect();
         Registry { served }
     }
 
-    /// The server a file of this language in this project talks to, or `None`
+    /// Whether any server is meant for a language: what decides whether a
+    /// question is worth asking at all.
+    pub fn serves(&self, language: Language) -> bool {
+        self.served.contains_key(&language)
+    }
+
+    /// The one server that has the files of a language in a project, or `None`
     /// when no server is known for the language at all.
-    pub(super) fn key(&self, language: Language, root: Root) -> Option<Key> {
+    ///
+    /// This is the thing there is one of per project, and it is not the language.
+    /// `typescript-language-server` answers for JavaScript, TypeScript and TSX
+    /// alike; keying a server by the language instead started three of them for
+    /// one project — three node processes, three copies of the same index, and
+    /// three disagreeing ideas of which files are open. A `.d.ts` named by the
+    /// JavaScript one's answer went to the TypeScript one, which had never been
+    /// told the file exists and said nothing at all.
+    ///
+    /// What may be tried rather than the one that turns out to be installed,
+    /// so the answer is the same for two languages however the machine is set up:
+    /// falling through to a second candidate is a property of this machine, and
+    /// the languages that share a server share it there too.
+    pub fn key(&self, language: Language, root: Root) -> Option<Key> {
         Some((self.served.get(&language)?.0.clone(), root))
     }
 
     /// What to try for a language, best first.
-    pub(super) fn specs(&self, language: Language) -> &[ServerSpec] {
+    pub fn specs(&self, language: Language) -> &[ServerSpec] {
         self.served.get(&language).map_or(&[], |(_, specs)| specs)
+    }
+
+    /// The same by the server it is for.
+    pub(super) fn specs_of(&self, id: &str) -> &[ServerSpec] {
+        self.languages(id).next().map_or(&[], |language| self.specs(language))
+    }
+
+    /// The name of the first to be tried for a server, until one is running.
+    pub(super) fn best<'a>(&'a self, key: &'a Key) -> &'a str {
+        self.specs_of(&key.0).first().map_or(&key.0, |spec| &spec.name)
     }
 
     /// Every language this server answers for — who a status is about, and
@@ -669,8 +672,13 @@ impl Registry {
     pub(super) fn languages<'a>(&'a self, id: &'a str) -> impl Iterator<Item = Language> + 'a {
         self.served
             .iter()
-            .filter(move |(_, (served, _))| served == id)
+            .filter(move |(_, (known, _))| known == id)
             .map(|(language, _)| *language)
+    }
+
+    /// The languages whose servers are not what they are in `other`.
+    pub fn changed<'a>(&'a self, other: &'a Registry) -> impl Iterator<Item = Language> + 'a {
+        Language::ALL.iter().copied().filter(|language| self.specs(*language) != other.specs(*language))
     }
 
     /// Say a server is gone, for the files of every language it answered for:
@@ -699,33 +707,60 @@ impl Registry {
 mod tests {
     use super::*;
 
-    /// Which TypeScript answers is the setting's, and the project's: never the
-    /// file's that happened to need it first.
+    fn order(config: &Lsp, language: Language, project: &Path, servers: &Path) -> Vec<(String, Option<PathBuf>)> {
+        let registry = Registry::of(config);
+        launches(registry.specs(language), Some(project), Some(servers)).into_iter().map(|launch| (launch.spec.name.clone(), launch.program)).collect()
+    }
+
+    /// Which TypeScript answers is the project's to say, or the user's: never
+    /// the file's that happened to need it first.
     #[test]
-    fn a_native_typescript_is_used_where_it_is_asked_for() {
-        use NativeTypescript::{Always, Never, Projects};
+    fn a_projects_own_server_goes_first_and_a_chosen_one_is_the_only_one() {
         let root = crate::testing::temp_root().join("murci-native-typescript");
         let program = typescript::pretend(&root.join("new"), "7.1.2").expect("write");
         typescript::pretend(&root.join("old"), "5.9.3").expect("write");
+        std::fs::create_dir_all(root.join("deno")).expect("a folder");
+        std::fs::write(root.join("deno/deno.json"), "{}").expect("write");
         let servers = root.join("servers");
         let ours = typescript::pretend(&servers.join(typescript::OURS), "7.1.2").expect("write");
         let tsc = |program: &PathBuf| ("tsc".to_string(), Some(program.clone()));
-        let other = ("typescript-language-server".to_string(), None);
+        let other = |name: &str| (name.to_string(), None);
         for language in [Language::JavaScript, Language::TypeScript, Language::Tsx] {
-            let specs = specs_for(language);
-            let order = |project: &str, native| -> Vec<(String, Option<PathBuf>)> {
-                let project = root.join(project);
-                launches(&specs, Some(&project), Some(&servers), native).into_iter().take(2).map(|launch| (launch.spec.command.clone(), launch.program)).collect()
+            let first = |project: &str| order(&Lsp::default(), language, &root.join(project), &servers)[0].clone();
+            assert_eq!(first("new"), tsc(&program));
+            assert_eq!(first("old"), other("typescript-language-server"));
+            assert_eq!(first("deno"), other("deno"));
+            let only = |name: &str, project: &str| {
+                let config = Lsp { chosen: [(language.lsp_id().to_string(), vec![name.to_string()])].into(), ..Lsp::default() };
+                order(&config, language, &root.join(project), &servers)
             };
-            for project in ["new", "old"] {
-                assert_eq!(order(project, Never), [other.clone(), tsc(&ours)]);
-            }
-            assert_eq!(order("new", Projects), [tsc(&program), other.clone()]);
-            assert_eq!(order("old", Projects), [other.clone(), tsc(&ours)]);
-            assert_eq!(order("new", Always), [tsc(&program), other.clone()]);
-            assert_eq!(order("old", Always), [tsc(&ours), other.clone()]);
+            assert_eq!(only("typescript-language-server", "new"), [other("typescript-language-server")]);
+            assert_eq!(only("tsc", "new"), [tsc(&program)]);
+            assert_eq!(only("tsc", "old"), [tsc(&ours)]);
         }
-        let rust = specs_for(Language::Rust);
-        assert!(launches(&rust, Some(&root.join("new")), Some(&servers), Always).iter().all(|launch| launch.program.is_none()));
+    }
+
+    #[test]
+    fn what_lsp_json_says_of_a_language_is_what_serves_it() {
+        let config: Lsp = crate::user::jsonc::from_str(
+            r#"{ "use": { "python": ["ty"], "php": ["mine"], "lua": [], "go": ["rust-analyzer"] },
+                 "servers": { "mine": { "command": "/opt/php-ls" }, "clangd": { "command": "/opt/clangd" } } }"#,
+        )
+        .expect("reads");
+        let registry = Registry::of(&config);
+        let named = |language| registry.specs(language).iter().map(|spec| spec.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(named(Language::Python), ["ty"]);
+        assert_eq!(named(Language::Php), ["mine"]);
+        assert_eq!(registry.specs(Language::Php)[0].command, "/opt/php-ls");
+        assert!(!registry.serves(Language::Lua) && registry.key(Language::Lua, None).is_none());
+        // One known for another language is that one, and one process with it.
+        assert_eq!(registry.key(Language::Go, None), registry.key(Language::Rust, None));
+        // Said where it is, it is still in its place among the others.
+        let c = registry.specs(Language::C);
+        assert_eq!((c[0].name.as_str(), c[0].command.as_str(), c[0].found), ("clangd", "/opt/clangd", Found::Told));
+        assert!(c.len() > 1);
+        let mut changed: Vec<&str> = registry.changed(&Registry::default()).map(Language::lsp_id).collect();
+        changed.sort_unstable();
+        assert_eq!(changed, ["c", "cpp", "go", "lua", "php", "python"]);
     }
 }

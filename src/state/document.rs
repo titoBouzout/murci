@@ -1620,8 +1620,8 @@ impl Document {
     }
 
     /// Whether this server is the one this document was announced to.
-    pub fn is_served_by(&self, by: &crate::workers::lsp::Key) -> bool {
-        self.lsp_open && crate::workers::lsp::key_of(self.language, &self.lsp_root).as_ref() == Some(by)
+    pub fn is_served_by(&self, by: &crate::workers::lsp::Key, servers: &crate::workers::lsp::Registry) -> bool {
+        self.lsp_open && servers.key(self.language, self.lsp_root.clone()).as_ref() == Some(by)
     }
 
     /// No server has this document any more: where the one that had it was.
