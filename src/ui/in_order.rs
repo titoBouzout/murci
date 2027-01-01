@@ -37,6 +37,11 @@ impl egui::Plugin for InOrder {
         events.append(&mut input.events);
         places.append(&mut keymap::Struck::places(ctx, input.viewport_id));
         stay_while_held(&mut events, ctx.input(|input| input.pointer.any_down()));
+        // egui counts from one frame to another, and a late one is no long press. Only a
+        // finger has such a thing, which asks for the menu.
+        let is_finger = ctx.input(|input| input.any_touches()) || events.iter().any(|event| matches!(event, Event::Touch { .. }));
+        let most = if is_finger { egui::InputOptions::default().max_click_duration } else { f64::INFINITY };
+        ctx.options_mut(|options| options.input_options.max_click_duration = most);
         let (count, struck) = together(&events, &places, Hand::of(ctx));
         struck.leave(ctx, input.viewport_id);
         let rest = events.split_off(count);
@@ -320,6 +325,36 @@ mod tests {
             // Let go of, it can leave.
             frame(vec![button(out, false), Event::PointerGone]);
             assert_eq!(frame(Vec::new()), (None, false));
+        }
+    }
+
+    /// A frame that took long comes between the two, or the button was held. A
+    /// finger held there is another thing: it asks for the menu.
+    #[test]
+    fn a_click_may_take_any_time() {
+        let at = egui::pos2(50.0, 50.0);
+        for by_finger in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.add_plugin(super::InOrder::default());
+            let press = |pressed| {
+                let phase = if pressed { egui::TouchPhase::Start } else { egui::TouchPhase::End };
+                let touch = Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos: at, force: None };
+                let button = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                by_finger.then_some(touch).into_iter().chain([Event::PointerMoved(at), button]).collect::<Vec<_>>()
+            };
+            let mut did = [false; 3];
+            for (time, events) in [(0.0, Vec::new()), (0.1, press(true)), (5.0, Vec::new()), (5.1, press(false)), (5.2, Vec::new())] {
+                let raw = egui::RawInput { time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), events, ..Default::default() };
+                let _ = crate::testing::frame(&ctx, raw, |ui| {
+                    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+                    let one = ui.interact(rect, egui::Id::unique("pressed"), egui::Sense::click_and_drag());
+                    for (did, now) in did.iter_mut().zip([one.clicked(), one.secondary_clicked(), one.drag_started()]) {
+                        *did |= now;
+                    }
+                });
+            }
+            assert_eq!(did[..2], [!by_finger, by_finger], "by finger: {by_finger}");
+            assert!(by_finger || !did[2], "held still, it is not dragged");
         }
     }
 }

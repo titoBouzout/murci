@@ -600,9 +600,15 @@ def waited():
 
     try:
         subprocess.run(["open", "-a", "Terminal", str(go)], check=True, timeout=60)
-        # Whoever types that has it in front, and the system goes back to who was.
-        until(lambda: in_front() in shell(), lambda: f"the terminal, {shell()}, to be in front, where {who_is_in_front()} is", 40)
-        time.sleep(1)
+        # Whoever types that has it in front, and the system goes back to who was: another
+        # may still be on its way there, and the terminal stays once none is.
+        seen = []
+
+        def stays():
+            seen.append(in_front() in shell())
+            return len(seen) > 8 and all(seen[-8:])
+
+        until(stays, lambda: f"the terminal, {shell()}, to stay in front, where {who_is_in_front()} is", 40)
         ready.touch()
         one = until(lambda: next((one for one in hand("windows") if one["name"].startswith("two.txt ") and one["owner"] != "Terminal"), None), "a window of the file", 60)
         murci = Murci(one["pid"])
