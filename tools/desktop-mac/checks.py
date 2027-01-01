@@ -29,6 +29,8 @@ WIDTH, HEIGHT, LEFT, TOP = 700, 560, 0, 60
 TOO_LONG = 5 * 1024 * 1024
 
 CHECKS = {}
+# The name of the one that runs.
+checking = ""
 
 
 def check(name):
@@ -49,6 +51,8 @@ def until(ask, what, seconds=12):
         if answer:
             return answer
         if time.monotonic() > end:
+            # As it is now: the check puts things away on its way out.
+            picture()
             raise AssertionError(f"waited {seconds} s for {what() if callable(what) else what}")
         time.sleep(0.15)
 
@@ -700,13 +704,9 @@ def dropped():
     holds(DROP, ["new.txt"])
 
 
-@check("a file dropped on the icon in the Dock is opened")
-def dropped_on_the_dock():
-    write(DROP / "new.txt", "there")
-    start(app=True)
-    finder(DROP)
-    # Held there for long, the Dock shows the program's windows instead.
-    icon = script(
+def dock_icon():
+    """The middle of Murci's."""
+    return script(
         'tell application "System Events" to tell process "Dock"',
         'set one to first UI element of list 1 whose name is "Murci"',
         "set {x, y} to position of one",
@@ -714,8 +714,17 @@ def dropped_on_the_dock():
         "end tell",
         '(x + wide / 2 as text) & "," & (y + high / 2 as text)',
     )
+
+
+@check("a file dropped on the icon in the Dock is opened")
+def dropped_on_the_dock():
+    write(DROP / "new.txt", "there")
+    start(app=True)
+    finder(DROP)
+    # Held there for long, the Dock shows the program's windows instead.
+    icon = dock_icon()
     hand("mouse", middle(finder_item("new.txt")), "down", "wait:300", f"to:{icon}", "wait:100", "up")
-    murci.titled("new.txt")
+    until(lambda: murci.window("new.txt "), lambda: f"a window of 'new.txt', and there is {[one['name'] for one in murci.windows()]}; the icon was at {icon} and is at {dock_icon()}, of {apps()}")
     holds(DROP, ["new.txt"])
 
 
@@ -1758,12 +1767,14 @@ def no_tools():
 def main():
     run = failed = 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    global checking
     for name, does in CHECKS.items():
         # One may fail for what the one before it left: `ONLY='this|that'` runs both.
         if not any(part in name.lower() for part in ONLY.lower().split("|")):
             continue
         run += 1
         begun = time.monotonic()
+        checking = name
         try:
             for folder in (PROJECT, DROP):
                 shutil.rmtree(folder, ignore_errors=True)
@@ -1778,18 +1789,20 @@ def main():
             failed += 1
             line = next((at.lineno for at in reversed(traceback.extract_tb(why.__traceback__)) if at.name == does.__name__), 0)
             print(f"FAILED {name}: {type(why).__name__}: {why} (line {line})", flush=True)
-            picture(name)
+            picture()
     stop()
     subprocess.run(["killall", "Finder"], capture_output=True)
     print(f"{run - failed} of {run} right." if run else f"No check is called '{ONLY}'.")
     return 0 if run and not failed else 1
 
 
-def picture(name):
-    """For whoever reads why it failed; `check.yml` keeps them."""
+def picture():
+    """For whoever reads why it failed; `check.yml` keeps them. The first of a check is the one."""
     folder = Path("target/desktop-mac")
     folder.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"\W+", "-", name)
+    name = re.sub(r"\W+", "-", checking)
+    if (folder / f"{name}.png").exists():
+        return
     subprocess.run(["screencapture", "-x", str(folder / f"{name}.png")], capture_output=True)
     # And what it was busy with, should it have stopped answering.
     if murci and murci.is_running():
