@@ -20337,6 +20337,44 @@ fn main(el: DOMElement)
         assert_eq!(state.win().status, "no definition found");
     }
 
+    /// A file is asked about once, however often its tab is gone to, and again
+    /// when it or another its server has is typed in.
+    #[test]
+    fn going_from_tab_to_tab_asks_a_server_nothing() {
+        let (mut state, w, one) = with_a_file();
+        let first = state.views[&one].doc;
+        let other = state.docs.insert(Document::new(Some(crate::testing::temp_path("another.rs")), Rope::from_str("fn main() {}\n")));
+        state.open_doc_tab(other);
+        let two = state.active_tab_id().unwrap();
+        state.settings_mut().inlay_hints = true;
+        let server = by(Language::Rust, None);
+        for doc in [first, other] {
+            state.docs[doc].servers = vec![server.clone()];
+        }
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut asked = |state: &mut AppState, tab: TabId| {
+            let at = state.win().tabs.iter().position(|held| held.id == tab).expect("a tab");
+            state.apply(Action::SelectTab(at), &w);
+            let mut asked = 0;
+            for _ in 0..4 {
+                time += 1.0;
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+                let raw = egui::RawInput { screen_rect, time: Some(time), ..Default::default() };
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                asked += actions.iter().filter(|action| matches!(action, Action::LspDecorate { view, kind: Ask::Hints, .. } if *view == tab)).count();
+            }
+            asked
+        };
+        // Two files that look the same are two files.
+        assert_eq!((asked(&mut state, one), asked(&mut state, two)), (1, 1));
+        assert_eq!((asked(&mut state, one), asked(&mut state, two)), (0, 0));
+        state.docs[other].version += 1;
+        assert_eq!((asked(&mut state, one), asked(&mut state, two)), (1, 1));
+        assert_eq!((asked(&mut state, one), asked(&mut state, two)), (0, 0));
+    }
+
     /// A server let go of is not one to ask: asking would start it again.
     #[test]
     fn a_retired_server_is_not_running() {
@@ -21340,6 +21378,10 @@ fn the_names_on_screen_are_known_until_files_come_or_go() {
     std::fs::write(&other, "x").unwrap();
     state.apply(Action::FsChanged(vec![(here.clone(), Touch::Changed)]), &w);
     assert!(state.unanswered_names(view, names.into_iter()).is_empty(), "written to is still there");
+    let root = here.with_file_name("user");
+    state.user_folders.root = Some(root.clone());
+    state.apply(Action::FsChanged(vec![(root.join(crate::user::SESSION_DIR).join("session.json"), Touch::Created)]), &w);
+    assert!(state.unanswered_names(view, names.into_iter()).is_empty(), "the session saved is no news");
     state.apply(Action::FsChanged(vec![(other.clone(), Touch::Created)]), &w);
     assert_eq!(names_there(&state), [true, false], "what is known stays drawn meanwhile");
     assert_eq!(look(&mut state), [true, true]);

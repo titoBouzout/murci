@@ -1473,7 +1473,7 @@ fn draw(
 
     actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w, marks_w));
     actions.extend(occurrence_watch(cx, ui, response.id, tab));
-    actions.extend(decoration_watch(cx, ui, response.id, tab, &layout, rows_fit));
+    actions.extend(decoration_watch(cx, ui, tab, &layout, rows_fit));
 
     // Anything this view opened hangs off the character it was asked about,
     // and draws through this very function: a popup is a view like any other,
@@ -3375,8 +3375,9 @@ struct Rest {
     /// the same word is answered with a second popup — which is a flash.
     asked: Option<Pointed>,
     /// The text it was resting on. Over any other it asks nothing until it
-    /// moves: a pointer left lying there while somebody types is no question.
-    version: u64,
+    /// moves: a pointer left lying there while somebody types, or goes to
+    /// another tab, is no question.
+    over: (TabId, u64),
 }
 
 /// What the pointer can rest on and be told about.
@@ -3562,6 +3563,7 @@ fn hover_watch(
     };
 
     let previous: Option<Rest> = ui.data(|d| d.get_temp(id));
+    let over = (tab, doc.version);
     // Two pixels of slack: a hand resting on a mouse is never perfectly still.
     let moved = previous
         .map(|rest| rest.pos.distance(pos) > 2.0)
@@ -3573,12 +3575,12 @@ fn hover_watch(
         // its way, or being formatted, or already on screen, so asking again
         // is a second popup for the word that has one.
         // Of the same text: an answer about any other was dropped.
-        Some(rest) if rest.asked == Some(here) && rest.version == doc.version => Rest { pos, since: now, ..rest },
+        Some(rest) if rest.asked == Some(here) && rest.over == over => Rest { pos, since: now, ..rest },
         _ => Rest {
             pos,
             since: now,
             asked: None,
-            version: doc.version,
+            over,
         },
     };
 
@@ -3602,7 +3604,7 @@ fn hover_watch(
     let says_something = !matches!(here, Pointed::Word { start, end } if start == end);
     if delay > 0
         && says_something
-        && rest.version == doc.version
+        && rest.over == over
         && rest.asked != Some(here)
         && !answered
         && !over_popup
@@ -3815,7 +3817,8 @@ fn swatch_under(
 #[derive(Copy, Clone, PartialEq)]
 struct Standing {
     word: (usize, usize),
-    version: u64,
+    /// The tab it stands in, and the text there.
+    of: (TabId, u64),
     since: f64,
     asked: bool,
 }
@@ -3852,14 +3855,14 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
     }
     // The text the clock is about: an edit is a new question, even when the
     // caret ends up inside a run of the same characters.
-    let version = state.doc_of(tab).map_or(0, |doc| doc.version);
+    let of = (tab, state.doc_of(tab).map_or(0, |doc| doc.version));
     let now = ui.input(|i| i.time);
     let previous: Option<Standing> = ui.data(|d| d.get_temp(id));
     let mut standing = match previous {
         // The same word in the same text: the clock that started when the
         // caret arrived keeps running.
-        Some(standing) if (standing.word, standing.version) == (word, version) => standing,
-        _ => Standing { word, version, since: now, asked: false },
+        Some(standing) if (standing.word, standing.of) == (word, of) => standing,
+        _ => Standing { word, of, since: now, asked: false },
     };
     let mut actions = Vec::new();
     if !standing.asked {
@@ -3893,18 +3896,18 @@ const WHOLE_FILE_REST: f64 = 0.6;
 
 /// Ask what a server would write and colour on the lines on screen, once they
 /// have stood still. In blocks of a screen and one either side, so scrolling
-/// by a line is not a question.
+/// by a line is not a question. Each tab remembers what it asked, so that coming
+/// back to one is no question either.
 fn decoration_watch(
     cx: &Ctx<'_>,
     ui: &egui::Ui,
-    id: egui::Id,
     tab: TabId,
     layout: &Layout,
     rows_fit: usize,
 ) -> Vec<Action> {
     use crate::workers::lsp::Ask;
-    /// What was asked about: the text, the server's say, and the blocks.
-    type About = (u64, (u64, u64), usize, usize);
+    /// What was asked about: the texts, the server's say, and the blocks.
+    type About = ((u64, u64), (u64, u64), usize, usize);
     let state = cx.state;
     let (Some(view), Some(doc)) = (state.views.get(&tab), state.doc_of(tab)) else { return Vec::new() };
     let (Some(first), Some(last)) = (layout.lines.first(), layout.lines.last()) else { return Vec::new() };
@@ -3913,10 +3916,11 @@ fn decoration_watch(
     }
     let settings = state.settings_for(state.syntax_of(view.doc));
     let block = rows_fit.max(1);
-    let about: About = (doc.version, (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
+    // What a name is may be said in another file, and where a block ends is not.
+    let about: About = ((doc.version, state.texts_beside(view.doc)), (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
     let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
     let now = ui.input(|i| i.time);
-    let whole: About = (about.0, about.1, 0, 0);
+    let whole: About = ((doc.version, 0), about.1, 0, 0);
     let able = state.able(tab);
     let wanted = [
         (Ask::Hints, view.prefs.inlay_hints(settings), about, DECORATION_REST),
@@ -3926,7 +3930,7 @@ fn decoration_watch(
     ];
     let mut actions = Vec::new();
     for (kind, on, about, rest) in wanted {
-        let id = id.with(kind.method(&crate::workers::lsp::Detail::None));
+        let id = egui::Id::unique(("drawn by a server", tab, kind.method(&crate::workers::lsp::Detail::None)));
         if !on {
             ui.data_mut(|d| d.remove::<(About, f64, bool)>(id));
             continue;

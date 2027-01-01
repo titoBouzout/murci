@@ -2062,7 +2062,10 @@ impl AppState {
                         .cloned()
                         .collect(),
                 );
-                if touched.iter().any(|(_, touch)| *touch != crate::workers::lsp::Touch::Changed) {
+                // The editor's own memory comes and goes each time it is written.
+                let memory = self.user_folders.root.as_ref().map(|root| root.join(crate::user::SESSION_DIR));
+                let is_memory = |path: &Path| memory.as_ref().is_some_and(|memory| path.starts_with(memory));
+                if touched.iter().any(|(path, touch)| *touch != crate::workers::lsp::Touch::Changed && !is_memory(path)) {
                     self.files_moved += 1;
                 }
                 self.user_folders_touched(&touched, w);

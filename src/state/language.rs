@@ -206,6 +206,14 @@ impl AppState {
     }
 
     /// The same for a view's.
+    /// What changes with the text of any other open file that a server of this
+    /// one has: what it says here may have been read there.
+    pub fn texts_beside(&self, id: DocId) -> u64 {
+        let Some(doc) = self.docs.get(id) else { return 0 };
+        let is_beside = |(other, beside): &(DocId, &Document)| *other != id && beside.servers.iter().any(|by| doc.is_served_by(by));
+        self.docs.iter().filter(is_beside).map(|(_, beside)| beside.version).sum()
+    }
+
     pub fn able(&self, view: TabId) -> Option<Arc<Abilities>> {
         self.able_of(self.doc_of(view)?)
     }
