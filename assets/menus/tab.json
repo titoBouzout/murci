@@ -13,7 +13,7 @@
   { "caption": "Close Others Even If Dirty", "command": "close_other_tabs_forced" },
   { "caption": "Close All", "command": "close_all_tabs" },
   { "caption": "-" },
-  { "caption": "{action}", "command": "toggle_tab_pin" },
+  { "caption": "Pin", "command": "toggle_tab_pin" },
   { "caption": "Clone", "command": "clone_tab" },
   { "caption": "Move to New Window", "command": "tear_off_tab" },
   { "caption": "Split Right", "command": "split_right" },
@@ -26,5 +26,5 @@
   { "caption": "-" },
   { "caption": "Git Revert", "command": "git_revert" },
   { "caption": "Revert", "command": "revert" },
-  { "caption": "{action}", "command": "toggle_follow_file" }
+  { "caption": "Follow Changes on Disk", "command": "toggle_follow_file" }
 ]

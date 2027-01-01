@@ -1859,12 +1859,13 @@ impl AppState {
     /// appears in the window it happened in.
     pub fn set_status(&mut self, status: impl Into<String>) {
         let status = status.into();
-        self.write_log(&status);
+        self.write_log(&status, None);
         self.win_mut().status = status;
     }
 
-    fn write_log(&mut self, said: &str) {
-        if let Some(line) = self.log.push(said, jiff::Timestamp::now()) {
+    /// `took` is for what ends a task.
+    fn write_log(&mut self, said: &str, took: Option<std::time::Duration>) {
+        if let Some(line) = self.log.push(said, took, jiff::Timestamp::now()) {
             self.add_to_log_tab(&line);
         }
     }
@@ -1876,7 +1877,7 @@ impl AppState {
             return;
         }
         for warning in &warnings {
-            self.write_log(warning);
+            self.write_log(warning, None);
         }
         self.set_status(match warnings.as_slice() {
             [] => "your syntaxes load without a warning".to_string(),
@@ -3227,9 +3228,9 @@ impl AppState {
             Action::Status(msg) => self.set_status(msg),
             Action::Task { id, step } => {
                 let over = self.tasks.apply(id, step, self.settings.background_tasks);
-                let line = over.and_then(|task| Some(format!("{}: {}", task.work.what, task.ended.as_ref()?)));
-                if let Some(line) = line {
-                    self.write_log(&line);
+                let line = over.and_then(|task| Some((format!("{}: {}", task.work.what, task.ended.as_ref()?), task.taken(std::time::Instant::now()))));
+                if let Some((line, took)) = line {
+                    self.write_log(&line, Some(took));
                 }
             }
             Action::StopTask(id) => self.tasks.stop(id),

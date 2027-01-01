@@ -264,7 +264,7 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target, about: Opti
                     action: Box::new(action),
                     is_enabled: offer == Offer::Yes,
                     chord: state.keymaps.chord_for(command, target),
-                    checked: command.checked(state),
+                    checked: command.checked(state, target),
                 },
                 // Nothing to act on: not a greyed line, no line.
                 Some((Offer::Never, _)) | None => continue,

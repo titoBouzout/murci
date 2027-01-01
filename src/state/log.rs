@@ -2,12 +2,17 @@
 //! tab showing them when one is open.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use super::document::DocId;
+use super::progress::spoken;
 
 /// How many lines are kept. Older ones go: this is a record of the session's
 /// recent past, not an archive.
 pub const KEPT: usize = 2000;
+
+/// How wide the column of what a task took is: the longest there can be.
+const TOOK: usize = "59 min 59 s".len();
 
 pub struct Log {
     /// Where the clock on the wall is, read once: asking again reads the disk.
@@ -26,15 +31,17 @@ impl Default for Log {
 }
 
 impl Log {
-    /// Record `said` at `now`, stamped with the time of day.
-    /// The line as written, or `None` for nothing or a repeat.
-    pub fn push(&mut self, said: &str, now: jiff::Timestamp) -> Option<String> {
-        if said.trim().is_empty() || said == self.last {
+    /// Record `said` at `now`, in columns: the time of day, what it `took` where
+    /// it is a task's end, and the words.
+    /// The line as written, or `None` for nothing or a repeat; a task that ends
+    /// again took another time, and is no repeat.
+    pub fn push(&mut self, said: &str, took: Option<Duration>, now: jiff::Timestamp) -> Option<String> {
+        if said.trim().is_empty() || took.is_none() && said == self.last {
             return None;
         }
         self.last = said.to_string();
         let at = self.zone.to_datetime(now).strftime("%H:%M:%S");
-        let line = format!("{at}  {}", said.replace('\n', " "));
+        let line = format!("{at}  {:>TOOK$}  {}", took.map(spoken).unwrap_or_default(), said.replace('\n', " "));
         if self.lines.len() == KEPT {
             self.lines.pop_front();
         }
@@ -67,8 +74,9 @@ mod tests {
             state.apply(action, &w);
         }
         let shown = state.docs[state.log.doc.unwrap()].text.to_string();
-        for line in ["Copying: done\n", "Pull: failed: no such host\n"] {
-            assert!(shown.contains(line), "{line:?} in {shown:?}");
+        for line in ["Copying: done", "Pull: failed: no such host"] {
+            let written = shown.lines().find(|written| written.ends_with(line)).unwrap_or_else(|| panic!("{line:?} in {shown:?}"));
+            assert!(written.trim_end_matches(line).ends_with(" ms  "), "{written:?} says what it took");
         }
     }
 
@@ -77,12 +85,16 @@ mod tests {
         let mut log = Log::default();
         let now = jiff::Timestamp::UNIX_EPOCH;
         log.zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
-        assert_eq!(log.push("saved", now).as_deref(), Some("02:00:00  saved"));
-        assert!(log.push("saved", now).is_none());
-        assert!(log.push("", now).is_none());
-        assert!(log.push("two\nlines", now).unwrap().ends_with("two lines"));
+        assert_eq!(log.push("saved", None, now).as_deref(), Some("02:00:00               saved"));
+        assert!(log.push("saved", None, now).is_none());
+        assert!(log.push("", None, now).is_none());
+        assert!(log.push("two\nlines", None, now).unwrap().ends_with("two lines"));
+        // What took longest lines up with what took least, and each is written.
+        let ends = [350, 350, 3_599_000, 86_399_000].map(|millis| log.push("Format: done", Some(Duration::from_millis(millis)), now).unwrap());
+        assert_eq!(ends[0], "02:00:00       350 ms  Format: done");
+        assert!(ends.iter().all(|line| line.find("Format") == ends[0].find("Format")), "{ends:?}");
         for n in 0..KEPT {
-            log.push(&n.to_string(), now);
+            log.push(&n.to_string(), None, now);
         }
         assert_eq!(log.text().lines().count(), KEPT);
         assert!(!log.text().contains("saved"));

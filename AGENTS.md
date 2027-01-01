@@ -267,7 +267,8 @@ first. Adding behaviour means:
 - a line in `assets/menus/*.json` if it deserves a menu entry.
 
 Menus carry captions only, never chords. A caption of exactly `{action}` asks
-`Command::caption_for`. Never call an `Action` constructor from a menu when a
+`Command::caption_for`. What is on or off is a checkbox with one caption
+(`Command::checked`), never words that change. Never call an `Action` constructor from a menu when a
 command resolves to it. Commands on something pointed at read `Target` and fall
 back to what is active.
 **A row that can do nothing says so**: `AppState::offers` greys what has nothing to

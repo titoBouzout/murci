@@ -11793,9 +11793,9 @@ na
         state.docs.get_mut(doc).unwrap().syntax = Some("Rust".into());
         state.format_settings = std::sync::Arc::new(crate::user::format::Format { on_save: true, ..Default::default() });
         let row = Command::ToggleSyntaxFormat { syntax: None };
-        assert_eq!(row.checked(&state), Some(true));
+        assert_eq!(row.checked(&state, &Target::None), Some(true));
         state.apply(row.to_action(&state).unwrap(), &w);
-        assert_eq!(row.checked(&state), Some(false));
+        assert_eq!(row.checked(&state, &Target::None), Some(false));
         assert_eq!(state.format_settings.not_on_save, ["Rust"]);
         assert!(state.format_settings.is_on_save(Some("Markdown")));
         state.apply(Action::Save { format: true }, &w);
@@ -21714,9 +21714,9 @@ fn a_language_can_have_its_headers_pinned_or_not() {
     fn a_pinned_tab_stays_when_many_are_closed() {
         let (mut state, w, ids) = with_tabs(&["a", "b", "c", "d"]);
         let pin = Command::ToggleTabPin;
-        assert_eq!(pin.caption_for(&state, &Target::Tab(1)).as_deref(), Some("Pin"));
+        assert_eq!(pin.checked(&state, &Target::Tab(1)), Some(false));
         state.apply(pin.to_action_for(&state, &Target::Tab(1)).unwrap(), &w);
-        assert_eq!(pin.caption_for(&state, &Target::Tab(1)).as_deref(), Some("Unpin"));
+        assert_eq!(pin.checked(&state, &Target::Tab(1)), Some(true));
         state.apply(Action::CloseOtherTabs { keep: vec![ids[3]], force: true }, &w);
         assert_eq!(strip(&state), [ids[1], ids[3]]);
         assert_eq!(state.win().active_tab, Some(1));
@@ -21828,8 +21828,9 @@ fn a_file_that_is_not_followed_stays_as_it_is() {
     let index = state.windows()[0].tabs.iter().position(|tab| state.doc_of(tab.id).unwrap().path.as_ref() == Some(&paths[0])).unwrap();
     let command = Command::ToggleFollowFile;
     let target = Target::Tab(index);
-    assert_eq!(command.caption_for(&state, &target).as_deref(), Some("Stop Following Changes on Disk"));
+    assert_eq!(command.checked(&state, &target), Some(true));
     state.apply(command.to_action_for(&state, &target).unwrap(), &w);
+    assert_eq!(command.checked(&state, &target), Some(false));
     let written = |state: &mut AppState, said: &str| {
         paths.iter().for_each(|path| std::fs::write(path, said).unwrap());
         state.apply(Action::FsChanged(paths.iter().map(|path| (path.clone(), crate::workers::lsp::Touch::Changed)).collect()), &w);

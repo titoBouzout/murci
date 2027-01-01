@@ -190,6 +190,22 @@ impl Task {
     }
 }
 
+/// How long, as a person reads it: in the unit that suits it, and finer the
+/// shorter it is.
+pub fn spoken(taken: Duration) -> String {
+    let (micros, millis, seconds) = (taken.as_micros(), taken.as_millis(), taken.as_secs());
+    let (minutes, hours) = (seconds / 60, seconds / 3600);
+    match seconds {
+        0 if millis < 10 => format!("{millis}.{} ms", micros % 1000 / 100),
+        0 => format!("{millis} ms"),
+        1..10 => format!("{seconds}.{} s", taken.subsec_millis() / 100),
+        10..60 => format!("{seconds} s"),
+        60..3600 => format!("{minutes} min {} s", seconds % 60),
+        3600..86_400 => format!("{hours} h {} min", minutes % 60),
+        _ => format!("{} d {} h", hours / 24, hours % 24),
+    }
+}
+
 /// Everything taking time, in the order it was started, and what last did.
 ///
 /// One list for the program rather than one per window: a second window is not
@@ -397,6 +413,17 @@ mod tests {
 
     fn started(tasks: &mut Tasks, id: u64, work: Work) {
         tasks.apply(id, Step::Started { work, since: long_ago() }, SLOW);
+    }
+
+    #[test]
+    fn a_time_is_said_in_the_unit_that_suits_it() {
+        let day = 86_400_000_000;
+        for (micros, said) in [
+            (0, "0.0 ms"), (450, "0.4 ms"), (9_990, "9.9 ms"), (350_000, "350 ms"), (999_999, "999 ms"), (1_250_000, "1.2 s"), (9_999_000, "9.9 s"),
+            (59_999_000, "59 s"), (125_000_000, "2 min 5 s"), (3_780_000_000, "1 h 3 min"), (day + 7_200_000_000, "1 d 2 h"),
+        ] {
+            assert_eq!(spoken(Duration::from_micros(micros)), said);
+        }
     }
 
     /// What is over at once is never seen running, and afterwards only where

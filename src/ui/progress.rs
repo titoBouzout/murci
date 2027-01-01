@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::keymap::command::{Command, Target};
 use crate::state::AppState;
 use crate::state::action::Action;
-use crate::state::progress::{Ended, Task};
+use crate::state::progress::{spoken, Ended, Task};
 
 /// How long the mark takes to come round once, in seconds. Slow enough not to
 /// blur, fast enough that a glance says it is moving.
@@ -145,7 +145,7 @@ fn row(state: &AppState, ui: &mut egui::Ui, task: &Task, now: Instant) -> Option
             ui.allocate_ui_with_layout(egui::vec2((across.x / 2.0).min(ui.available_width()), across.y), from_the_right, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(note).size(size).color(color)).truncate());
             });
-            ui.label(egui::RichText::new(time(task.taken(now))).size(size).color(theme.text_dim));
+            ui.label(egui::RichText::new(spoken(task.taken(now))).size(size).color(theme.text_dim));
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&task.work.what).size(size).color(theme.text)).truncate());
             });
@@ -162,17 +162,6 @@ fn going(task: &Task) -> String {
         Some(fraction) => format!("{} · {detail}", percent(fraction)),
         None if detail.is_empty() => "running".into(),
         None => detail,
-    }
-}
-
-/// How long, as a person reads it: finer the shorter it is.
-fn time(taken: std::time::Duration) -> String {
-    let seconds = taken.as_secs();
-    match seconds {
-        0..10 => format!("{}.{} s", seconds, taken.subsec_millis() / 100),
-        10..60 => format!("{seconds} s"),
-        60..3600 => format!("{} min {} s", seconds / 60, seconds % 60),
-        _ => format!("{} h {} min", seconds / 3600, seconds / 60 % 60),
     }
 }
 
@@ -339,9 +328,6 @@ mod tests {
     #[test]
     fn a_row_says_how_long_it_has_taken() {
         use std::time::Duration;
-        for (millis, said) in [(0, "0.0 s"), (1_250, "1.2 s"), (9_999, "9.9 s"), (59_999, "59 s"), (125_000, "2 min 5 s"), (3_780_000, "1 h 3 min")] {
-            assert_eq!(time(Duration::from_millis(millis)), said);
-        }
         let (w, _rx) = crate::workers::Workers::new();
         let mut state = AppState::default();
         let ctx = egui::Context::default();

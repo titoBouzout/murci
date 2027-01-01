@@ -595,19 +595,19 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 ui.separator();
                 run(
                     ui,
-                    Mark::Check(Command::ToggleWhitespace.checked(state).unwrap_or(false)),
+                    Mark::Check(Command::ToggleWhitespace.checked(state, &Target::None).unwrap_or(false)),
                     "Show Whitespace",
                     Command::ToggleWhitespace,
                 );
                 run(
                     ui,
-                    Mark::Check(Command::ToggleIndentGuides.checked(state).unwrap_or(false)),
+                    Mark::Check(Command::ToggleIndentGuides.checked(state, &Target::None).unwrap_or(false)),
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
                 run(
                     ui,
-                    Mark::Check(Command::ToggleChanges.checked(state).unwrap_or(false)),
+                    Mark::Check(Command::ToggleChanges.checked(state, &Target::None).unwrap_or(false)),
                     "Show Changes Since Git",
                     Command::ToggleChanges,
                 );
@@ -630,7 +630,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 // The prose checker itself, for every language: "Check Prose"
                 // below says which of them it reads.
                 let checker = Command::ToggleLanguageTool;
-                let mark = Mark::Check(checker.checked(state).unwrap_or(false));
+                let mark = Mark::Check(checker.checked(state, &Target::None).unwrap_or(false));
                 run(ui, mark, "Language Tool", checker);
                 // Everything that is filed under the *language* rather than
                 // under this file: what a keystroke does by itself here, and
@@ -700,26 +700,26 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                                     syntax: Some(syntax.to_string()),
                                     setting: (*setting).to_string(),
                                 };
-                                let mark = Mark::Check(command.checked(state).unwrap_or(false));
+                                let mark = Mark::Check(command.checked(state, &Target::None).unwrap_or(false));
                                 run(ui, mark, crate::user::settings::AutoEdits::caption(setting), command);
                             }
                         }
                         // With what a save does, the last of the groups above.
                         let format = Command::ToggleSyntaxFormat { syntax: Some(syntax.to_string()) };
-                        let mark = Mark::Check(format.checked(state).unwrap_or(false));
+                        let mark = Mark::Check(format.checked(state, &Target::None).unwrap_or(false));
                         run(ui, mark, "Format on Save", format);
                         ui.separator();
                         // The same question one subject over: the prose checker
                         // keeps its own list of the syntaxes it reads, and this
                         // is that list asked about the language named above.
                         let checked = Command::ToggleSyntaxChecked;
-                        let mark = Mark::Check(checked.checked(state).unwrap_or(false));
+                        let mark = Mark::Check(checked.checked(state, &Target::None).unwrap_or(false));
                         run(ui, mark, "Check Prose", checked);
                         let wrap = Command::ToggleSyntaxWrap { syntax: Some(syntax.to_string()) };
-                        let mark = Mark::Check(wrap.checked(state).unwrap_or(false));
+                        let mark = Mark::Check(wrap.checked(state, &Target::None).unwrap_or(false));
                         run(ui, mark, "Wrap Lines", wrap);
                         let headers = Command::ToggleSyntaxStickyHeaders { syntax: Some(syntax.to_string()) };
-                        let mark = Mark::Check(headers.checked(state).unwrap_or(false));
+                        let mark = Mark::Check(headers.checked(state, &Target::None).unwrap_or(false));
                         run(ui, mark, "Sticky Headers", headers);
                     });
                 }

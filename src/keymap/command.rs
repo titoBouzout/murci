@@ -1487,18 +1487,6 @@ impl Command {
     /// says: this replaces the words on two rows with what those two rows are
     /// about to do, and never invents a row or hides one.
     pub fn caption_for(&self, state: &AppState, target: &Target) -> Option<String> {
-        if *self == Command::ToggleTabPin {
-            let tabs = match target {
-                Target::Tabs(tabs) => tabs.clone(),
-                Target::Tab(index) => vec![state.win().tabs.get(*index)?.id],
-                _ => vec![state.win().active_tab_id()?],
-            };
-            return Some(if state.are_pinned(&tabs) { "Unpin" } else { "Pin" }.into());
-        }
-        if *self == Command::ToggleFollowFile {
-            let Some(Action::ToggleFollowFile(doc)) = self.to_action_for(state, target) else { return None };
-            return Some(if state.docs.get(doc)?.is_held { "Follow Changes on Disk" } else { "Stop Following Changes on Disk" }.into());
-        }
         let view = match target {
             // The view that was clicked, which is not always the one that had
             // the keyboard a moment ago.
@@ -1537,9 +1525,17 @@ impl Command {
     /// than being on or off; `Some` puts a tick in front of the entry in a
     /// menu, so "Language Tool" reads as a checkbox instead of as a verb
     /// whose current state you have to remember.
-    pub fn checked(&self, state: &AppState) -> Option<bool> {
+    pub fn checked(&self, state: &AppState, target: &Target) -> Option<bool> {
         let view = state.focus();
         Some(match self {
+            Command::ToggleTabPin => match self.to_action_for(state, target)? {
+                Action::PinTabs { tabs, .. } => state.are_pinned(&tabs),
+                _ => return None,
+            },
+            Command::ToggleFollowFile => match self.to_action_for(state, target)? {
+                Action::ToggleFollowFile(doc) => !state.docs.get(doc)?.is_held,
+                _ => return None,
+            },
             Command::ToggleLanguageTool => state.language_tool.enabled,
             // Shown the way round the caption reads: ticked means this file is
             // being checked, which is the default and the common case.
