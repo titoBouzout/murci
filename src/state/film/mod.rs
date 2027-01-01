@@ -37,6 +37,11 @@ struct Stage {
     notes: egui::Context,
     note_textures: Textures,
     size: Vec2,
+    band: f32,
+    /// How many times finer it is drawn than it is shown, to be looked at closely.
+    detail: f32,
+    /// The part of the editor that is seen.
+    seen: Rect,
     time: f64,
     pointer: Pos2,
     is_pointer_shown: bool,
@@ -45,7 +50,8 @@ struct Stage {
     /// The editor as last drawn, and what it was drawn from.
     canvas: Canvas,
     meshes: Vec<egui::ClippedPrimitive>,
-    /// The same with the notes over it.
+    /// What is seen of it, and the same with the notes over it.
+    shown: Option<(Rect, Canvas)>,
     print: Canvas,
     dressed: (u64, u64, bool),
 }
@@ -66,7 +72,6 @@ impl Stage {
             crate::ui::icon::install(ctx, &Default::default(), &[]);
         }
         state.theme().apply(&ctx, false);
-        let pixels = |points: f32| (points * SCALE) as usize;
         let mut stage = Stage {
             state,
             workers,
@@ -76,14 +81,18 @@ impl Stage {
             notes,
             note_textures: Textures::default(),
             size,
+            band,
+            detail: 1.0,
+            seen: Rect::from_min_size(Pos2::ZERO, size),
             time: 0.0,
             pointer: pos2(size.x * 0.6, size.y * 0.75),
             is_pointer_shown: false,
             caption: String::new(),
             texts: Vec::new(),
-            canvas: Canvas::new(pixels(size.x), pixels(size.y + band)),
+            canvas: Canvas::of(size * SCALE),
             meshes: Vec::new(),
-            print: Canvas::new(0, 0),
+            shown: None,
+            print: Canvas::of(Vec2::ZERO),
             dressed: (0, 0, false),
         };
         // As in every other text: a caret that is there whichever frame is looked at.
@@ -92,6 +101,13 @@ impl Stage {
         // Its first frame is not at its scale yet.
         stage.annotate();
         stage
+    }
+
+    /// Draw it finer than it is shown from here on.
+    fn sharpen(&mut self, detail: f32) {
+        self.detail = detail;
+        self.ctx.set_pixels_per_point(SCALE * detail);
+        self.canvas = Canvas::of(self.size * SCALE * detail);
     }
 
     fn apply(&mut self, action: Action) {
@@ -143,10 +159,10 @@ impl Stage {
             gather(&shape.shape, shape.clip_rect, &mut self.texts);
         }
         let meshes = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        let down = self.canvas.height - (self.size.y * SCALE) as usize;
         if !changed.set.is_empty() || !raster::are_same(&meshes, &self.meshes) {
-            self.canvas.draw(&meshes, &self.textures, SCALE, down);
+            self.canvas.draw(&meshes, &self.textures, SCALE * self.detail);
             self.meshes = meshes;
+            self.shown = None;
         }
         self.textures.forget(changed);
         for action in actions {
@@ -161,8 +177,7 @@ impl Stage {
 
     /// The band and the pointer, over the frame just drawn.
     fn annotate(&mut self) {
-        let whole = vec2(self.canvas.width as f32, self.canvas.height as f32) / SCALE;
-        let band = whole.y - self.size.y;
+        let (band, whole) = (self.band, self.size + vec2(0.0, self.band));
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, whole)), time: Some(self.time), ..Default::default() };
         let mut out = self.notes.run_ui(raw, |ui| {
             let painter = ui.painter();
@@ -172,14 +187,24 @@ impl Stage {
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, &self.caption, egui::FontId::proportional(30.0), egui::Color32::WHITE);
             }
             if self.is_pointer_shown {
-                arrow(painter, self.pointer + vec2(0.0, band));
+                let times = self.size.x / self.seen.width();
+                arrow(painter, ((self.pointer - self.seen.min) * times).to_pos2() + vec2(0.0, band));
             }
         });
         let changed = std::mem::take(&mut out.textures_delta);
         self.note_textures.take(&changed);
         let meshes = self.notes.tessellate(out.shapes, out.pixels_per_point);
-        self.print = self.canvas.clone();
-        self.print.draw(&meshes, &self.note_textures, SCALE, 0);
+        let shown = match self.shown.take() {
+            Some((seen, shown)) if seen == self.seen => shown,
+            _ => {
+                let scale = SCALE * self.detail;
+                let part = Rect::from_min_max((self.seen.min.to_vec2() * scale).to_pos2(), (self.seen.max.to_vec2() * scale).to_pos2());
+                self.canvas.part(part, self.size * SCALE)
+            }
+        };
+        self.print = shown.under((band * SCALE) as usize);
+        self.shown = Some((self.seen, shown));
+        self.print.draw(&meshes, &self.note_textures, SCALE);
         self.note_textures.forget(changed);
     }
 
@@ -266,8 +291,27 @@ impl Film {
         }
     }
 
-    /// What is on the canvas, for a while, with no editor to change it.
+    /// Look closer at a part of the editor, or at all of it again.
+    fn look(&mut self, at: Rect, seconds: f64) {
+        let whole = Rect::from_min_size(Pos2::ZERO, self.stage.size);
+        // As wide as the editor is for its height, and inside of it.
+        let times = (whole.width() / at.width()).min(whole.height() / at.height()).max(1.0);
+        let half = whole.size() / times / 2.0;
+        let middle = at.center().max(whole.min + half).min(whole.max - half);
+        let (from, to) = (self.stage.seen, Rect::from_center_size(middle, half * 2.0));
+        let steps = (seconds * FPS).round().max(1.0) as usize;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let t = t * t * (3.0 - 2.0 * t);
+            self.stage.seen = if step == steps { to } else { Rect::from_min_max(from.min.lerp(to.min, t), from.max.lerp(to.max, t)) };
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Nothing there, for a while, as between an editor and the next.
     fn blank(&mut self, seconds: f64) {
+        self.stage.canvas.pixels.fill(egui::Color32::from_rgb(0x10, 0x11, 0x14));
+        self.stage.shown = None;
         self.stage.annotate();
         let Reel::Film { encoder, frames } = &mut self.reel else { return };
         for _ in 0..(seconds * FPS).round() as usize {

@@ -145,7 +145,7 @@ app: build ## Murci.app, for a Mac's Finder and Dock
 
 # Drawn by the tests, into memory: no window, no screen, nobody's mouse. Two
 # servers are asked for real, LanguageTool being the one Murci installed.
-film: ## the film and the pictures of the website — needs ffmpeg, rust-analyzer and LanguageTool; ONLY=grammar narrows it
+film: ## the film and the pictures of the website — needs ffmpeg, rust-analyzer and LanguageTool; ONLY=grammar narrows it, or ONLY="grammar|folders"
 	MURCI_SERVERS_DIR="$(INSTALL_DIR)/servers" $(BUDGET) $(BENCH_BUDGET) "film" $(CARGO) test -- --ignored --nocapture film_the
 
 dialogs: ## on a Mac, the message there is when no window can open — opens one, and answers it

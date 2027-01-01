@@ -54,7 +54,8 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(width: usize, height: usize) -> Canvas {
+    pub fn of(size: egui::Vec2) -> Canvas {
+        let (width, height) = (size.x.round() as usize, size.y.round() as usize);
         Canvas { width, height, pixels: vec![Color32::BLACK; width * height] }
     }
 
@@ -63,8 +64,63 @@ impl Canvas {
         out.write_all(ColorImage::new([self.width, self.height], self.pixels.clone()).as_raw())
     }
 
-    /// Draw over what is there, `down` pixels from the top.
-    pub fn draw(&mut self, primitives: &[ClippedPrimitive], textures: &Textures, scale: f32, down: usize) {
+    /// The same with so many black rows over it.
+    pub fn under(&self, rows: usize) -> Canvas {
+        let mut pixels = vec![Color32::BLACK; rows * self.width];
+        pixels.extend_from_slice(&self.pixels);
+        Canvas { width: self.width, height: self.height + rows, pixels }
+    }
+
+    /// A part of it, as a picture of this size.
+    pub fn part(&self, part: egui::Rect, size: egui::Vec2) -> Canvas {
+        let mut out = Canvas::of(size);
+        let step = egui::vec2(part.width() / out.width as f32, part.height() / out.height as f32);
+        if step == egui::Vec2::splat(1.0) && part.min == egui::Pos2::ZERO {
+            return self.clone();
+        }
+        // So many points looked at a side that no pixel under one is left out.
+        let side = (step.x.max(step.y) - 0.01).ceil().max(1.0) as usize;
+        let inside: Vec<f32> = (0..side).map(|nth| (nth as f32 + 0.5) / side as f32).collect();
+        let threads = std::thread::available_parallelism().map_or(4, usize::from);
+        let strip = out.height.div_ceil(threads).max(1);
+        let width = out.width;
+        std::thread::scope(|scope| {
+            for (nth, rows) in out.pixels.chunks_mut(width * strip).enumerate() {
+                let inside = &inside;
+                scope.spawn(move || {
+                    for (at, pixel) in rows.iter_mut().enumerate() {
+                        let (x, y) = ((at % width) as f32, (nth * strip + at / width) as f32);
+                        let mut sum = [0.0; 3];
+                        for down in inside {
+                            for along in inside {
+                                let found = self.between(part.min.x + (x + along) * step.x, part.min.y + (y + down) * step.y);
+                                sum = [sum[0] + found[0], sum[1] + found[1], sum[2] + found[2]];
+                            }
+                        }
+                        let [r, g, b] = sum.map(|sum| (sum / (side * side) as f32).round() as u8);
+                        *pixel = Color32::from_rgb(r, g, b);
+                    }
+                });
+            }
+        });
+        out
+    }
+
+    /// The color at a point, of the pixels around it.
+    fn between(&self, x: f32, y: f32) -> [f32; 3] {
+        let (x, y) = ((x - 0.5).clamp(0.0, (self.width - 1) as f32), (y - 0.5).clamp(0.0, (self.height - 1) as f32));
+        let (left, top) = (x as usize, y as usize);
+        let (right, bottom) = ((left + 1).min(self.width - 1), (top + 1).min(self.height - 1));
+        let (along, down) = (x.fract(), y.fract());
+        let [a, b, c, d] = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| self.pixels[y * self.width + x]);
+        [0, 1, 2].map(|n| {
+            let mix = |from: Color32, to: Color32| f32::from(from[n]) * (1.0 - along) + f32::from(to[n]) * along;
+            mix(a, b) * (1.0 - down) + mix(c, d) * down
+        })
+    }
+
+    /// Draw over what is there.
+    pub fn draw(&mut self, primitives: &[ClippedPrimitive], textures: &Textures, scale: f32) {
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
         // Many more strips than threads: some of a picture is far busier.
         let strip = (self.height / (threads * 6)).max(1);
@@ -79,7 +135,7 @@ impl Canvas {
                         let mut strip = Strip { pixels, width, top: nth * strip, height };
                         for primitive in primitives {
                             if let Primitive::Mesh(mesh) = &primitive.primitive {
-                                strip.mesh(mesh, textures, primitive.clip_rect, scale, down as f32);
+                                strip.mesh(mesh, textures, primitive.clip_rect, scale);
                             }
                         }
                     }
@@ -97,15 +153,15 @@ struct Strip<'a> {
 }
 
 impl Strip<'_> {
-    fn mesh(&mut self, mesh: &Mesh, textures: &Textures, clip: egui::Rect, scale: f32, down: f32) {
+    fn mesh(&mut self, mesh: &Mesh, textures: &Textures, clip: egui::Rect, scale: f32) {
         let Some(texture) = textures.0.get(&mesh.texture_id) else { return };
         let bottom = self.top + self.pixels.len() / self.width;
         let pixel = |at: f32, most: usize| at.round().clamp(0.0, most as f32) as usize;
         let clip = [
             pixel(clip.min.x * scale, self.width),
-            pixel(clip.min.y * scale + down, self.height).max(self.top),
+            pixel(clip.min.y * scale, self.height).max(self.top),
             pixel(clip.max.x * scale, self.width),
-            pixel(clip.max.y * scale + down, self.height).min(bottom),
+            pixel(clip.max.y * scale, self.height).min(bottom),
         ];
         if clip[0] >= clip[2] || clip[1] >= clip[3] {
             return;
@@ -113,7 +169,7 @@ impl Strip<'_> {
         for corners in mesh.indices.as_chunks::<3>().0 {
             let corners = corners.map(|index| {
                 let vertex = mesh.vertices[index as usize];
-                Vertex { pos: egui::pos2(vertex.pos.x * scale, vertex.pos.y * scale + down), ..vertex }
+                Vertex { pos: egui::pos2(vertex.pos.x * scale, vertex.pos.y * scale), ..vertex }
             });
             self.triangle(corners, texture, clip);
         }
