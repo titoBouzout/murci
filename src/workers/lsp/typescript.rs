@@ -101,7 +101,8 @@ pub(super) fn placed(mut options: Value, command: &str, root: Option<&Path>, ser
     }
     const PLACE: &str = "{typescript}";
     fill(&mut options, &|| {
-        let theirs = root.and_then(installed_for).map(|(dir, _)| dir);
+        // A native one has no library for a server to load.
+        let theirs = root.and_then(installed_for).map(|(dir, _)| dir).filter(|dir| package_under(dir).join("lib").join("typescript.js").is_file());
         let ours = || servers.map(|servers| if cfg!(windows) { servers.to_path_buf() } else { servers.join("lib") });
         theirs.or_else(ours).map(|dir| package_under(&dir).to_string_lossy().into_owned())
     });
@@ -237,12 +238,14 @@ mod tests {
         let root = crate::testing::temp_root().join("murci-typescript-placed");
         let (project, servers) = (root.join("project"), root.join("servers"));
         let package = package_under(&project);
-        std::fs::create_dir_all(&package).expect("a folder");
+        std::fs::create_dir_all(package.join("lib")).expect("a folder");
         let asked = || json!({ "typescript": { "tsdk": "{typescript}/lib" } });
         let told = |root: &Path| placed(asked(), "astro-ls", Some(root), Some(&servers), None)["typescript"]["tsdk"].as_str().map(PathBuf::from);
         let ours = if cfg!(windows) { servers.clone() } else { servers.join("lib") };
         assert_eq!(told(&project), Some(package_under(&ours).join("lib")));
         std::fs::write(package.join(MANIFEST), r#"{ "version": "5.9.0" }"#).expect("a manifest");
+        assert_eq!(told(&project), Some(package_under(&ours).join("lib")), "nothing in it to load");
+        std::fs::write(package.join("lib").join("typescript.js"), "").expect("a library");
         assert_eq!(told(&project), Some(package.join("lib")));
 
         let vue = Path::new("vue");

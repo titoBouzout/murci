@@ -738,11 +738,12 @@ pub struct AppState {
     tasks: progress::Tasks,
     /// Which long-running jobs are in flight. One entry per *subject*, which is
     /// the coalescing rule: a second fetch of the syntax definitions into the
-    /// same folder, or a second install of the same server, is the same work
+    /// same folder, or a second install of LanguageTool, is the same work
     /// twice and the first one is still doing it. Not read off the shelves,
     /// because a tab can be closed while the job it was reporting carries on.
     pub(crate) running_jobs: std::collections::HashSet<shelf::Job>,
-    untabbed_installs: HashMap<Language, jobs::UntabbedInstall>,
+    /// What each install under way is of, whatever becomes of its tab.
+    installs: HashMap<Language, jobs::Install>,
     next_tab_id: u64,
 
     /// The shells. Every one of them is the same kind of thing: a window is a
@@ -1430,7 +1431,7 @@ impl Default for AppState {
             shelves: HashMap::new(),
             tasks: progress::Tasks::default(),
             running_jobs: std::collections::HashSet::new(),
-            untabbed_installs: HashMap::new(),
+            installs: HashMap::new(),
             next_tab_id: 1,
             windows: vec![Window::new(WindowId(1))],
             window: WindowId(1),
@@ -5507,6 +5508,8 @@ impl AppState {
         for by in &document.servers {
             w.lsp.did_change(path.clone(), by.clone(), document.version, document.text.clone(), changes.clone());
         }
+        let servers = document.servers.clone();
+        self.heard_beside(doc, &servers);
     }
 
     // ---- language-server queries and the popups that carry their answers ---
@@ -6571,8 +6574,12 @@ impl AppState {
                 w.ipc.retract(path.clone());
                 // No buffer to disagree with the disk any more.
                 self.conflicts.remove(&path);
-                for by in document.servers {
-                    w.lsp.did_close(path.clone(), by);
+                for by in &document.servers {
+                    w.lsp.did_close(path.clone(), by.clone());
+                }
+                // Back to what the disk holds, for them.
+                if document.is_dirty() {
+                    self.heard_beside(doc, &document.servers);
                 }
             }
         }

@@ -13934,7 +13934,7 @@ fn main(el: DOMElement)
         let shelf = state.shelves.get(&offer).expect("the shelf stayed");
         assert!(shelf.busy);
         assert!(shelf.buttons.is_empty(), "a running install offers nothing to run");
-        assert!(state.running_jobs.contains(&shelf::Job::Server(Language::Rust)));
+        assert!(state.installs.contains_key(&Language::Rust));
         // And asking again while it runs is the same install into the same
         // folder: the shelf is offering nothing, so nothing happens.
         state.apply(Action::RunShelf { view: offer }, &w);
@@ -13953,7 +13953,7 @@ fn main(el: DOMElement)
         let shelf = state.shelves.get(&offer).expect("the shelf stayed");
         assert!(!shelf.busy);
         assert_eq!(shelf.buttons.len(), 1, "a failed install can be tried again");
-        assert!(!state.running_jobs.contains(&shelf::Job::Server(Language::Rust)));
+        assert!(state.installs.is_empty());
 
         // And it is the tab's: closing the tab takes it with it.
         state.apply(Action::CloseTab(1), &w);
@@ -14002,6 +14002,8 @@ fn main(el: DOMElement)
             .get_mut(state.views[&tab].doc)
             .unwrap()
             .told();
+        let plan = state.shelves[&offer].plan().cloned().expect("what it offers");
+        state.install_begins(Language::Rust, plan);
         state.apply(
             Action::InstallFinished {
                 job: Job::Server(Language::Rust),
@@ -14882,11 +14884,12 @@ fn main(el: DOMElement)
     #[test]
     fn an_install_from_one_language_is_running_for_the_languages_it_shares() {
         let (mut state, _w, _) = with_a_file();
-        state.running_jobs.insert(shelf::Job::Server(Language::JavaScript));
+        let begin = |state: &mut AppState, language| state.install_begins(language, crate::workers::lsp::install_plans(language, &Default::default()).remove(0));
+        begin(&mut state, Language::JavaScript);
         assert!(state.installing(Language::TypeScript));
         assert!(!state.installing(Language::Rust));
         // One package, though each language has a server of its own in it.
-        state.running_jobs.insert(shelf::Job::Server(Language::Json));
+        begin(&mut state, Language::Json);
         assert!(state.installing(Language::Css) && state.installing(Language::Html));
         assert!(!state.installing(Language::Yaml), "another package");
         let plan = crate::workers::lsp::install_plans(Language::Json, &Default::default()).remove(0);
@@ -15144,8 +15147,7 @@ fn main(el: DOMElement)
         // What `start_install` leaves, without running the command.
         let running = |state: &mut AppState| {
             let plan = crate::workers::lsp::install_plans(Language::Rust, &Default::default()).remove(0);
-            state.running_jobs.insert(job);
-            state.untabbed_installs.insert(Language::Rust, jobs::UntabbedInstall::new(plan));
+            state.install_begins(Language::Rust, plan);
             state.apply(Action::InstallOutput { job, line: "downloading…".into() }, &w);
         };
         for (ok, stopped) in [(true, false), (false, true)] {
@@ -15155,7 +15157,7 @@ fn main(el: DOMElement)
             assert!(state.win().status.starts_with("already installing"));
             state.apply(ended(ok, stopped), &w);
             assert_eq!(state.win().tabs.len(), tabs, "nothing to tell");
-            assert!(state.untabbed_installs.is_empty() && !state.installing(Language::Rust));
+            assert!(state.installs.is_empty() && !state.installing(Language::Rust));
         }
         running(&mut state);
         state.apply(ended(false, false), &w);
@@ -15167,6 +15169,34 @@ fn main(el: DOMElement)
         assert_eq!(state.shelves[&view].buttons.iter().map(|b| b.caption.as_str()).collect::<Vec<_>>(), ["Try Again"]);
     }
 
+    /// The tab of an install is where it is told of and no more: closed, or with
+    /// another server picked in it since, the install is the one that was run.
+    #[test]
+    fn an_install_is_what_was_run_whatever_its_tab_says() {
+        let job = Job::Server(Language::Python);
+        let ended = || Action::InstallFinished { job, ok: true, stopped: false, detail: String::new() };
+        let begun = |state: &mut AppState, command: &str| {
+            let plan = crate::workers::lsp::install_plans(Language::Python, &Default::default()).into_iter().find(|plan| plan.command == command).expect("a plan");
+            state.install_begins(Language::Python, plan);
+        };
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].language = Language::Python;
+        let missing = by(Language::Python, None);
+        state.lsp.insert(missing.clone(), LspStatus::NotInstalled { tried: String::new(), offer: None });
+        begun(&mut state, "pyright-langserver");
+        state.apply(ended(), &w);
+        assert!(!state.lsp.contains_key(&missing), "it is looked for again");
+        assert!(state.installs.is_empty());
+
+        begun(&mut state, "pyright-langserver");
+        state.pick_language_server(Language::Python, &crate::workers::lsp::Pick::Server("ty".into()), true, &w);
+        let shown = state.active_tab_id().unwrap();
+        assert_eq!(state.shelves[&shown].plan().map(|plan| plan.command.as_str()), Some("ty"));
+        state.apply(ended(), &w);
+        assert!(!state.shelves[&shown].buttons.is_empty(), "ty is still to be installed");
+    }
+
     /// Where no server can be installed from here, the tab says how to get one.
     #[test]
     fn a_server_that_cannot_be_installed_is_explained() {
@@ -15175,7 +15205,7 @@ fn main(el: DOMElement)
         let view = state.active_tab_id().unwrap();
         let text = state.docs[state.views[&view].doc].text.to_string();
         assert!(text.contains("- lua-language-server — "), "{text}");
-        assert!(state.running_jobs.is_empty(), "nothing was offered, so nothing runs");
+        assert!(state.installs.is_empty(), "nothing was offered, so nothing runs");
     }
 
     /// An outline lists the file's symbols, a row each, opens the one picked,
@@ -20370,9 +20400,22 @@ fn main(el: DOMElement)
         // Two files that look the same are two files.
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (1, 1));
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (0, 0));
-        state.docs[other].version += 1;
+        state.apply(Action::Edit { tab: two, op: EditOp::Insert("x".into()) }, &w);
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (1, 1));
         assert_eq!((asked(&mut state, one), asked(&mut state, two)), (0, 0));
+        // One it could answer and did not is put again.
+        let able = crate::workers::lsp::Abilities { answers: crate::workers::lsp::DRAWN.into_iter().collect(), ..Default::default() };
+        state.able.insert(server, std::sync::Arc::new(able));
+        let request = ask(&mut state, one, Ask::Hints);
+        state.apply(Action::LspReply { request, reply: LspReply::Failed("timed out".into()) }, &w);
+        assert_eq!(asked(&mut state, one), 1);
+        // Typed in and closed unsaved, a file is what the disk holds again.
+        state.apply(Action::Edit { tab: two, op: EditOp::Insert("y".into()) }, &w);
+        assert_eq!(asked(&mut state, one), 1);
+        let at = state.win().tabs.iter().position(|held| held.id == two).expect("a tab");
+        state.close_tab(at, &w);
+        assert_eq!(asked(&mut state, one), 1);
+        assert_eq!(asked(&mut state, one), 0);
     }
 
     /// A server let go of is not one to ask: asking would start it again.

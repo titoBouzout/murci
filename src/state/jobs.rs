@@ -4,16 +4,16 @@ use super::*;
 use crate::workers::lsp::Pick;
 use std::collections::BTreeMap;
 
-/// An install under way with no tab to report into: what one that fails is
-/// told with.
-pub(super) struct UntabbedInstall {
+/// An install under way, and what it says while no tab shows it: what one that
+/// fails is told with.
+pub(super) struct Install {
     plan: crate::workers::lsp::Plan,
     output: String,
 }
 
-impl UntabbedInstall {
-    pub(super) fn new(plan: crate::workers::lsp::Plan) -> UntabbedInstall {
-        UntabbedInstall { plan, output: String::new() }
+impl Install {
+    pub(super) fn new(plan: crate::workers::lsp::Plan) -> Install {
+        Install { plan, output: String::new() }
     }
 }
 
@@ -331,18 +331,17 @@ impl AppState {
         self.servers.specs(&by.0).iter().any(|spec| names.contains(spec.name.as_str()))
     }
 
-    fn start_install(&mut self, language: Language, plan: crate::workers::lsp::Plan, w: &Workers) {
-        let job = shelf::Job::Server(language);
-        self.running_jobs.insert(job);
-        match self.job_view(job) {
-            Some(view) => {
-                let shelf = self.install_shelf(language, Some(plan.clone()), None);
-                self.shelves.insert(view, shelf);
-            }
-            None => {
-                self.untabbed_installs.insert(language, UntabbedInstall::new(plan.clone()));
-            }
+    /// An install is under way, here and in the tab that offered it.
+    pub(super) fn install_begins(&mut self, language: Language, plan: crate::workers::lsp::Plan) {
+        self.installs.insert(language, Install::new(plan.clone()));
+        if let Some(view) = self.job_view(shelf::Job::Server(language)) {
+            let shelf = self.install_shelf(language, Some(plan.clone()), None);
+            self.shelves.insert(view, shelf);
         }
+    }
+
+    fn start_install(&mut self, language: Language, plan: crate::workers::lsp::Plan, w: &Workers) {
+        self.install_begins(language, plan.clone());
         self.set_status(format!("installing {}", plan.command));
         let brought = plan.servers();
         let running = self
@@ -358,12 +357,12 @@ impl AppState {
     /// A tab saying which servers there are for a language and the command that
     /// installs each, with the shelf above to run one — or, after an install
     /// that `failed`, why it did, what it printed, and the way to try again.
-    pub(super) fn show_servers(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, w: &Workers) {
+    pub(super) fn show_servers(&mut self, language: Language, failed: Option<(Install, &str)>, w: &Workers) {
         self.servers_tab(language, failed, None, w);
     }
 
     /// The same, with the one that is `wanted` picked of them.
-    fn servers_tab(&mut self, language: Language, failed: Option<(UntabbedInstall, &str)>, wanted: Option<&str>, w: &Workers) {
+    fn servers_tab(&mut self, language: Language, failed: Option<(Install, &str)>, wanted: Option<&str>, w: &Workers) {
         let named = self.lsp_settings.chosen_for(language).into_iter().flatten().filter_map(|name| crate::workers::lsp::by_name(name));
         let mut servers: Vec<_> = crate::workers::lsp::known_for(language).collect();
         servers.extend(named.filter(|known| !crate::workers::lsp::known_for(language).any(|other| other.command == known.command)));
@@ -544,21 +543,7 @@ impl AppState {
     /// installing TypeScript's too — a second run into the same folder at once
     /// is two package managers writing over each other.
     pub fn installing(&self, language: Language) -> bool {
-        use crate::workers::lsp::candidates;
-        self.running_jobs.iter().any(|job| match job {
-            shelf::Job::Server(other) => match self.install_of(*other) {
-                Some(plan) => plan.languages().contains(&language),
-                // Its tab was closed: whatever it may be of.
-                None => other == &language || candidates(*other).iter().any(|a| !a.install.is_empty() && candidates(language).iter().any(|b| a.install == b.install)),
-            },
-            _ => false,
-        })
-    }
-
-    /// The install offered or run for a language.
-    fn install_of(&self, language: Language) -> Option<&crate::workers::lsp::Plan> {
-        let shown = self.job_view(shelf::Job::Server(language)).and_then(|view| self.shelves.get(&view)).and_then(|shelf| shelf.plan());
-        shown.or_else(|| self.untabbed_installs.get(&language).map(|install| &install.plan))
+        self.installs.values().any(|install| install.plan.languages().contains(&language))
     }
 
     /// What can be installed for a language: its main servers, those the user
@@ -622,22 +607,25 @@ impl AppState {
     /// the whole point was to make it work now, not after a restart.
     /// One that failed with no tab gets it now, unless the user stopped it.
     pub(super) fn install_finished(&mut self, language: Language, ok: bool, stopped: bool, detail: &str, w: &Workers) {
-        self.running_jobs.remove(&shelf::Job::Server(language));
-        let plan = self.install_of(language).cloned();
-        let untabbed = self.untabbed_installs.remove(&language);
+        let is_shown = self.job_view(shelf::Job::Server(language)).is_some();
+        let install = self.installs.remove(&language);
         let note = if ok {
             "\ndone — starting the server".to_string()
         } else {
             format!("\nfailed: {detail}")
         };
         self.append_to_job(shelf::Job::Server(language), &note, w);
+        let plan = install.as_ref().map(|install| install.plan.clone());
         let languages = plan.as_ref().map_or_else(|| vec![language], |plan| plan.languages());
         // Every offer this install answered: the one it was run from, and any
         // for a language the same server serves, which waited on it.
         for served in &languages {
             if let Some(view) = self.job_view(shelf::Job::Server(*served)) {
-                let plan = self.shelves.get(&view).and_then(|s| s.plan().cloned());
-                let shelf = self.install_shelf(*served, plan, Some(ok));
+                let offered = self.shelves.get(&view).and_then(|s| s.plan().cloned());
+                // Another may have been picked there since, and is still to be installed.
+                let is_this = |offered: &crate::workers::lsp::Plan| plan.as_ref().is_none_or(|plan| plan.command == offered.command);
+                let outcome = offered.as_ref().is_none_or(is_this).then_some(ok);
+                let shelf = self.install_shelf(*served, offered, outcome);
                 self.shelves.insert(view, shelf);
             }
         }
@@ -647,7 +635,7 @@ impl AppState {
             (false, false) => format!("install failed: {detail}"),
         });
         if !ok {
-            if let Some(install) = untabbed.filter(|_| !stopped) {
+            if let Some(install) = install.filter(|_| !stopped && !is_shown) {
                 self.show_servers(language, Some((install, detail)), w);
             }
             return;
@@ -834,7 +822,8 @@ impl AppState {
     /// what it is doing into it, which is the only reason it exists.
     pub(super) fn append_to_job(&mut self, job: shelf::Job, line: &str, w: &Workers) {
         if let shelf::Job::Server(language) = job
-            && let Some(install) = self.untabbed_installs.get_mut(&language)
+            && self.job_view(job).is_none()
+            && let Some(install) = self.installs.get_mut(&language)
         {
             install.output.push('\n');
             install.output.push_str(line);

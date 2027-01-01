@@ -1107,6 +1107,10 @@ pub struct Document {
     /// set: a new way to replace the text cannot forget to say so.
     pub lsp_synced: u64,
 
+    /// Grows each time a server this is open in hears of another file: what it
+    /// says here may have been read there.
+    pub beside: u64,
+
     /// Line runs with a grammar of their own — empty for a file, which is one
     /// language throughout, and for a hover, which is markdown throughout. The
     /// install offer is not: its prose is markdown and the command it would run
@@ -1265,6 +1269,7 @@ impl Document {
             lsp_dirty: false,
             lsp_changes: Vec::new(),
             lsp_synced: 0,
+            beside: 0,
             segments: Vec::new(),
             emphasis: Vec::new(),
             hangs: Vec::new(),

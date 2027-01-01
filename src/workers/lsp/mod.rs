@@ -42,6 +42,7 @@ use parse::*;
 use registry::*;
 use supervisor::*;
 use transport::*;
+pub use transport::DRAWN;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LspStatus {
@@ -2718,7 +2719,14 @@ while True:
         handle.did_open(("refuses".into(), None), java.clone(), Language::Java, 1, Rope::from_str("class X {}\n"));
         assert_eq!(failed("refuses", 15).as_deref(), Some("no project here"));
         handle.did_open(("refuses".into(), None), java, Language::Java, 1, Rope::from_str("class X {}\n"));
-        assert_eq!(failed("refuses", 1), None, "started again");
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        let mut statuses = Vec::new();
+        while let Ok(action) = rx.recv_deadline(until) {
+            if let Action::LspStatusChanged { status, .. } = action {
+                statuses.push(status);
+            }
+        }
+        assert!(matches!(&statuses[..], [LspStatus::Failed(why)] if why == "no project here"), "started again, or said nothing: {statuses:?}");
 
         config.answer_timeout_ms = 200;
         tell(&handle, config);
@@ -2979,7 +2987,7 @@ while True:
             assert_eq!(starts(Duration::from_secs(10)), (1, 1), "strike {strike}");
         }
         open();
-        assert_eq!(starts(Duration::from_millis(500)), (0, 0), "started again after giving up");
+        assert_eq!(starts(Duration::from_secs(5)), (0, 1), "not started again after giving up, and said so");
         // Asked about by name, it says why there is no answer.
         handle.query(5, Ask::Hover, path.clone(), to(None), 0, 0, Detail::None, None);
         let reply = loop {

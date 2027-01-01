@@ -3917,7 +3917,7 @@ fn decoration_watch(
     let settings = state.settings_for(state.syntax_of(view.doc));
     let block = rows_fit.max(1);
     // What a name is may be said in another file, and where a block ends is not.
-    let about: About = ((doc.version, state.texts_beside(view.doc)), (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
+    let about: About = ((doc.version, doc.beside), (state.decoration_epoch, view.decorated.round), first.line / block, last.line / block);
     let lines = (about.2.saturating_sub(1) * block, (about.3 + 2) * block);
     let now = ui.input(|i| i.time);
     let whole: About = ((doc.version, 0), about.1, 0, 0);

@@ -476,6 +476,7 @@ impl Tuning {
 pub(super) struct Crashes {
     last: Instant,
     strikes: u32,
+    why: String,
     with: Tuning,
 }
 
@@ -673,7 +674,11 @@ pub(super) fn run(
                         let Some(server) = servers.get_mut(&key) else {
                             // Said, or it would be taken for announced: the
                             // edits after it would go to whatever server comes
-                            // next, on top of what the disk holds.
+                            // next, on top of what the disk holds. And why,
+                            // which may have been forgotten there since.
+                            if let Some(crashes) = crashes.get(&key).filter(|_| given_up(&crashes, &key)) {
+                                report(&actions, &key, LspStatus::Failed(crashes.why.clone()));
+                            }
                             let _ = actions.send(Action::LspNotOpened { by: key, path });
                             continue;
                         };
@@ -1012,7 +1017,7 @@ pub(super) fn run(
                     // is given up on at once.
                     LspMessage::Internal(key, _, Said::Initialized(Err(why))) => {
                         if let Some(server) = servers.get(&key) {
-                            crashes.insert(key.clone(), Crashes { last: Instant::now(), strikes: MAX_CRASHES + 1, with: server.with.clone() });
+                            crashes.insert(key.clone(), Crashes { last: Instant::now(), strikes: MAX_CRASHES + 1, why: why.clone(), with: server.with.clone() });
                         }
                         end(&mut servers, &mut pending, &key, &actions, &why, false);
                         report(&actions, &key, LspStatus::Failed(why));
@@ -1437,7 +1442,7 @@ pub(super) fn run(
                             Some(before) if now.duration_since(before.last) < CRASH_WINDOW => before.strikes + strike,
                             _ => strike,
                         };
-                        crashes.insert(key.clone(), Crashes { last: now, strikes, with });
+                        crashes.insert(key.clone(), Crashes { last: now, strikes, why: why.clone(), with });
                         report(&actions, &key, LspStatus::Failed(why));
                         lose(&actions, &key, had_files && strikes <= MAX_CRASHES);
                         if let Some(asked) = over.filter(Asked::is_all_of_its_kind) {
@@ -1589,6 +1594,8 @@ pub(super) fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMa
     if let Some(server) = servers.get_mut(key).filter(|server| server.is_edited(path)) {
         server.open.insert(path.to_path_buf(), batch.version);
         send_change(server, path, batch);
+        // What another file's names are may have been said in this one.
+        server.painted.take_if(|painted| painted.path != path);
         pull(server, path, timeout);
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 use super::found::plural;
 use std::sync::Arc;
-use crate::workers::lsp::{Abilities, Overloads, Registry, ServerId, Signature, ASKED_OF_ALL};
+use crate::workers::lsp::{Abilities, Overloads, Registry, ServerId, Signature, ASKED_OF_ALL, DRAWN};
 use popup::Others;
 
 /// Whether an answer is TypeScript not saying what a type is. It does so for
@@ -206,14 +206,6 @@ impl AppState {
     }
 
     /// The same for a view's.
-    /// What changes with the text of any other open file that a server of this
-    /// one has: what it says here may have been read there.
-    pub fn texts_beside(&self, id: DocId) -> u64 {
-        let Some(doc) = self.docs.get(id) else { return 0 };
-        let is_beside = |(other, beside): &(DocId, &Document)| *other != id && beside.servers.iter().any(|by| doc.is_served_by(by));
-        self.docs.iter().filter(is_beside).map(|(_, beside)| beside.version).sum()
-    }
-
     pub fn able(&self, view: TabId) -> Option<Arc<Abilities>> {
         self.able_of(self.doc_of(view)?)
     }
@@ -468,7 +460,12 @@ impl AppState {
             // Only the newest few can still be interesting — and the ones let go
             // of here are let go of at the server too. Never one somebody asked:
             // there is one of a kind per view, and they are waiting for it.
-            self.call_off(|id, ask| ask.auto && id + 32 <= request, w);
+            let is_old = |id: u64, ask: &PendingAsk| ask.auto && id + 32 <= request;
+            let undrawn: Vec<(TabId, Ask)> = self.asks.iter().filter(|(id, ask)| is_old(**id, ask) && DRAWN.contains(&ask.kind)).map(|(_, ask)| (ask.view, ask.kind)).collect();
+            self.call_off(is_old, w);
+            for (view, kind) in undrawn {
+                self.ask_later(view, kind);
+            }
             w.lsp.query(request, kind, path.clone(), by, line, character, detail.clone(), patience);
         }
         if !auto {
@@ -1329,10 +1326,10 @@ impl AppState {
                 }
             }
             LspReply::Hints(hints) => self.keep_hints(&ask, hints),
-            LspReply::AskAgain => {
-                if let Some(view) = self.views.get_mut(&ask.view) {
-                    view.decorated.turned_away(ask.kind);
-                }
+            LspReply::AskAgain => self.ask_later(ask.view, ask.kind),
+            // It can, and did not this time: still loading, or too slow.
+            LspReply::Failed(_) if DRAWN.contains(&ask.kind) && ask.by().and_then(|by| self.able.get(by)).is_some_and(|able| able.answers.contains(&ask.kind)) => {
+                self.ask_later(ask.view, ask.kind)
             }
             LspReply::Tokens(tokens) => self.keep_tokens(&ask, tokens),
             LspReply::Blocks(blocks) => {
@@ -3651,6 +3648,33 @@ impl AppState {
             doc.withdraw(w);
         }
         self.undecorate(&[id]);
+    }
+
+    /// Put a question about what is drawn again, a few times at most.
+    fn ask_later(&mut self, view: TabId, kind: Ask) {
+        if let Some(view) = self.views.get_mut(&view) {
+            view.decorated.turned_away(kind);
+        }
+    }
+
+    /// Have what is drawn by these servers asked for again in the documents
+    /// they have, but for the one they just heard of.
+    pub(super) fn heard_beside(&mut self, of: DocId, servers: &[Key]) {
+        for (id, doc) in self.docs.iter_mut() {
+            if id != of && servers.iter().any(|by| doc.is_served_by(by)) {
+                doc.beside += 1;
+            }
+        }
+    }
+
+    /// The same for files that changed on disk, where the project of a server
+    /// has them and it reads their language.
+    pub(super) fn heard_on_disk(&mut self, touched: &[(PathBuf, crate::workers::lsp::Touch)]) {
+        let servers = &self.servers;
+        let reads = |by: &Key| touched.iter().any(|(path, _)| by.1.as_ref().is_some_and(|root| path.starts_with(root)) && servers.languages(&by.0).any(|language| language == Language::from_path(path)));
+        for doc in self.docs.values_mut() {
+            doc.beside += u64::from(doc.servers.iter().any(reads));
+        }
     }
 
     /// Drop what a server drew over these documents, and have whichever they

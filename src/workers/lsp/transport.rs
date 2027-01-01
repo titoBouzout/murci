@@ -777,7 +777,7 @@ pub(super) fn some<T>(items: Vec<T>, reply: impl FnOnce(Vec<T>) -> LspReply) -> 
 
 /// What is drawn rather than read: turned away because the text changed, it is
 /// asked again once that has rested.
-pub(super) const DRAWN: [Ask; 4] = [Ask::Hints, Ask::Tokens, Ask::Blocks, Ask::Colors];
+pub const DRAWN: [Ask; 4] = [Ask::Hints, Ask::Tokens, Ask::Blocks, Ask::Colors];
 
 /// The protocol id of `initialize`, the one question that is not a query.
 pub(super) const INITIALIZE: i64 = 1;

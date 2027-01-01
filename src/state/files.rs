@@ -2062,6 +2062,7 @@ impl AppState {
                         .cloned()
                         .collect(),
                 );
+                self.heard_on_disk(&touched);
                 // The editor's own memory comes and goes each time it is written.
                 let memory = self.user_folders.root.as_ref().map(|root| root.join(crate::user::SESSION_DIR));
                 let is_memory = |path: &Path| memory.as_ref().is_some_and(|memory| path.starts_with(memory));
