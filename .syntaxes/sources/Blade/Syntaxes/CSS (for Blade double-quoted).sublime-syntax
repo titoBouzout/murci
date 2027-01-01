@@ -1,0 +1,28 @@
+%YAML 1.2
+---
+# This hidden syntax is included into quoted strings
+# to properly handle {{ echo statements with "quoted strings" }}.
+scope: source.css.blade.embedded.string.quoted.double
+version: 2
+hidden: true
+
+extends: CSS (Blade).sublime-syntax
+
+contexts:
+  main:
+    - include: rule-list-body
+
+  quoted-strings:
+    - meta_prepend: true
+    - match: (?=")
+      pop: 1
+
+  quoted-string:
+    - meta_prepend: true
+    - match: (?=")
+      pop: 1
+
+  quoted-urls:
+    - meta_prepend: true
+    - match: (?=")
+      pop: 1

@@ -1,0 +1,113 @@
+%YAML 1.2
+---
+name: AWS YAML Template
+scope: source.yaml.pipeline.aws
+version: 2
+
+extends: Packages/YamlPipelines/YamlPipeline.sublime-syntax
+
+file_extensions:
+  - cron.yaml
+  - fargate.yaml
+  - predeploy.yaml
+
+first_line_match: '^AWSTemplateFormatVersion:'
+
+variables:
+  variable_interpolation: |-
+    (?x)(?:
+      (\$\{)((?:AWS::)?\w+)(?:(\.)(\w+))?(\})
+    )
+
+
+contexts:
+  flow-scalar-plain-out-body:
+    - meta_prepend: true
+    - include: variable-interpolation
+
+  flow-scalar-single-quoted-body:
+    - meta_prepend: true
+    - include: variable-interpolation
+
+  flow-scalar-double-quoted-body:
+    - meta_prepend: true
+    - include: variable-interpolation
+
+  variable-interpolation:
+    - match: '{{variable_interpolation}}'
+      captures:
+        1: punctuation.section.interpolation.begin.aws
+        2: variable.other.constant.aws
+        3: punctuation.accessor.dot.aws
+        4: variable.member.aws
+        5: punctuation.section.interpolation.end.aws
+
+  node:
+    - meta_prepend: true
+    - match: ^(\s+)(Command)\s*(:)(?=\s|$)
+      captures:
+        2: meta.mapping.key.yaml meta.string.yaml string.unquoted.plain.out.yaml keyword.control.flow.script.pipeline
+        3: punctuation.separator.key-value.yaml
+      push: script-block-sequence
+    - match: ^(\s+)(commands)\s*(:)(?=\s|$)
+      captures:
+        2: meta.mapping.key.yaml meta.string.yaml string.unquoted.plain.out.yaml keyword.control.flow.script.pipeline
+        3: punctuation.separator.key-value.yaml
+      push: script-block-sequence
+
+  script-block-sequence:
+    - meta_scope: meta.block.script.pipeline
+    - match: |-
+        (?x)^(\s+)(-)[ \t]+(?="CMD-SHELL"|'CMD-SHELL'|CMD-SHELL\b)
+        (["'])?
+        (CMD-SHELL)
+        (["'])?
+      captures:
+        2: punctuation.definition.block.sequence.item.yaml
+        3: punctuation.definition.string.begin.yaml
+        4: variable.language.aws
+        5: punctuation.definition.string.end.yaml
+      set:
+        - expect-script-block-node
+        - pop-at-bol
+    - include: expect-script-block-node
+
+  pop-at-bol:
+    - match: ^
+      pop: 1
+
+  expect-script-block-node:
+    - meta_content_scope: meta.block.script.pipeline
+    # a list item followed by alias, macro or block scalar
+    - match: ^(\s*)(-)\s+(?=[\s*|>'"])
+      captures:
+        2: punctuation.definition.block.sequence.item.yaml
+      embed: script-block-node
+      embed_scope: meta.string.yaml
+      escape: ^(?!\1[ ]{2}|\s*#|\s*$)
+    # a list item with unquoted folded multi-line shell script content
+    - match: ^(\s*)(-)\s+
+      captures:
+        2: punctuation.definition.block.sequence.item.yaml
+      embed: scope:source.shell.bash.folded
+      embed_scope: meta.string.yaml source.shell.bash.embedded
+      escape: ^(?!\1[ ]{2}|\s*$)
+    # pop if not sequence at same or deeper level
+    - match: ^(?!\1\s*-)
+      pop: 1
+
+  script-block-node:
+    - meta_prepend: true
+    - include: flow-alias
+    - match: '{{_flow_scalar_end_plain_out}}'
+      pop: 1
+
+  embedded-bash:
+    - meta_include_prototype: false
+    - meta_content_scope: source.shell.bash.embedded
+    - include: scope:source.shell.bash.aws
+
+  embedded-bash-folded:
+    - meta_include_prototype: false
+    - meta_content_scope: source.shell.bash.embedded
+    - include: scope:source.shell.bash.folded-aws

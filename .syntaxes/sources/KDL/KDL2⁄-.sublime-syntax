@@ -1,0 +1,1673 @@
+%YAML 1.2
+---
+name             : KDL2⁄-
+# file_extensions  : [kdl,kdl2]
+scope            : text.kdl2
+first_line_match : '/-[[:blank:]]*kdl-version[[:blank:]]+2[[:blank:]]*$'
+hidden           : true
+version          : 2
+extends          : Packages/KDL/KDL1.sublime-syntax
+# ⁄-Slashdashed rules only to reduce the mess of a single file and allow for an easier comparison
+variables:
+  x:	'x'	#
+
+contexts:
+  main:
+    - meta_include_prototype: false
+    - match : ''
+      push  : #✗⁰
+      #- meta_scope        : dbg✗¹
+      - include: nodes
+
+  nodes⁄-: #✗⁰
+    - include: linesp
+    - include: node⁄-
+    - include: any🛑 # todo disable? strict mode
+    # - include: any-pop
+
+#——— 0 Groups
+  node-elements⁄-:        #✗²
+    - match               : (?=({{node_sp_beg}}|{{c_slashdash}})) # mandatory whitespace except children or ⁄-
+      push                : #✗³ push to require ws before each element
+      #- meta_scope        : dbg✗³node␠_arg∨prop∨child⁄-
+      - include           : node␠s
+      - include           : node_els⁄-
+      - include           : child_block4⁄-
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block3-body⁄-
+    - include             : nodech_terminator3⸮⁄-
+    - include             : S🛑¹pre_s∨c∨t
+
+  node_els⁄-:             #✗³
+    - match               : '({{c_slashdash}})'
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl
+      pop                 : 1
+      set                 : # no terminator, /-; illegal
+      #- meta_scope        : dbg✗node␠⁄−arg∨prop∨child⁄−
+      - include           : linesp
+      - include           : pop_pre␤
+      - include           : node_terminator🛑3
+      - include           : arg∨prop⁄-
+      - include           : child_block⁄-
+      - include           : pop # todo not style /- empty via branches above ↑
+    - include             : arg∨prop⁄-
+    - include             : child_block⁄-
+    - include             : ｝
+    - include             : node_terminator4⁄-
+
+  str_id⁄-:               # ✗⁴ from arg-⸙2, property-value
+    - include             : keyword1str🛑pre␠␤
+    - match               : '([+-]|[+-]?\.)([0-9])'
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+    - match               : '{{bareID}}'
+      push                : #✗⁵
+      - meta_scope        : meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+      - match             : '{{charID}}'
+        scope             : string.unquoted.kdl comment.line.slash-dash.kdl
+      - include           : ｛3
+      - include           : ｝3
+      - include           : pop_pre_node_end
+      - include           : pop3_pre_esc
+      - include           : pop3_precc
+      - include           : char🆔¬⁄-
+      - include           : pop3
+  str_ids⁄-:              # ✗⁴ from arg-⸙2, property-value
+    - include             : keyword1str🛑pre␠␤
+    - match               : '([+-]|[+-]?\.)([0-9])'
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+    - match               : '{{bareID}}'
+      push                : #✗⁵
+      - meta_scope        : meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+      - match             : '{{charID}}'
+        scope             : string.unquoted.kdl comment.line.slash-dash.kdl
+      - include           : ｛3
+      - include           : ｝3
+      - include           : pop_pre_node_end
+      - include           : pop_pre-node␠
+      - include           : char🆔¬⁄-
+      - include           : pop
+
+  node_ch∨argprop⁄-:     #✗³
+    - match               : '(?={{c_slashdash}})'
+      pop                 : 1
+      branch_point        : ⸙3node_ch∨argprop⁄-
+      branch              : #✗⁴⸙
+        - arg∨prop⁄-⸙3
+        - node_children_s⁄-⸙3
+
+  string⁄-:
+    - include: string-quoted-double3⁄-
+    - include: string-quoted-double⁄-
+    - include: string-quoted-double3-raw⁄-
+    - include: string-quoted-double-raw⁄-
+  strings⁄-:
+    - include: strings-quoted-double3⁄-
+    - include: strings-quoted-double⁄-
+    - include: strings-quoted-double3-raw⁄-
+    - include: strings-quoted-double-raw⁄-
+  strings⁄-_node-id:
+    - include: strings-quoted-double3⁄-_node-id
+    - include: strings-quoted-double⁄-_node-id
+    - include: strings-quoted-double3-raw⁄-_node-id
+    - include: strings-quoted-double-raw⁄-_node-id
+  # number⁄-:
+  #   - include: bin¦oct¦hex⁄-partial
+  #   - include: hexadecimal⁄-
+  #   - include: octal⁄-
+  #   - include: binary⁄-
+  #   - include: int∨dec∨float⁄-
+  keyword⁄-:
+    - include: keyword-partial⁄-
+    - include: boolean⁄-
+    - include: nil⁄-
+    - include: floatkw⁄-
+  keyword🛑⁄-:
+    - include: boolean🛑⁄-
+    - include: null🛑⁄-
+    - include: floatkw🛑⁄-
+  keyword-partial⁄-:
+    - include: bool-partial⁄-
+    - include: null-partial⁄-
+    - include: floatkw-partial⁄-
+  keyword-partial-ext🛑⁄-:
+    - include: bool-partial-ext🛑⁄-
+    - include: null-partial-ext🛑⁄-
+    - include: floatkw-partial-ext🛑⁄-
+  keyword1str🛑pre␠␤⁄-:
+    - include: keyword1str🛑pre␠；⁄-
+    - include: keyword1str🛑pre␤⁄-
+  keyword1node🛑pre␠␤⁄-:
+    - include: keyword1node🛑pre␠；⁄-
+    - include: keyword1node🛑pre␤⁄-
+
+
+
+#——— 1 Node: \- type
+  node⁄-:                 #✗⁰ =node, but name is ⁄-scoped even without /- since e.g., parent was already ⁄-
+    - include             : node_base⁄-
+    # - include             : node_terminator⁄-
+  ⁄-node:                 #✗⁰ ≝ (/- node-space*)? type? identifier
+    - match               : '{{c_slashdash}}'
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl
+      pop                 : 1 # pops into main, so need to repeat main's ctx: nodes
+      push                : # pop+push: match gets NO meta_scope of the popped context (≈lookahead)
+      - meta_scope        : comment.block.slash-dash.kdl #✗⁰ # comment.line.slash-dash added last @content
+      - include           : node␠
+      - include           : nodetID⁄-
+      - include           : nodes
+  node_base⁄-:            #✗⁰
+    - include             : ⁄-node
+    - include             : nodetID⁄-
+  nodetID⁄-:              #✗⁰
+    - include             : linesp⁄-
+    - match               : '(?=\()'
+      push                :
+      - meta_scope        : meta.node.kdl #✗¹node_base⁄–_t
+      - include           : type-node⁄-
+    - match               : '(?={{string_beg}}|{{bareID}})'
+      push                :
+      - meta_scope        : meta.node.kdl #✗¹node_base⁄–_s_b
+      - include           : nodeID⁄-
+
+  type-node⁄-:            #✗¹
+    - match               : \(
+      scope               : punctuation.separator.annotation.begin.kdl comment.line.slash-dash.kdl #✗typenode⁄–open
+      push                : #✗²
+      - meta_scope        : meta.annotation.kdl #✗²m
+      - meta_content_scope: entity.name.type.kdl #✗²c
+      - match             : '(?<=\()({{u_sp}}*\))|(\))'
+        captures          :
+          1:                invalid.illegal.muted.kdl #punctuation.separator.annotation.end.kdl invalid.illegal.position.kdl
+          2:                punctuation.separator.annotation.end.kdl comment.line.slash-dash.kdl #✗typenode⁄–close
+        pop               : 2 # remove 1st annotation, 2 fixes a bug?
+        set               : #✗¹
+        - include         : node␠
+        - include         : nodeID⁄-
+        - include         : char🆔¬
+        - include         : any🛑s
+      - include           : node␠
+      - include           : type-content-node⁄-
+      - include           : type🛑
+
+  type-content-node⁄-:
+    - include             : keyword🛑⁄-
+    - match               : '(?={{string_beg}})' # string can't just use to ban "a""b"
+      push                : #✗³
+      # - meta_scope        : dbgtype-content-node✗³
+      - include           : strings-quoted-double-raw-consecutive🛑
+      - include           : strings-quoted-double-consecutive🛑
+      - include           : strings⁄-
+      - include           : pop_pre） # remove ↑
+      - include           : any🛑s
+    - include             : ID_bare_s🛑
+
+
+
+#——— 2 Node Element: 1 Name
+  nodeID⁄-:               #✗¹
+    # - include             : keywords⁄-🛑
+    - include             : keyword1node🛑pre␠␤⁄-
+    - match               : '(?={{string_beg}})'
+      push                : #✗²
+      # - meta_scope        : entity.name.tag.node.kdl #✗²
+      - include           : string-quoted-double-raw-consecutive🛑3
+      - include           : string-quoted-double-consecutive🛑3
+      - include           : strings⁄-_node-id # use custom strings scopes or meta_scope gets applied to "args"
+      - include           : node-elements⁄-
+      # - include           : node_terminator3⁄-
+    - include             : bare-after-string🛑
+    - match               : '([+-]|[+-]?\.)([0-9])'
+      scope               : entity.name.tag.node.kdl comment.line.slash-dash.kdl
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+    - match               : '{{bareID}}'
+      scope               : entity.name.tag.node.kdl comment.line.slash-dash.kdl
+      push                : #✗²
+      #- meta_scope        : dbg✗²_nodeID→node-elements⁄–
+      - include           : node-elements⁄-
+      # - include           : node_terminator3⁄-
+      - include           : S🛑s
+
+#——— 2 Node Element: 2 Argument or 3 Property
+  # arg∨prop⁄-:             #✗³
+  #   # - include           : node␠⁄-
+  #   - include             : arg_typed⁄-
+  #   - include             : arg_untyped∨prop⁄-
+  arg∨prop⁄-un⁄-:          #✗³
+    # - include           : node␠⁄-
+    - include             : arg_typed⁄-
+    - include             : arg_untyped∨prop⁄-un⁄-
+
+  arg_untyped∨prop⁄-:     #✗³
+    - match               : '(?={{string_beg}})'
+      branch_point        : ⸙1“arg∨prop”⁄-
+      branch              : #✗⁴⸙
+        - “arg”⁄-⸙1
+        - “⚿”₌v⁄-⸙1
+    - match               : '(?={{charID_or_KW}})'
+      branch_point        : ⸙2arg∨prop⁄-
+      branch              : #✗⁴⸙
+        - arg⁄-⸙2
+        - ⚿₌v⁄-⸙2
+  arg_untyped∨prop⁄-un⁄-: #✗³
+    - match               : '(?={{string_beg}})'
+      branch_point        : ⸙1“arg∨prop”⁄-un⁄-
+      branch              : #✗⁴⸙
+        - “arg”⁄-⸙1un⁄-
+        - “⚿”₌v⁄-⸙1
+    - match               : '(?={{charID_or_KW}})'
+      branch_point        : ⸙2arg∨prop⁄-un⁄-
+      branch              : #✗⁴⸙
+        - arg⁄-⸙2un⁄-
+        - ⚿₌v⁄-⸙2
+
+  arg∨prop⁄-⸙3:          #✗⁴⸙
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴arg∨prop⁄-⸙3
+    - match               : '({{c_slashdash}})'
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl #invalid.illegal
+      pop                 : 1
+      set                 :
+      #- meta_scope        : dbg✗³node␠⁄−arg∨prop (not child)
+      - include           : l_␠s
+      - include           : node_terminator🛑3
+      - include           : arg∨prop⁄-un⁄-
+      - match             : '{'
+        fail              : ⸙3node_ch∨argprop⁄-
+      - include           : pop_preS⸙
+    - match               : ''
+      fail                : ⸙3node_ch∨argprop⁄-
+      # - include           : S🛑¹pre_s∨c∨t
+
+#——— 2 Node Element: 2 Argument
+  # “arg”⁄-⸙1:               #✗⁴
+  #   - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴“arg”⁄⸙1
+  #   - include             : “arg”⁄-
+  #   - include             : “arg”🛑
+  #   - include             : pop⸙
+  “arg”⁄-⸙1un⁄-:          #✗⁴
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴“arg”⁄⸙1
+    - include             : “arg”⁄-un⁄-
+    - include             : “arg”🛑
+    - include             : pop⸙
+  arg⁄-⸙2:                #✗⁴ continues with    ⁄- styled elements
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴arg⁄_⸙2
+    - match               : (?={{node_sp_beg}})
+      pop                 : 1
+      push                : #✗⁴
+      - include           : node␠
+      - match             : '{{prop_eq}}'
+        fail              : ⸙2arg∨prop⁄-
+      - match             : ''
+        pop               : 2 #✗²
+        push              : node_els⁄- #✗³
+    - match               : '(\S*)(?==)'
+      fail                : ⸙2arg∨prop⁄-
+    - include             : value⁄-
+    - include             : str_ids⁄-
+    - include             : value🛑⁄-
+    - include             : pop_pre␤
+    - include             : pop⸙
+  arg⁄-⸙2un⁄-:            #✗⁴ continues with non⁄- styled elements
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴arg⁄_⸙2
+    - match               : (?={{node_sp_beg}})
+      pop                 : 1
+      push                : #✗⁴
+      - include           : node␠
+      - match             : '{{prop_eq}}'
+        fail              : ⸙2arg∨prop⁄-un⁄-
+      - match             : ''
+        pop               : 2 #✗²
+        push              : node_els   #✗³
+    - match               : '(\S*)(?==)'
+      fail                : ⸙2arg∨prop⁄-un⁄-
+    - include             : value⁄-
+    - include             : str_ids⁄-
+    - include             : value🛑⁄-
+    - include             : pop_pre␤
+    - include             : pop⸙
+
+  # arg_typed⁄-:            #✗³
+  #   - match               : (?=\()
+  #     set                 :
+  #     - meta_scope        : meta.argument.value.kdl meta.mapping.value.kdl #✗³typed⁄-
+  #     - include           : type-value⁄-
+  “arg”⁄-:                #✗⁴ continues with    ⁄- styled elements
+    - match               : (?={{node_sp_beg}}) # limit node␠ to pre= only otherwise 'a p=1' fails due to '(\S*)(?==)'
+      pop                 : 1
+      push                : #✗⁴
+      - include           : node␠
+      - match             : '{{prop_eq}}'
+        fail              : ⸙1“arg∨prop”⁄-
+      - match             : ''
+        pop               : 2 #✗²
+        push              : node_els⁄- #✗³
+    - match               : '(?={{string_beg}})'
+      push                : #✗⁵
+      # - meta_scope        : dbg“arg”✗⁵
+      - include           : string-quoted-double-raw-consecutive🛑3
+      - include           : string-quoted-double-consecutive🛑3
+      - include           : strings⁄-
+      - match             : '{{prop_eq}}'
+        fail              : ⸙1“arg∨prop”⁄-
+      - include           : pop # 1 to allow searching and failing on =
+      # - include           : pop3  # ¹arg_untyped∨prop branch ²↑ 3 exit
+  “arg”⁄-un⁄-:            #✗⁴ continues with  non⁄- styled elements
+    - match               : (?={{node_sp_beg}})
+      pop                 : 1
+      push                : #✗⁴
+      - include           : node␠
+      - match             : '{{prop_eq}}'
+        fail              : ⸙1“arg∨prop”⁄-un⁄-
+      - match             : ''
+        pop               : 2 #✗²
+        push              : node_els   #✗³
+    - match               : '(?={{string_beg}})'
+      push                : #✗⁵
+      - include           : string-quoted-double-raw-consecutive🛑3
+      - include           : string-quoted-double-consecutive🛑3
+      - include           : strings⁄-
+      - match             : '{{prop_eq}}'
+        fail              : ⸙1“arg∨prop”⁄-un⁄-
+      - include           : pop # 1 to allow searching and failing on =
+      # - include           : pop3  # ¹arg_untyped∨prop branch ²↑ 3 exit
+
+  ## arg⁄-:                  #✗⁴
+  ##   - include             : type-value⁄-
+  ##   - include             : value⁄-
+  ##   - include             : value🛑
+
+  # value⁄-:                #✗⁴
+  #   - include             : keyword⁄-
+  #   - include             : string⁄-
+  #   - include             : number⁄-
+  value🛑⁄-:
+    - include             : ＃maybe-keyword🛑⁄-
+    - include             : val🛑
+    - include             : ch🛑pre_term
+    - include             : ch🛑pre-str
+
+#——— 2 Node Element: 3 Property
+  ⚿₌v⁄-⸙2:                #✗⁴
+    - meta_scope          : meta.property.kdl #✗⁴⚿₌v⁄–⸙
+    - include             : ＃non-keyword🛑
+    - include             : keyword🛑⁄-
+    - include             : ID_bare¬1st🛑⁄-
+    - include             : ⚿⁄-
+  ⚿⁄-:                    #✗⁴
+    - match               : '({{charID}}+)'
+      scope               : entity.other.attribute-name.kdl comment.line.slash-dash.kdl
+      pop                 : 1 # ↑⸙
+      push                :
+        - meta_scope      : meta.property.name.kdl meta.mapping.key.kdl #✗⁴
+        - include         : node␠
+        - include         : property₌⁄-
+        - include         : pop_pre-term
+
+  # “⚿”₌v⁄-⸙1:
+  #   - meta_scope          : meta.property.name.kdl meta.mapping.key.kdl entity.other.attribute-name.kdl comment.line.slash-dash.kdl
+  #   - include             : “⚿”⁄-
+  “⚿”⁄-:
+    - include             : strings⁄-
+    - include             : node␠
+    - include             : property₌⁄-
+  property₌⁄-:            #✗⁴
+    - match               : '(=)'
+      scope               : meta.property.separator.kdl meta.mapping.separator.kdl punctuation.separator.key-value.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+      push                : property-value⁄- # todo: set bugs to clear
+  property-value⁄-:       # ✗⁴
+
+    - meta_content_scope  : meta.property.value.kdl meta.mapping.value.kdl #✗⁴
+    - include             : comments #comments⁄-
+    - include             : node␠⁄-
+    - match               : (?=\()
+      pop                 : 2 # ⚿₌v⁄-⸙2 to reach ³ like arg_typed⁄-
+      push                : #✗³
+      - meta_scope        : meta.property.value.kdl meta.mapping.value.kdl #✗³prop⁄–_typ_val
+      - include           : type-value⁄-
+    - match               : (?!\() # required to apply proper context to value
+      set                 : #✗⁴
+      - meta_scope        : meta.property.value.kdl meta.mapping.value.kdl #✗⁴prop⁄–_val_untyp
+
+      - include           : value⁄-
+      - include           : str_id⁄-
+      - include           : value🛑
+    - include             : property🛑
+
+#——— Type-values
+  type-value⁄-:           #✗³
+    - match               : \(
+      scope               : punctuation.separator.annotation.begin.kdl comment.line.slash-dash.kdl #✗typearg⁄-
+      push                : #✗⁴
+      - meta_scope        : meta.annotation.kdl #✗⁴type-value⁄–
+      - meta_content_scope: entity.name.type.kdl comment.line.slash-dash.kdl
+      - match             : '(?<=\()({{u_sp}}*\))|(\))'
+        captures          :
+          1:                invalid.illegal.muted.kdl #punctuation.separator.annotation.end.kdl invalid.illegal.position.kdl
+          2:                punctuation.separator.annotation.end.kdl comment.line.slash-dash.kdl
+        pop               : 1 # remove ↑annotation
+        set               : # push bugs even with pop, still get meta_content
+        - include         : node␠
+        - include         : value⁄-
+        - include         : str_id⁄-
+        - include         : value🛑
+        - include         : any🛑s
+      - include           : node␠
+      - include           : type-name
+      - include           : type🛑
+
+  type-name⁄-:
+    - include             : keyword🛑⁄-
+    - match               : '(?={{string_beg}})'
+      push                : #✗⁵
+      # - meta_scope        : dbgtype-name⁄–✗⁵
+      - include           : strings-quoted-double-raw-consecutive🛑
+      - include           : strings-quoted-double-consecutive🛑
+      - include           : strings⁄-
+      - include           : pop_pre） # remove ↑
+      - include           : any🛑s
+    - include             : ID_bare_s🛑
+  # # type-content⁄-:
+  # #   - include             : keyword🛑⁄-
+  # #   - include             : string⁄-
+  # #   - include             : IDs_bare
+
+
+
+#——— Values - Keywords
+  boolean⁄-:
+    - match               : \#\b(true|false)\b
+      scope               : keyword.other.kdl constant.language.boolean.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+  nil⁄-:
+    - match               : '\#\b(null)\b'
+      scope               : keyword.other.kdl constant.language.null.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+  floatkw⁄-:
+    - match               : \#-?\b(inf)\b
+      scope               : keyword.other.kdl constant.language.float.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+    - match               : \#\b(nan)\b
+      scope               : keyword.other.kdl constant.language.float.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+
+  # before     sp begin
+  # after  = ) sp end (though can't detect line continuation, add that condition within line cont rule)
+  bool-partial⁄-:
+    - match               : '(?<={{pre_val}})\#(tr?u?|fa?l?s?)(?={{any_sp_t_beg}})'
+      scope               : comment.line.slash-dash.kdl
+      pop                 : 2
+  null-partial⁄-:
+    - match               : '(?<={{pre_val}})\#(nu?l?)(?={{any_sp_t_beg}})'
+      scope               : comment.line.slash-dash.kdl
+      pop                 : 2
+  floatkw-partial⁄-:
+    - match               : '(?<={{pre_val}})\#(-?in?)(?={{any_sp_t_beg}})'
+      scope               : comment.line.slash-dash.kdl
+      pop                 : 2
+    - match               : '(?<={{pre_val}})\#(n?a)(?={{any_sp_t_beg}})'
+      scope               : comment.line.slash-dash.kdl
+      pop                 : 2
+
+  bool-partial-ext🛑⁄-:
+    - match               : '(?<={{pre_val}})(\#)(tr?u?e?|fa?l?s?e?)({{charID_or_KW}}+)'
+      captures            :
+        1:                                               comment.line.slash-dash.kdl
+        2:                                               comment.line.slash-dash.kdl
+        3:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+  null-partial-ext🛑⁄-:
+    - match               : '(?<={{pre_val}})(\#)(nul?l?)({{charID_or_KW}}+)'
+      captures            :
+        1:                                               comment.line.slash-dash.kdl
+        2:                                               comment.line.slash-dash.kdl
+        3:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+  floatkw-partial-ext🛑⁄-:
+    - match               : '(?<={{pre_val}})(\#)(-?in?f?)({{charID_or_KW}}+)'
+      captures            :
+        1:                                               comment.line.slash-dash.kdl
+        2:                                               comment.line.slash-dash.kdl
+        3:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+    - match               : '(?<={{pre_val}})(\#)(na?n?)({{charID_or_KW}}+)'
+      captures            :
+        1:                                               comment.line.slash-dash.kdl
+        2:                                               comment.line.slash-dash.kdl
+        3:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+
+  ＃maybe-keyword🛑⁄-:
+    - match               : '(?=\#)'
+      push                : #✗⁵
+      # - meta_scope        : ＃maybe-keyword🛑⁄-✗⁵
+      - include           : keyword-partial-ext🛑⁄-
+      - match             : '(\#)?({{charID_or_KW}})({{charID_or_KW}}*)'
+        scope             : keyword.other.kdl
+        captures          :
+          1:                                                  comment.line.slash-dash.kdl
+          2:               invalid.illegal.position.kdl comment.line.slash-dash.kdl
+          3:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        pop                 : 2
+
+  boolean🛑⁄-:
+    - match               : '(\#)?((t)(rue)|(f)(alse))(?=[^{{charID}}])'
+      scope               : keyword.other.kdl constant.language.boolean.kdl
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        5:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        6:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+  null🛑⁄-:
+    - match               : '(\#)?((n)(ull))(?=[^{{charID}}])'
+      scope               : keyword.other.kdl constant.language.null.kdl
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+  floatkw🛑⁄-:
+    - match               : '(\#)?((-)?(i)(nf))(?=[^{{charID}}])'
+      scope               : keyword.other.kdl constant.language.float.kdl
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        5:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+    - match               : '(\#)?((n)(an))(?=[^{{charID}}])'
+      scope               : keyword.other.kdl constant.language.float.kdl
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+
+  keyword1str🛑pre␠；⁄-:    # to avoid red flashes, mark last char as illegal before ␠ or ; (rest muted)
+    - match               : '((tru)(e)|(fals)(e)|(nul)(l)|(-?in)(f)|(na)(n))(?={{u_sp}}|;)'
+      captures            :
+        # 1:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        2:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        3:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        5:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        6:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        7:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        8:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        9:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        10:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        11:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+  keyword1node🛑pre␠；⁄-:   # to avoid red flashes, mark last char as muted before ␠ or ; (rest node)
+    - match               : '((tru)(e)|(fals)(e)|(nul)(l)|(-?in)(f)|(na)(n))(?={{u_sp}}|;|})'
+      captures            :
+        # 1:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        2:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        3:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        4:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        5:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        6:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        7:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        8:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        9:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        10:                 entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        11:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                : #✗²
+      - include           : node-elements⁄-
+      - include           : S🛑s
+  keyword1str🛑pre␤⁄-:      # to avoid red flashes, mark last char as illegal before ␤ or ; (rest string)
+    - match               : '((tru)(e)|(fals)(e)|(nul)(l)|(-?in)(f)|(na)(n))(?={{newline}})'
+      captures            :
+        2:                  meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+        3:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        4:                  meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+        5:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        6:                  meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+        7:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        8:                  meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+        9:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        10:                 meta.string.kdl string.unquoted.kdl comment.line.slash-dash.kdl
+        11:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+  keyword1node🛑pre␤⁄-:     # to avoid red flashes, mark last char as illegal before ␤ or ; (rest node)
+    - match               : '((tru)(e)|(fals)(e)|(nul)(l)|(-?in)(f)|(na)(n))(?={{newline}})'
+      captures            :
+        2:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        3:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        4:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        5:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        6:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        7:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        8:                  entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        9:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+        10:                 entity.name.tag.node.kdl comment.line.slash-dash.kdl
+        11:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                : #✗²
+      - include           : node-elements⁄-
+      - include           : S🛑s
+
+
+#——— Values - Strings
+  string-quoted-double⁄-:
+    - match               : '(r?)(")'
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"'
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 3
+      - include           : char-escaped⁄-
+      - include           : ␤🛑¹s
+  string-quoted-double3⁄-:
+    - match               : '(r?)(""")({{nl_not_s}}?)({{nl_not_s}}*)'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.block.kdl comment.line.slash-dash.kdl
+      - include           : ch⎋“⁄-s
+      - include           : ch⎋¬“⁄-s
+      - include           : uni⎋⁄-s
+      - include           : de␠e”””⁄-⸮
+      - include           : char-esc-multi⁄-2
+      - match             : '({{u_sp}}*)(""")'
+        captures          :
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          2:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 3
+      - match             : '^(?={{u_sp}}*((\S[\s\S]*?[^\\])|([^\\\s]))""")'
+        push              :
+        - include         : de␠e_s
+        - match           : '(""")'
+          scope           : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          pop             : 4
+        - include         : S🛑¹”””⁄-p4
+      - match             : '(?={{u_sp}}*((\S[\s\S]*?[^\\])|([^\\\s]))""")'
+        push              :
+        - include         : de␠e_s
+        - match           : '(""")'
+          scope           : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          pop             : 4
+        - include         : S🛑¹”””⁄-p4
+  strings-quoted-double⁄-:
+    - match               : '(r?)(")'
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"'
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : char-escaped⁄-
+      - include           : ␤🛑¹s
+  strings-quoted-double3⁄-:
+    - match               : '(r?)(""")({{nl_not_s}}?)({{nl_not_s}}*)'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.block.kdl comment.line.slash-dash.kdl
+      - include           : ch⎋“⁄-s
+      - include           : ch⎋¬“⁄-s
+      - include           : uni⎋⁄-s
+      - include           : de␠e”””⁄-⸮
+      - include           : char-esc-multi⁄-
+      - match             : '({{u_sp}}*)(""")'
+        captures          :
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          2:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - match             : '^(?={{u_sp}}*((\S[\s\S]*?[^\\])|([^\\\s]))""")'
+        push              :
+        - include         : de␠e_s
+        - match           : '(""")'
+          scope           : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          pop             : 2
+        - include         : S🛑¹”””⁄-p2
+      - match             : '(?={{u_sp}}*((\S[\s\S]*?[^\\])|([^\\\s]))""")'
+        push              :
+        - include         : de␠e_s
+        - match           : '(""")'
+          scope           : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          pop             : 2
+        - include         : S🛑¹”””⁄-p2
+  strings-quoted-double⁄-_node-id:
+    - match               : '(r?)(")'
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : entity.name.tag.node.kdl meta.string.kdl string.quoted.double.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"'
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : char-escaped⁄-
+      - include           : ␤🛑¹s
+  strings-quoted-double3⁄-_node-id:
+    - match               : '(r?)(""")({{nl_not_s}}?)({{nl_not_s}}*)'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : entity.name.tag.node.kdl meta.string.kdl string.quoted.double.block.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - include           : char-esc-multi⁄-
+      - match             : '^(({{u_sp}}|((\\)({{u_sp}}|{{newline}})+))*)({{u_sp_not}}?)([\s\S]*?)(""")'
+      # - match             : '^((\s|\\\s+)*)([^\"]?)([^\"]*)(""")'
+        captures          : # will only highlight the last \, don't know how to fix
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          3:               constant.character.escape.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+          6:               invalid.illegal.position.kdl comment.line.slash-dash.kdl
+          7:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          8:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+  ch⎋“⁄-s:
+    - match               : '(\\)(")(?!""")'
+      captures            :
+        1:                 constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.kdl comment.line.slash-dash.kdl
+  ch⎋¬“⁄-s:
+    - match               : '(\\)([[{{esc_char_s}}]&&[^"]])'
+      captures            :
+        1:                 constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.kdl comment.line.slash-dash.kdl
+  ch⎋s:
+    - match               : '(\\)({{esc_char_s}})'
+      captures            :
+        1:                 constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.kdl comment.line.slash-dash.kdl
+  char-escaped⁄-:
+    - match               : '(\\)'
+      scope               : constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - match             : '({{esc_char_s}})'
+        captures          :
+          1:               constant.character.escape.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : char-esc-uni⁄-🛑
+      - include           : char-esc-uni⁄-
+      - include           : u␠␤s
+      - include           : any🛑
+  char-escaped⁄-1: # pops 1 extra
+    - match               : '(\\)'
+      scope               : constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - match             : '({{esc_char_s}})'
+        captures          :
+          1:               constant.character.escape.kdl comment.line.slash-dash.kdl
+        pop               : 2
+      - include           : char-esc-uni⁄-🛑2
+      - include           : char-esc-uni⁄-2
+      - include           : u␠␤s2
+      - include           : any🛑
+  char-esc-multi⁄-: # same as char-escaped⁄-, but error-pops on ending """ as it "eats" the ␤ that this ending requires
+    - match               : '(\\)'
+      scope               : constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - match             : '({{esc_char_s}})'
+        captures          :
+          1:               constant.character.escape.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : char-esc-uni⁄-🛑
+      - include           : char-esc-uni⁄-
+      - include           : u␠␤s🛑”””⁄-2
+      - include           : any🛑
+  char-esc-multi⁄-2: # same as char-escaped⁄-, but error-pops on ending """ as it "eats" the ␤ that this ending requires
+    - match               : '(\\)'
+      scope               : constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - match             : '({{esc_char_s}})'
+        captures          :
+          1:               constant.character.escape.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : char-esc-uni⁄-🛑
+      - include           : char-esc-uni⁄-
+      - include           : u␠␤s🛑”””⁄-4
+      - include           : any🛑
+  uni⎋⁄-s:
+    - match               : '(\\)(u)({)({{d_hex}}{1,6})(})'
+      captures            :
+        1:                 constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        3:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+        4:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        5:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+  char-esc-uni⁄-:
+    - match               : '(u)({)({{d_hex}}{1,6})(})'
+      captures            :
+        1:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+        3:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        4:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+  char-esc-uni⁄-2:
+    - match               : '(u)({)({{d_hex}}{1,6})(})'
+      captures            :
+        1:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        2:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+        3:                 constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+        4:                 constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+  char-esc-uni⁄-🛑:
+      - match             : '(u)({)({{codepoint_not_hex}})(})'
+        captures          :
+          1:               constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+          2:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+          3:               constant.character.escape.utf8.hex.kdl invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - match             : '(u)({)({{usv_not_hex}})(})'
+        captures          :
+          1:               constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+          2:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+          3:               constant.character.escape.utf8.hex.kdl invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+  char-esc-uni⁄-🛑2:
+      - match             : '(u)({)({{codepoint_not_hex}})(})'
+        captures          :
+          1:               constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+          2:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+          3:               constant.character.escape.utf8.hex.kdl invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+        pop               : 2
+      - match             : '(u)({)({{usv_not_hex}})(})'
+        captures          :
+          1:               constant.character.escape.utf8.hex.kdl comment.line.slash-dash.kdl
+          2:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.begin.kdl comment.line.slash-dash.kdl
+          3:               constant.character.escape.utf8.hex.kdl invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               constant.character.escape.utf8.hex.kdl punctuation.definition.usv.end.kdl comment.line.slash-dash.kdl
+        pop               : 2
+
+  string-quoted-double-raw⁄-:
+    - match               : '(r?)(#*)(")'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"\2' # ↑match (#*)
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 3
+      - include           : ␤🛑¹s
+  string-quoted-double3-raw⁄-:
+    - match               : '(r?)(#*)(""")({{nl_not_s}}?)' #({{nl_not_s}}*)
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        # 5:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.block.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '^({{u_sp}}*)({{u_sp_not}}?)([\s\S]*?)(""")(\2)' # ↑match (#*)
+      # - match             : '^(\s*)([^\"]?)([^\"]*)(""")'
+        captures          :
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.position.kdl comment.line.slash-dash.kdl
+          3:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          5:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 3
+      - match             : '([\S\s]?)([\S]*)(""")(\2)' # error pop
+        captures          :
+          1:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          3:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 3
+  strings-quoted-double-raw⁄-:
+    - match               : '(r?)(#*)(")'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"\2' # ↑match (#*)
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : ␤🛑¹s
+  strings-quoted-double3-raw⁄-:
+    - match               : '(r?)(#*)(""")({{nl_not_s}}?)' #({{nl_not_s}}*)
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        # 5:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : meta.string.kdl string.quoted.double.block.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '^({{u_sp}}*)({{u_sp_not}}?)([\s\S]*?)(""")(\2)' # ↑match (#*)
+      # - match             : '^(\s*)([^\"]?)([^\"]*)(""")'
+        captures          :
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.position.kdl comment.line.slash-dash.kdl
+          3:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          5:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - match             : '([\S\s]?)([\S]*)(""")(\2)' # error pop
+        captures          :
+          1:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          3:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+  strings-quoted-double-raw⁄-_node-id:
+    - match               : '(r?)(#*)(")'
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : entity.name.tag.node.kdl meta.string.kdl string.quoted.double.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '"\2' # ↑match (#*)
+        scope             : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - include           : ␤🛑¹s
+  strings-quoted-double3-raw⁄-_node-id:
+    - match               : '(r?)(#*)(""")({{nl_not_s}}?)' #({{nl_not_s}}*)
+      captures            :
+        1:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        3:                 punctuation.definition.string.begin.kdl comment.line.slash-dash.kdl
+        4:                 invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        5:                 invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      push                :
+      - meta_scope        : entity.name.tag.node.kdl meta.string.kdl string.quoted.double.block.raw.kdl
+      - meta_content_scope: comment.line.slash-dash.kdl
+      - match             : '^({{u_sp}}*)({{u_sp_not}}?)([\s\S]*?)(""")(\2)' # ↑match (#*)
+      # - match             : '^(\s*)([^\"]?)([^\"]*)(""")'
+        captures          :
+          1:               whitespace.dedent.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.position.kdl comment.line.slash-dash.kdl
+          3:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          5:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+      - match             : '([\S\s]?)([\S]*)(""")(\2)' # error pop
+        captures          :
+          1:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          2:               invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+          3:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+          4:               punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        pop               : 1
+
+  de␠e”””⁄-⸮:
+    - match               : '^(?={{u_sp}}*\\)'
+      branch_point        : ⸙de␠e”””⁄-⸮
+      branch              :
+        - de␠e_some⁄-⸙    # dedent spanning multiple lines ending with """ (clean, no \S errors highlighted)
+        - de␠e_none⁄-⸙      # a pop
+  de␠e_some⁄-⸙:
+    - meta_content_scope  : whitespace.dedent.kdl
+    - include             : u_sps
+    - include             : w␠⎋s⁄-
+    # - match               : '(?<!\\)(""")' # not needed since \ aren't allowed here?
+    #   fail                : ⸙de␠e”””⁄-⸮
+    - match               : '(""")'
+      scope               : punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+    - match               : '(?=\S)'
+      fail                : ⸙de␠e”””⁄-⸮
+  de␠e_none⁄-⸙:
+    - match               : ''
+      pop                 : 1
+
+#——— Values - Numbers
+  # int∨dec∨float⁄-:
+  #   - match               : '([+-])?([0-9])' # leading zeros are allowed
+  #     captures            :
+  #       1:                  keyword.operator.arithmetic.kdl comment.line.slash-dash.kdl
+  #       2:                  comment.line.slash-dash.kdl
+  #     branch_point        : ⸙int∨dec∨float⁄-
+  #     branch              :
+  #       - integer⁄-⸙
+  #       - decimal⁄-⸙
+  #       - float⁄-⸙
+  # fail⸙int∨dec∨float⁄-.:
+  #   - match               : '\.'
+  #     fail                : ⸙int∨dec∨float⁄-
+  # fail⸙int∨dec∨float⁄-ℯ:
+  #   - match               : '[eE]'
+  #     fail                : ⸙int∨dec∨float⁄-
+  # integer⁄-⸙:
+  #   - meta_scope          : constant.numeric.value.kdl constant.numeric.integer.kdl
+  #   - include             : fail⸙int∨dec∨float⁄-.
+  #   - include             : fail⸙int∨dec∨float⁄-ℯ
+  #   - include             : digit₁₀_⁄-
+  #   - include             : pop3⸙
+  decimal⁄-⸙:
+    - meta_scope          : constant.numeric.value.kdl constant.numeric.decimal.kdl
+    - include             : fail⸙int∨dec∨float⁄-ℯ
+    - include             : digit₁₀_⁄-
+    - match               : '(\.)(?={{newline}})'
+      # scope               : punctuation.separator.decimal.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+      push                :
+      - include           : pop3
+    - match               : '(\.)(?={{u_sp}}|;)'
+      scope               : invalid.illegal.muted.position.kdl
+      pop                 : 1
+      push                :
+      - include           : pop3
+    - match               : '(\.)'
+      scope               : punctuation.separator.decimal.kdl comment.line.slash-dash.kdl
+      push                :
+      - include           : fail⸙int∨dec∨float⁄-ℯ
+      - include           : ℤ⁄-s
+      - include           : pop4
+    - include             : pop3⸙
+  # float⁄-⸙:
+  #   - meta_scope          : constant.numeric.value.kdl constant.numeric.float.kdl constant.numeric.significand.kdl
+  #   - include             : digit₁₀_⁄-
+  #   - include             : float．⁄-
+  #   - include             : floatℯ⁄-partial
+  #   - include             : floatℯ⁄-
+  #   - include             : pop3⸙
+  float．⁄-:
+    - match               : '(\.)(?={{newline}})'
+      # scope               : punctuation.separator.decimal.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+      push                :
+      - include           : pop
+    - match               : '(\.)(?={{u_sp}}|;)'
+      scope               : invalid.illegal.muted.position.kdl
+      pop                 : 1
+      push                :
+      - include           : pop
+    - match               : '(\.)(?=[^0-9])'
+      scope               : invalid.illegal.muted.position.kdl
+    - match               : '(\.)'
+      scope               : punctuation.separator.decimal.kdl comment.line.slash-dash.kdl
+      push                :
+      - include           : digit₁₀_⁄-
+      - include           : pop
+  # floatℯ⁄-partial:
+  #   - match               : '([eE])([+-])?(?={{nl_s}})'
+  #     captures            :
+  #       1:                  punctuation.separator.exponent.kdl comment.line.slash-dash.kdl
+  #       2:                  keyword.operator.arithmetic.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - clear_scopes      : 1 # clear previous meta scope significand
+  #     - meta_scope        : constant.numeric.exponent.kdl
+  #     - include           : pop4
+  # floatℯ⁄-:
+  #   - match               : '([eE])([+-])?([0-9])'
+  #     captures            :
+  #       1:                  punctuation.separator.exponent.kdl comment.line.slash-dash.kdl
+  #       2:                  keyword.operator.arithmetic.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - clear_scopes      : 1 # clear previous meta scope significand
+  #     - meta_scope        : constant.numeric.exponent.kdl
+  #     - include           : digit₁₀_⁄-
+  #     - include           : pop4
+
+  # binary⁄-:
+  #   - match               : '(0b)(?=[0-1])'
+  #     scope               : constant.numeric.base.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - meta_scope        : constant.numeric.integer.binary.kdl
+  #     - meta_content_scope: constant.numeric.value.kdl
+  #     - include           : ℤ₂⁄-
+  # octal⁄-:
+  #   - match               : '(0o)(?=[0-7])'
+  #     scope               : constant.numeric.base.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - meta_scope        : constant.numeric.integer.octal.kdl
+  #     - meta_content_scope: constant.numeric.value.kdl
+  #     - include           : ℤ₈⁄-
+  # hexadecimal⁄-:
+  #   - match               : '(0x)(?=\h)'
+  #     scope               : constant.numeric.base.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - meta_scope        : constant.numeric.integer.hexadecimal.kdl
+  #     - meta_content_scope: constant.numeric.value.kdl
+  #     - include           : ℤ₁₆⁄-
+
+  # bin¦oct¦hex⁄-partial:
+  #   - include             : binary⁄-partial
+  #   - include             : octal⁄-partial
+  #   - include             : hexadecimal⁄-partial
+  # binary⁄-partial:
+  #   - match               : '(0b)(?={{nl_s}})'
+  #     scope               : constant.numeric.base.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - meta_scope        : constant.numeric.integer.binary.kdl
+  #     - include           : pop5
+  # octal⁄-partial:
+  #   - match               : '(0o)(?={{nl_s}})'
+  #     scope               : constant.numeric.base.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #     - meta_scope        : constant.numeric.integer.octal.kdl
+  #     - include           : pop5
+  hexadecimal⁄-partial:
+    - match               : '(0)(x)(?={{nl_s}})'
+      captures            :
+        1:                  constant.numeric.integer.hexadecimal.kdl constant.numeric.base.kdl comment.line.slash-dash.kdl
+        # 2:                  constant.numeric.integer.hexadecimal.kdl constant.numeric.base.kdl comment.line.slash-dash.kdl
+      push                :
+      - include           : pop5
+
+  # Values - Numbers (helpers) digit₁₀_
+  # can't match repeatable group in a regex, so repeat a single digit match
+  # ℤ⁄-:
+  #   - match               : '([0-9])'
+  #     scope               : comment.line.slash-dash.kdl
+  #     push                :
+  #     - include           : digit₁₀_⁄-
+  #     - include           : pop4
+  ℤ⁄-s:
+    - match               : '([0-9])'
+      scope               : comment.line.slash-dash.kdl
+      push                :
+      - include           : digit₁₀_⁄-
+      - include           : pop
+  # ℤ₂⁄-:
+  #   - match               : '([0-1])'
+  #     scope               : comment.line.slash-dash.kdl
+  #     push                :
+  #     - include           : digit₂_⁄-
+  #     - include           : pop4
+  # ℤ₈⁄-:
+  #   - match               : '([0-7])'
+  #     scope               : comment.line.slash-dash.kdl
+  #     push                :
+  #     - include           : digit₈_⁄-
+  #     - include           : pop4
+  # ℤ₁₆⁄-:
+  #   - match               : '(\h)'
+  #     scope               : comment.line.slash-dash.kdl
+  #     push                :
+  #     - include           : digit₁₆_⁄-
+  #     - include           : pop4
+  # digit₁₀_⁄-:
+  #   - match               : '(_)|([0-9])'
+  #     captures            :
+  #       1:                  punctuation.separator.number.kdl comment.line.slash-dash.kdl
+  #       2:                  comment.line.slash-dash.kdl
+  # digit₂_⁄-:
+  #   - match               : '(_)|([0-1])'
+  #     captures            :
+  #       1:                  punctuation.separator.number.kdl comment.line.slash-dash.kdl
+  #       2:                  comment.line.slash-dash.kdl
+  # digit₈_⁄-:
+  #   - match               : '(_)|([0-7])'
+  #     captures            :
+  #       1:                  punctuation.separator.number.kdl comment.line.slash-dash.kdl
+  #       2:                  comment.line.slash-dash.kdl
+  # digit₁₆_⁄-:
+  #   - match               : '(_)|([0-9a-fA-F])'
+  #     captures            :
+  #       1:                  punctuation.separator.number.kdl comment.line.slash-dash.kdl
+  #       2:                  comment.line.slash-dash.kdl
+
+
+#——— 2 Node Element: 4 Child
+  node_children_s⁄-⸙3:    #✗⁴⸙  Sequence of /-{children} blocks, fails if arg∨prop detected; Handle /- directly since /-{ch} must be after arg∨prop (so we can't include both at the same level and we can't pop an extra level up). Also /-{ch} can be repeated while {ch} can't
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴node_children_s⁄-⸙3
+    - match               : '({{c_slashdash}})' # repeatable /-{ch}, pop up to ✗⁴
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl
+      # pop                 : 1
+      # set                 :
+      push                : #✗5
+      - include           : l_␠s
+      - include           : child_block_on_follow_pop2⁄-
+      - match             : '\S'
+        fail              : ⸙3node_ch∨argprop⁄-
+      # - include           : S🛑s
+      # - include           : pop⸙ #✗4=@start, 🗘
+    - include             : child_block3
+    # - match               : ''
+      # fail                : ⸙3node_ch∨argprop⁄-
+    - include             : pop⸙
+
+  node_children⁄-s:        #✗⁴ sequence of /-{ch} blocks after {ch}, so nothing else allowed
+    - meta_scope          : meta.argument.value.kdl meta.mapping.value.kdl #✗⁴node_children⁄-s
+    - match               : '({{c_slashdash}})' # repeatable /-{ch}, pop up to ✗⁴
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl
+      push                : #✗5
+      - include           : linesp
+      - include           : child_block⁄- #✗4=@start, 🗘
+      - include           : S🛑s
+    - match               : '([^}])([^}]*)' # error on } err {
+      captures            :
+        1:                  invalid.illegal.position.kdl
+        2:                  invalid.illegal.muted.position.kdl
+
+  # child_block⁄-:
+  #   - match               : '{'
+  #     scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+  #     push                : child_block-body⁄-
+  child_block3⁄-:
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block3-body⁄-
+  child_block4⁄-:
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block4-body⁄-
+  child_block1⁄-:
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block1-body⁄-
+  child_block_on_follow_pop2⁄-: #✗⁵
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block_on_follow_pop2-body⁄- #✗⁶
+  child_block6⁄-:
+    - match               : '{'
+      scope               : punctuation.section.mapping.begin.kdl comment.line.slash-dash.kdl
+      push                : child_block6-body⁄-
+  child_block-body⁄-:
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝ch2t3⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+  child_block3-body⁄-:
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝ch1t3⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+  child_block4-body⁄-:
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝ch1t4⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+  child_block1-body⁄-:
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝ch0t2⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+    # - include             : pop2
+  child_block_on_follow_pop2-body⁄-: #✗⁶
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝ch1t5nofolpop1⸮⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+    # - include             : pop2
+  child_block6-body⁄-:
+    - meta_scope          : meta.block.child.kdl
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ｝2t4⁄-
+    - match               : '(?=\S)'
+      push                : nodes⁄-
+
+
+#——— 2 Node Element: 5 End
+  # node_terminator⁄-:
+  #   - include             : comment_line⁄-
+  #   - include             : ␤
+  #   - include             : eof
+  #   # - include             : pop｝
+  #   - match               : ;
+  #     scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+  #     pop                 : 1
+  #   - include             : ｝🛑
+  # node_terminator2⁄-:
+  #   - include             : comment_line2_term⁄-
+  #   - include             : ␤term2
+  #   - include             : eof2
+  #   - match               : ;
+  #     scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+  #     pop                 : 2
+  #   - include             : ｝🛑2
+  node_end5⁄-:
+    - include             : comment_line5_term⁄-
+    - include             : ␤term5⁄-
+    - include             : eof5
+    - match               : ;
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗node_end5⁄-
+      pop                 : 5
+  node_end4⁄-:
+    - include             : comment_line4_term⁄-
+    - include             : ␤term4⁄-
+    - include             : eof4
+    - match               : ;
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗node_end4⁄-
+      pop                 : 4
+  node_end3⁄-:
+    - include             : comment_line3_term⁄-
+    - include             : ␤term3⁄-
+    - include             : eof3
+    - match               : ;
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗node_end3⁄-
+      pop                 : 3
+  node_end2⁄-:
+    - include             : comment_line2_term⁄-
+    - include             : ␤term2⁄-
+    - include             : eof2
+    - match               : ;
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗node_end2⁄-
+      pop                 : 2
+  node_end⁄-:
+    - include             : comment_line_term⁄-
+    - include             : ␤term⁄-
+    - include             : eof
+    - match               : ;
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+  node_terminator3⁄-:
+    - include             : node_end3⁄-
+    - include             : ｝🛑3
+  nodech_terminator5⸮⁄-:
+    - include             : node_end5⁄-
+    - include             : ｝5
+    - include             : ｝🛑5
+  nodech_terminator4⸮⁄-:
+    - include             : node_end4⁄-
+    - include             : ｝4
+    - include             : ｝🛑4
+  nodech_terminator3⸮⁄-:
+    - include             : node_end3⁄-
+    - include             : ｝3
+    - include             : ｝🛑3
+  nodech_terminator2⸮⁄-:
+    - include             : node_end2⁄-
+    - include             : ｝2
+    - include             : ｝🛑2
+  nodech_terminator⸮⁄-:
+    - include             : node_end⁄-
+    - include             : ｝
+    - include             : ｝🛑
+  # node_terminator4⁄-:
+  #   - include             : comment_line4_term⁄-
+  #   - include             : ␤term4
+  #   - include             : eof4
+  #   - match               : ;
+  #     scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+  #     pop                 : 4
+  #   - include             : ｝🛑4
+
+  ｝1t3⁄-:
+    - match               : '}'
+      scope               : punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+      push                :
+      - include           : wss
+      - include           : node_terminator3⁄-
+      - include           : S🛑¹pre␤
+  ｝0t2⁄-:
+    - match               : '}'
+      scope               : punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 1 # reset meta child scope
+      push                :
+      - include           : wss
+      - include           : node_terminator2⁄-
+      - include           : S🛑¹pre␤
+  ｝ch1t5nofolpop1⸮⁄-: #✗⁶
+    - match               : '}'
+      scope               : meta.block.child.kdl punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 1 # replacing this with term4 doesn't reset meta.block.child.kdl after }, so reset it here
+      push                : #✗⁶
+      - include           : node␠
+      - include           : nodech_terminator5⸮⁄-
+      - match             : '(?=/-|{)'
+        pop               : 2
+      - include           : S🛑¹pre_ws
+  ｝ch0t2⁄-: # allows /-{ch} blocks to continue after the ending
+    - match               : '}'
+      scope               : meta.block.child.kdl punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 1
+      push                :
+      - include           : wss
+      - include           : node_end2⁄-
+      - include           : node_children⁄-s
+      - include           : pop2
+  ｝ch1t3⁄-:
+    - match               : '}'
+      scope               : meta.block.child.kdl punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 2
+      push                :
+      - include           : wss
+      - include           : node_end3⁄-
+      - include           : node_children⁄-s
+      - include           : pop3
+  ｝ch1t4⁄-:
+    - match               : '}'
+      scope               : meta.block.child.kdl punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 3
+      push                :
+      - include           : wss
+      - include           : node_end4⁄-
+      - include           : node_children⁄-s
+      - include           : pop4
+  ｝2t3⁄-:
+    - match               : '}'
+      scope               : punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 3
+      push                :
+      - include           : wss
+      - include           : node_terminator3⁄-
+      - include           : S🛑¹pre␤
+  ｝ch2t3⁄-:
+    - match               : '}'
+      scope               : meta.block.child.kdl punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 3
+      push                :
+      - include           : wss
+      - include           : node_end3
+      - include           : node_children⁄-s
+      - include           : pop3
+  ｝2t4⁄-:
+    - match               : '}'
+      scope               : punctuation.section.mapping.end.kdl comment.line.slash-dash.kdl
+      pop                 : 3
+      push                :
+      - include           : wss
+      - include           : node_terminator4⁄-
+      - include           : S🛑¹pre␤
+
+  # line_continuation⁄-:
+  #   - match               : \\
+  #     scope               : punctuation.separator.continuation.line.kdl comment.line.slash-dash.kdl #✗lc⁄–
+  #     push                : line_continuation⁄-line1
+  # line_continuation⁄-line1:
+  #   - include             : wss                         # ≝ ... ws*
+  #   - include             : comment_line_no␤           # ≝ ... single-line-comment (without newline, so ↓ captures)
+  #   - match               : '({{nl_s}})'                # ≝ ... newline
+  #     set                 : line_continuation⁄-line_next
+  #   - include             : S🛑s
+  line_continuation⁄-line_next:
+    - include             : wss
+    - include             : comment_line_no␤
+    - include             : ␤
+    # - match               : \\                          # disallows repeated
+    #   scope               : punctuation.separator.continuation.line.kdl invalid.illegal.position.kdl comment.line.slash-dash.kdl
+    - include             : else-pop
+
+
+#——— Comments
+  # comment_line⁄-:
+  #   - match               : //
+  #     scope               : punctuation.definition.comment.begin.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #       - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+  #       - match           : $({{newline}})?
+  #         pop             : 2
+  #         captures        :
+  #           1:              punctuation.definition.comment.end.kdl comment.line.slash-dash.kdl
+  comment_line_term⁄-:
+    - match               : //
+      scope               : punctuation.definition.comment.begin.kdl punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+      push                :
+        - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+        - match           : $({{newline}})?
+          pop             : 2
+          captures        :
+            1:              punctuation.definition.comment.end.kdl comment.line.slash-dash.kdl
+  comment_line2_term⁄-:
+    - match               : //
+      scope               : punctuation.definition.comment.begin.kdl punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+      push                :
+        - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+        - match           : $({{newline}})?
+          pop             : 3
+          captures        :
+            1:              punctuation.definition.comment.end.kdl comment.line.slash-dash.kdl
+  # comment_line3_term⁄-:
+  #   - match               : //
+  #     scope               : punctuation.definition.comment.begin.kdl punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #       - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+  #       - match           : $({{newline}})?
+  #         pop             : 4
+  #         captures        :
+  #           1:              punctuation.definition.comment.end.kdl punctuation.terminator.node.kdl comment.line.slash-dash.kdl
+  # comment_line4_term⁄-:
+  #   - match               : //
+  #     scope               : punctuation.definition.comment.begin.kdl comment.line.slash-dash.kdl
+  #     push                :
+  #       - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+  #       - match           : $({{newline}})?
+  #         pop             : 5
+  #         captures        :
+  #           1:              punctuation.definition.comment.end.kdl comment.line.slash-dash.kdl
+  comment_line5_term⁄-:
+    - match               : //
+      scope               : punctuation.definition.comment.begin.kdl comment.line.slash-dash.kdl
+      push                :
+        - meta_scope      : comment.line.double-slash.kdl comment.line.slash-dash.kdl
+        - match           : $({{newline}})?
+          pop             : 6
+          captures        :
+            1:              punctuation.definition.comment.end.kdl comment.line.slash-dash.kdl
+  ⁄-🛑:
+    - match               : '({{c_slashdash}})'
+      scope               : comment.line.slash-dash.kdl punctuation.definition.comment.begin.kdl invalid.illegal.position.kdl
+
+
+# Primitives, with some ~matching KDL Spec elements
+  linesp⁄-:
+    - include             : ␤
+    - include             : node␠
+    - include             : comment_line⁄- #todo: bugs with } on a line after //
+    # - include             : comment_line_no␤
+  w␠⎋s⁄-:
+    - match               : '(\\)(?={{uspnl}})'
+      scope               : constant.character.escape.kdl punctuation.definition.escape.begin.kdl comment.line.slash-dash.kdl
+      push                :
+      - include           : u␠␤s⁄-
+      - include           : any🛑
+  u␠␤s⁄-:   # Regular and line breaking whitespace
+    - match               : '({{uspnl}})'
+      scope               : whitespace.escape.kdl comment.line.slash-dash.kdl
+      push                : # to "glue" contiguous spaces together with the same scope
+      - match             : '({{uspnl}})'
+        scope             : whitespace.escape.kdl comment.line.slash-dash.kdl
+      - include           : else-pop2
+  ␤term⁄-:
+    - match               : '{{newline}}'
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗␤1
+      pop                 : 1
+  ␤term2⁄-:
+    - match               : '{{newline}}'
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗␤2
+      pop                 : 2
+  ␤term3⁄-:
+    - match               : '{{newline}}'
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗␤3
+      pop                 : 3
+  ␤term4⁄-:
+    - match               : '{{newline}}'
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗␤4
+      pop                 : 4
+  ␤term5⁄-:
+    - match               : '{{newline}}'
+      scope               : punctuation.terminator.node.kdl comment.line.slash-dash.kdl #✗␤5
+      pop                 : 5
+
+
+# Various helpers
+  char🆔¬⁄-:
+    - match               : '{{charID_not}}'
+      scope               : invalid.illegal.kdl comment.line.slash-dash.kdl #✗chID
+  ID_bare¬1st🛑⁄-:
+    # - match               : '({{charID_not1st}})'
+    - match               : '(?<!=){{charID_not1st}}' # K=V lookbehind prevents matching V after K fails
+      captures            :
+        1:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2:                  invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        3:                  invalid.illegal.muted.position.kdl comment.line.slash-dash.kdl
+      # pop                 : 1 # alternative without lookbehind, but this resets = to node, so worse?
+
+  S🛑¹”””⁄-p2:            # pop 2 before """, color last char pre quotes as error, not full text
+  - match                 : '(\S)'
+    # scope                 : invalid.illegal.position.kdl #✗S🛑¹”””⁄-p2
+    push                  :
+    - match               : '(\S?)(")("")'
+      captures            :
+        1                 : invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2                 : invalid.illegal.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        3                 : invalid.illegal.muted.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      pop                 : 3
+    # - include             : S🛑s_mute
+  S🛑¹”””⁄-p4:            # pop 4 before """
+  - match                 : '(\S)'
+    # scope                 : invalid.illegal.muted.position.kdl #✗S🛑¹”””⁄-p
+    push                  :
+    - match               : '(\S?)(")("")'
+      captures            :
+        1                 : invalid.illegal.position.kdl comment.line.slash-dash.kdl
+        2                 : invalid.illegal.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+        3                 : invalid.illegal.muted.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      pop                 : 5
+    # - include             : S🛑s_mute
+
+  u␠␤s🛑”””⁄-2:   # errors on closing multi-line """
+    - match               : '({{uspnl}})'
+      scope               : whitespace.escape.kdl comment.line.slash-dash.kdl
+      push                : # to "glue" contiguous spaces together with the same scope
+      - match             : '({{uspnl}})'
+        scope             : whitespace.escape.kdl comment.line.slash-dash.kdl
+      # - match             : '(")("")'
+      #   captures          :
+      #     1:               invalid.illegal.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      #     2:               invalid.illegal.muted.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      #   pop               : 3
+      - include           : else-pop2
+  u␠␤s🛑”””⁄-4:
+    - match               : '({{uspnl}})'
+      scope               : whitespace.escape.kdl comment.line.slash-dash.kdl
+      push                : # to "glue" contiguous spaces together with the same scope
+      - match             : '({{uspnl}})'
+        scope             : whitespace.escape.kdl comment.line.slash-dash.kdl
+      # - match             : '(")("")'
+      #   captures          :
+      #     1:               invalid.illegal.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      #     2:               invalid.illegal.muted.position.kdl punctuation.definition.string.end.kdl comment.line.slash-dash.kdl
+      #   pop               : 5
+      - include           : else-pop2

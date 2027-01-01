@@ -1,0 +1,296 @@
+%YAML 1.2
+---
+name: Slint
+comment: Slint UI
+file_extensions:
+  - slint
+scope: source.slint
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: numbers
+    - include: keywords
+    - include: special_identifiers
+    - include: types
+    - include: constants
+    - include: macros
+    - include: builtins
+    - include: user_components
+    - include: handler_names
+    - include: property_names
+    - include: member_access
+    - include: function_calls
+    - include: operators
+    - include: punctuation
+
+  comments:
+    - match: //.*$
+      scope: comment.line.double-slash.slint
+    - match: /\*
+      scope: punctuation.definition.comment.begin.slint
+      push: block_comment
+
+  block_comment:
+    - meta_scope: comment.block.slint
+    - match: \*/
+      scope: punctuation.definition.comment.end.slint
+      pop: true
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.slint
+      push:
+        - meta_scope: string.quoted.double.slint
+        - match: '"'
+          scope: punctuation.definition.string.end.slint
+          pop: true
+        - match: '\\u\{[0-9a-fA-F]+\}'
+          scope: constant.character.escape.unicode.slint
+        - match: '\\[ntr"\\]'
+          scope: constant.character.escape.slint
+        - match: '\\\{'
+          scope: punctuation.section.interpolation.begin.slint
+          push: string_interp
+
+  string_interp:
+    - meta_scope: meta.interpolation.slint
+    - match: '\}'
+      scope: punctuation.section.interpolation.end.slint
+      pop: true
+    - include: main
+
+  numbers:
+    - match: '#[0-9a-fA-F]{8}\b'
+      scope: constant.other.color.rgba.slint
+    - match: '#[0-9a-fA-F]{6}\b'
+      scope: constant.other.color.rgb.slint
+    - match: '#[0-9a-fA-F]{3,4}\b'
+      scope: constant.other.color.rgb.slint
+    - match: '\b([0-9]+(\.[0-9]+)?)(px|phx|pt|mm|cm|in|deg|rad|turn|ms|s|%|rem)(?![a-zA-Z0-9_-])'
+      captures:
+        1: constant.numeric.slint
+        3: keyword.other.unit.slint
+    - match: '\b[0-9]+(\.[0-9]+)?\b'
+      scope: constant.numeric.slint
+
+  keywords:
+    - match: '\b(component)\b'
+      scope: storage.type.slint
+      push: component_header
+    - match: '\b(property)\s*(<)'
+      captures:
+        1: storage.type.slint
+        2: punctuation.definition.generic.begin.slint
+      push: property_decl
+    - match: '\b(pure)\s+(function)\b'
+      captures:
+        1: storage.modifier.slint
+        2: storage.type.slint
+      push: function_decl
+    - match: '\b(function)\b'
+      scope: storage.type.slint
+      push: function_decl
+    - match: '\b(callback)\b'
+      scope: storage.type.slint
+      push: callback_decl
+    - match: '\b(global|struct|enum)\b'
+      scope: storage.type.slint
+    - match: '\binherits\b'
+      scope: keyword.control.inheritance.slint
+    - match: '\b(in-out|in|out|private)\b'
+      scope: storage.modifier.slint
+    - match: '\b(import|export|from|as)\b'
+      scope: keyword.control.import.slint
+    - match: '\b(if|else|for|return|let)\b'
+      scope: keyword.control.slint
+    - match: '\b(animate|states|transitions|when|init|changed)\b'
+      scope: keyword.control.slint
+
+  component_header:
+    - match: '\b([A-Z][a-zA-Z0-9_-]*)\b'
+      scope: entity.name.type.slint
+      set: component_header_after_name
+
+  component_header_after_name:
+    - match: '\b(inherits)\s+([A-Z][a-zA-Z0-9_-]*)'
+      captures:
+        1: keyword.control.inheritance.slint
+        2: entity.other.inherited-class.slint
+      pop: true
+    - match: '(?=\{)'
+      pop: true
+    - match: ':='
+      scope: keyword.operator.assignment.slint
+      pop: true
+    - include: comments
+
+  property_decl:
+    - match: '>'
+      scope: punctuation.definition.generic.end.slint
+      pop: true
+    - include: types
+    - match: '\['
+      scope: punctuation.section.brackets.begin.slint
+    - match: '\]'
+      scope: punctuation.section.brackets.end.slint
+    - match: '\b([A-Z][a-zA-Z0-9_-]*)\b'
+      scope: entity.name.type.slint
+    - match: '[a-zA-Z_][a-zA-Z0-9_-]*'
+      scope: support.type.slint
+    - match: ','
+      scope: punctuation.separator.comma.slint
+
+  callback_decl:
+    - match: '[a-zA-Z_][a-zA-Z0-9_-]*'
+      scope: entity.name.function.slint
+      set: callback_decl_after_name
+
+  callback_decl_after_name:
+    - match: '(?=\()'
+      pop: true
+    - match: ';'
+      scope: punctuation.terminator.statement.slint
+      pop: true
+    - match: '<=>'
+      scope: keyword.operator.assignment.slint
+      pop: true
+    - match: '->'
+      scope: storage.type.function.arrow.slint
+    - include: types
+    - include: comments
+
+  function_decl:
+    - match: '[a-zA-Z_][a-zA-Z0-9_-]*'
+      scope: entity.name.function.slint
+      set: function_decl_after_name
+
+  function_decl_after_name:
+    - match: '(?=\(|\{)'
+      pop: true
+    - match: ';'
+      scope: punctuation.terminator.statement.slint
+      pop: true
+    - match: '->'
+      scope: storage.type.function.arrow.slint
+    - include: types
+    - include: comments
+
+  property_names:
+    - match: '([a-zA-Z_][a-zA-Z0-9_-]*)\s*(?=:|<=>)'
+      scope: variable.other.member.slint
+
+  user_components:
+    - match: '\b([A-Z][a-zA-Z0-9_-]*)\s*(?=\{)'
+      scope: entity.name.tag.slint
+
+  types:
+    - match: '\b(int|float|bool|string|styled-text|color|brush|image|length|physical-length|duration|angle|percent|relative-font-size|easing|keys)\b'
+      scope: support.type.slint
+
+  constants:
+    - match: '\b(true|false)\b'
+      scope: constant.language.boolean.slint
+    - match: '\b(linear|ease-in-out|ease-in|ease-out|ease|cubic-bezier)\b'
+      scope: constant.language.slint
+
+  builtins:
+    # Built-in elements
+    - match: '\b(Window|Rectangle|Text|Image|TouchArea|FocusScope|Path|Flickable|Clip|VerticalLayout|HorizontalLayout|GridLayout|Dialog|PopupWindow|ContextMenu|Menu|MenuItem|TextInput)\b'
+      scope: support.class.builtin.slint
+    # Standard widgets (std-widgets)
+    - match: '\b(Button|StandardButton|CheckBox|Switch|LineEdit|TextEdit|ComboBox|Slider|SpinBox|ScrollView|ListView|StandardListView|StandardTableView|ProgressIndicator|Spinner|TabWidget|GroupBox|GridBox|HorizontalBox|VerticalBox|AboutSlint|DatePickerPopup|TimePickerPopup|Palette|StyleMetrics)\b'
+      scope: support.class.widget.slint
+    # Globals (must come before generic identifier matches)
+    - match: '\b(Math|Colors|Key)\b'
+      scope: support.constant.slint
+    # Built-in free functions
+    - match: '\b(debug|animation-tick)\b(?=\s*\()'
+      scope: support.function.slint
+    # Math functions also available globally (without Math. prefix)
+    - match: '\b(abs|acos|asin|atan|atan2|ceil|clamp|cos|exp|floor|ln|log|max|min|mod|pow|round|sign|sin|sqrt|tan)\b(?=\s*\()'
+      scope: support.function.slint
+    # Color constructor functions
+    - match: '\b(rgb|rgba|hsv|oklch)\b(?=\s*\()'
+      scope: support.function.slint
+
+  special_identifiers:
+    - match: '\b(root|self|parent)\b'
+      scope: variable.language.slint
+
+  handler_names:
+    # name followed by (params) =>
+    - match: '([a-zA-Z_][a-zA-Z0-9_-]*)(?=\s*\([^()]*\)\s*=>)'
+      scope: entity.name.function.slint
+    # name followed by =>
+    - match: '([a-zA-Z_][a-zA-Z0-9_-]*)\s*(?==>)'
+      scope: entity.name.function.slint
+
+  member_access:
+    - match: '(\.)([a-zA-Z_][a-zA-Z0-9_-]*)'
+      captures:
+        1: punctuation.accessor.slint
+        2: variable.other.member.slint
+
+  function_calls:
+    - match: '([a-zA-Z_][a-zA-Z0-9_-]*)\s*(?=\()'
+      scope: variable.function.slint
+
+  operators:
+    - match: '<=>'
+      scope: keyword.operator.assignment.slint
+    - match: ':='
+      scope: keyword.operator.assignment.slint
+    - match: '=>'
+      scope: storage.type.function.arrow.slint
+    - match: '->'
+      scope: storage.type.function.arrow.slint
+    - match: '==|!=|<=|>=|<|>'
+      scope: keyword.operator.comparison.slint
+    - match: '\+=|-=|\*=|/='
+      scope: keyword.operator.assignment.slint
+    - match: '='
+      scope: keyword.operator.assignment.slint
+    - match: '&&|\|\||!'
+      scope: keyword.operator.logical.slint
+    - match: '\+|-|\*|/|%'
+      scope: keyword.operator.arithmetic.slint
+    - match: '\?'
+      scope: keyword.operator.ternary.slint
+
+  punctuation:
+    - match: ':'
+      scope: punctuation.separator.key-value.slint
+    - match: ';'
+      scope: punctuation.terminator.statement.slint
+    - match: ','
+      scope: punctuation.separator.comma.slint
+    - match: '\.'
+      scope: punctuation.accessor.slint
+    - match: '\{|\}'
+      scope: punctuation.section.block.slint
+    - match: '\(|\)'
+      scope: punctuation.section.parens.slint
+    - match: '\[|\]'
+      scope: punctuation.section.brackets.slint
+
+  macros:
+    - match: '(@(?:image-url|linear-gradient|radial-gradient|conic-gradient|tr))\s*(\()'
+      captures:
+        1: support.function.macro.slint
+        2: punctuation.section.parens.begin.slint
+      push: macro_call
+
+  macro_call:
+    - match: '\)'
+      scope: punctuation.section.parens.end.slint
+      pop: true
+    - include: strings
+    - include: numbers
+    - include: constants
+    - include: builtins
+    - include: operators
+    - match: ','
+      scope: punctuation.separator.comma.slint
+    - match: '[a-zA-Z_][a-zA-Z0-9_-]*'
+      scope: variable.parameter.slint
