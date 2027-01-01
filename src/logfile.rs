@@ -1,5 +1,5 @@
 //! `murci.log` in the user folder: what the editor said and what went wrong,
-//! of this run and the ones before it, what nobody is told too.
+//! of this run alone, what nobody is told too.
 //!
 //! It is followed as any file of the user folder is, so nothing that a write to
 //! it causes may be written in it.
@@ -8,7 +8,7 @@
 //! thing written where it happens: nothing runs after it.
 
 use std::fmt::Display;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,10 +19,9 @@ use crossbeam_channel::{Receiver, Sender};
 use crate::state::progress::spoken;
 
 pub const NAME: &str = "murci.log";
-/// What was in it before it was too long to go on with.
-const BEFORE: &str = "murci.old.log";
-/// How long it may be before another is begun.
+/// How long it may be, and how much of its end is left once it is longer.
 const ENOUGH: u64 = 4 * 1024 * 1024;
+const LATEST: u64 = 1024 * 1024;
 /// How long lines are gathered for: what is said comes in bursts, and each
 /// write is news to whoever follows the folder.
 const GATHER: Duration = Duration::from_millis(250);
@@ -52,10 +51,24 @@ fn opened(log: &Path) -> std::io::Result<std::fs::File> {
     if let Some(folder) = log.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    if std::fs::metadata(log).is_ok_and(|meta| meta.len() > ENOUGH) {
-        std::fs::rename(log, log.with_file_name(BEFORE))?;
-    }
     std::fs::OpenOptions::new().create(true).append(true).open(log)
+}
+
+/// Add to the file, which keeps only its latest lines once it is too long. In
+/// place: what this process prints goes on ending in it.
+fn write(log: &Path, text: &str) -> std::io::Result<()> {
+    opened(log)?.write_all(text.as_bytes())?;
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(log)?;
+    if file.metadata()?.len() <= ENOUGH {
+        return Ok(());
+    }
+    let mut latest = Vec::new();
+    file.seek(SeekFrom::End(-(LATEST as i64)))?;
+    file.read_to_end(&mut latest)?;
+    let whole = latest.iter().position(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    file.set_len(0)?;
+    file.rewind()?;
+    file.write_all(&latest[whole..])
 }
 
 /// Begin to write: this process is the editor.
@@ -135,6 +148,10 @@ pub fn flush() {
 }
 
 fn keep(rx: &Receiver<Message>, log: &Path) {
+    // What the runs before this one said is not kept.
+    if let Err(why) = opened(log).and_then(|_| std::fs::File::create(log)) {
+        eprintln!("{}: {why}", log.display());
+    }
     let zone = jiff::tz::TimeZone::system();
     let mut lines = Lines::default();
     while let Ok(first) = rx.recv() {
@@ -156,7 +173,7 @@ fn keep(rx: &Receiver<Message>, log: &Path) {
             };
         }
         // Nowhere to write is nowhere to say so but there.
-        if let Err(why) = opened(log).and_then(|mut file| file.write_all(text.as_bytes())) {
+        if let Err(why) = write(log, &text) {
             eprintln!("{}: {why}", log.display());
         }
         for done in asking {
@@ -239,7 +256,7 @@ fn on_panic(log: PathBuf) {
         let at = jiff::tz::TimeZone::system().to_datetime(jiff::Timestamp::now()).strftime("%Y-%m-%d %H:%M:%S%.3f").to_string();
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let text = format!("{at}  Murci ends, in its thread {thread}: {panic}\n{}\n", std::backtrace::Backtrace::force_capture());
-        if let Err(why) = opened(&log).and_then(|mut file| file.write_all(text.as_bytes())) {
+        if let Err(why) = write(&log, &text) {
             eprintln!("{}: {why}", log.display());
         }
         if !IS_PRINTED_ON.load(Ordering::Relaxed) {
@@ -288,27 +305,32 @@ mod tests {
         assert_eq!(text, format!("{day}             saved\n{blank}the last line, 2 more times\n{day}       30 s  Pull: done\n{day}             one\n{blank}two\n"));
     }
 
-    /// Another run goes on where the last ended, until it is long; then that is
-    /// kept beside it.
+    /// A run begins it empty, and one that says too much leaves its latest lines
+    /// in it, whole, and no other file.
     #[test]
-    fn a_log_goes_on_and_begins_again_when_long() {
-        let folder = crate::testing::temp_path("logfile");
-        let log = folder.join("user").join(NAME);
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let to = log.clone();
-        let writer = std::thread::spawn(move || keep(&rx, &to));
-        for n in 0..2 {
-            let (done, is_done) = crossbeam_channel::bounded(1);
-            tx.send(Message::Line { at: jiff::Timestamp::now(), took: None, said: format!("line {n}") }).expect("it listens");
-            tx.send(Message::Flush(done)).expect("it listens");
-            is_done.recv_timeout(Duration::from_secs(10)).expect("it is written");
-            assert_eq!(std::fs::read_to_string(&log).expect("a log").lines().count(), n + 1);
+    fn a_log_is_of_one_run_and_keeps_its_latest_lines() {
+        let folder = crate::testing::temp_path("logfile").join("user");
+        let log = folder.join(NAME);
+        for _ in 0..2 {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let to = log.clone();
+            let writer = std::thread::spawn(move || keep(&rx, &to));
+            for n in 0..2 {
+                let (done, is_done) = crossbeam_channel::bounded(1);
+                tx.send(Message::Line { at: jiff::Timestamp::now(), took: None, said: format!("line {n}") }).expect("it listens");
+                tx.send(Message::Flush(done)).expect("it listens");
+                is_done.recv_timeout(Duration::from_secs(10)).expect("it is written");
+                assert_eq!(std::fs::read_to_string(&log).expect("a log").lines().count(), n + 1);
+            }
+            drop(tx);
+            writer.join().expect("it ends");
         }
-        drop(tx);
-        writer.join().expect("it ends");
-        std::fs::File::options().write(true).open(&log).and_then(|file| file.set_len(ENOUGH + 1)).expect("made long");
-        opened(&log).expect("another");
-        assert_eq!(std::fs::metadata(&log).expect("there").len(), 0);
-        assert_eq!(std::fs::metadata(log.with_file_name(BEFORE)).expect("kept").len(), ENOUGH + 1);
+        let line = format!("{}\n", "é".repeat(50));
+        write(&log, &line.repeat(ENOUGH as usize / line.len() + 1)).expect("made long");
+        write(&log, "the last\n").expect("written");
+        let left = std::fs::read_to_string(&log).expect("whole characters");
+        assert!(left.len() as u64 <= LATEST + line.len() as u64 && left.len() as u64 > LATEST / 2, "{}", left.len());
+        assert!(left.starts_with(&line) && left.ends_with(&format!("{line}the last\n")));
+        assert_eq!(std::fs::read_dir(&folder).expect("a folder").count(), 1);
     }
 }

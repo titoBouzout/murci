@@ -464,8 +464,8 @@ share it. Both read the disk, so never on the UI thread; `user::user_file` does 
   on screen, so a start draws them), `folders.json` (the folders
   on offer), `language-tool.json` (files the prose checker skips).
 - `syntaxes/`, `fonts/`: user drop-ins, listed with a `user: ` prefix.
-- `murci.log`: what the editor said and what went wrong, of every run
-  (`src/logfile.rs`), and `murci.old.log`, what was there before it grew long. Each run begins
+- `murci.log`: what the editor said and what went wrong, of this run alone
+  (`src/logfile.rs`): starting empties it, and grown long it keeps its latest lines. A run begins
   and ends with a line, so one without its end died. It has what the Log tab shows but for
   what the editor did by itself in no time (**nothing that a write to it causes may be written in it**), every
   task that was slow or failed though nobody is told, what the libraries warn of, panics, slow frames, and the last

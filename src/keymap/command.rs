@@ -602,7 +602,7 @@ pub enum Command {
     ShowOutline,
     /// Everything the status line has said this session, in a tab.
     ShowLog,
-    /// Open `murci.log`, which has what was said in the runs before too.
+    /// Open `murci.log`, which has what nobody was told too.
     OpenLogFile,
     /// Stop the newest of what the indicator lists that can be.
     StopTask,
