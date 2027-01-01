@@ -164,6 +164,9 @@ pub struct Task {
     pub stopping: bool,
     /// `None` while it is running.
     pub ended: Option<Ended>,
+    /// How many of the same ended before it, and what they took together: the
+    /// list has one row for all of them.
+    before: (u32, Duration),
 }
 
 impl Task {
@@ -179,6 +182,16 @@ impl Task {
     /// How long it took, or has been taking.
     pub fn taken(&self, now: Instant) -> Duration {
         self.ended_at.unwrap_or(now).saturating_duration_since(self.since)
+    }
+
+    /// How often it was done, this time included.
+    pub fn times(&self) -> u32 {
+        self.before.0 + 1
+    }
+
+    /// How long it takes, over all of those.
+    pub fn average(&self, now: Instant) -> Duration {
+        (self.before.1 + self.taken(now)) / self.times()
     }
 
     /// Whether it is somebody's doing, or the editor's own and those are wanted.
@@ -268,7 +281,7 @@ impl Tasks {
     /// for one to remember, one that took time and one that failed.
     pub fn apply(&mut self, id: u64, step: Step, background: Background) -> Option<Over> {
         if let Step::Started { work, since } = step {
-            self.running.push(Task { id, work, detail: String::new(), done: 0, since, ended_at: None, stopping: false, ended: None });
+            self.running.push(Task { id, work, detail: String::new(), done: 0, since, ended_at: None, stopping: false, ended: None, before: Default::default() });
             return None;
         }
         let at = self.running.iter().position(|task| task.id == id)?;
@@ -299,7 +312,11 @@ impl Tasks {
                 }
                 task.ended = Some(ended);
                 task.detail = String::new();
-                self.finished.retain(|before| before.work.what != task.work.what);
+                if let Some(at) = self.finished.iter().position(|before| before.work.what == task.work.what)
+                    && let Some(before) = self.finished.remove(at)
+                {
+                    task.before = (before.times(), before.before.1 + before.taken(now));
+                }
                 self.finished.push_front(task);
                 self.finished.truncate(KEPT);
                 return over;
@@ -488,6 +505,22 @@ mod tests {
         started(&mut tasks, 101, Work::new("a hover").passing());
         tasks.apply(101, Step::Finished(None), SLOW);
         assert_eq!(tasks.finished(SLOW).next().unwrap().id, 101, "it was seen running");
+    }
+
+    /// What was done again and again is one row, which says how often and how
+    /// long it takes.
+    #[test]
+    fn what_is_done_again_is_counted() {
+        let mut tasks = Tasks::default();
+        let now = Instant::now();
+        for (id, seconds) in [(1, 10), (2, 20), (3, 60)] {
+            let since = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+            tasks.apply(id, Step::Started { work: Work::new("Pull"), since }, SLOW);
+            tasks.apply(id, Step::Finished(None), SLOW);
+        }
+        let [pull] = tasks.finished(SLOW).collect::<Vec<_>>()[..] else { panic!("one row") };
+        assert_eq!((pull.id, pull.times(), pull.average(now).as_secs()), (3, 3, 30));
+        assert_eq!(pull.taken(now).as_secs(), 60);
     }
 
     /// Stopping asks once, and the row says so when the work has gone.

@@ -115,7 +115,8 @@ pub fn button(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
-/// One job, on one row of the list: what it is, how long it has taken, then how
+/// One job, on one row of the list: what it is, how long it has taken, or how
+/// often it was done and how long that takes, then how
 /// far along or what came of it, then what can be done about it.
 fn row(state: &AppState, ui: &mut egui::Ui, task: &Task, now: Instant) -> Option<Action> {
     let theme = state.theme();
@@ -145,7 +146,14 @@ fn row(state: &AppState, ui: &mut egui::Ui, task: &Task, now: Instant) -> Option
             ui.allocate_ui_with_layout(egui::vec2((across.x / 2.0).min(ui.available_width()), across.y), from_the_right, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(note).size(size).color(color)).truncate());
             });
-            ui.label(egui::RichText::new(spoken(task.taken(now))).size(size).color(theme.text_dim));
+            let dim = |said: String| egui::RichText::new(said).size(size).color(theme.text_dim);
+            match task.times() {
+                1 => _ = ui.label(dim(spoken(task.taken(now)))),
+                times => {
+                    ui.label(dim(format!("{} avg", spoken(task.average(now)))));
+                    ui.label(dim(format!("×{times}")));
+                }
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&task.work.what).size(size).color(theme.text)).truncate());
             });
@@ -243,14 +251,19 @@ mod tests {
         begin(&mut state, 2, Work::new("Indexing"));
         begin(&mut state, 3, Work::new("Pull"));
         state.apply(Action::Task { id: 3, step: Step::Finished(Some(Ended::Failed("no such host".into()))) }, &w);
+        for id in [4, 5] {
+            begin(&mut state, id, Work::new("Fetch"));
+            state.apply(Action::Task { id, step: Step::Finished(None) }, &w);
+        }
         // The popup takes a frame to be as tall as what is now in it.
         for _ in 0..3 {
             words(&state, &ctx, Vec::new());
         }
         let drawn: Vec<String> = words(&state, &ctx, Vec::new()).0.into_iter().map(|(text, _)| text).collect();
-        for word in ["Copying", "Indexing", "Pull", "failed: no such host", "running"] {
+        for word in ["Copying", "Indexing", "Pull", "failed: no such host", "running", "×2"] {
             assert!(has(&drawn, word), "{word} in {drawn:?}");
         }
+        assert_eq!(drawn.iter().filter(|text| text.ends_with(" avg")).count(), 1, "{drawn:?}");
         assert_eq!(drawn.iter().filter(|text| *text == "Cancel").count(), 1, "only what can be stopped");
         let (after, asked) = click(&state, &ctx, "Cancel");
         assert!(matches!(asked[..], [Action::StopTask(1)]), "asked for {} things", asked.len());
