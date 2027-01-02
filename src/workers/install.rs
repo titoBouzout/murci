@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn installed_and_greeted(known: &crate::workers::lsp::Known, plan: &Plan) -> Result<(), String> {
-        use std::io::{Read, Write};
+        use std::io::Read;
         use std::process::Stdio;
         let (actions, _heard) = crossbeam_channel::unbounded();
         plan.carry_out(&crate::workers::Workers::new().0.fs, || (), || steps(&actions, Language::PlainText, plan, &AtomicBool::new(false)))?;
@@ -190,27 +190,18 @@ mod tests {
             std::fs::write(folder.join(name), text).unwrap();
         }
         command.current_dir(&folder);
-        let hello = crate::workers::lsp::initialize(Some(&folder), known.options(&folder)).to_string();
+        let hello = crate::workers::lsp::initialize(Some(&folder), known.options(&folder));
         let mut server = program::Running::start(&mut command).map_err(|err| err.to_string())?;
-        write!(server.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{hello}", hello.len()).map_err(|err| err.to_string())?;
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let mut out = server.stdout.take().unwrap();
-        std::thread::spawn(move || {
-            let (mut said, mut part) = (Vec::new(), [0; 4096]);
-            while let Ok(read @ 1..) = out.read(&mut part) {
-                said.extend_from_slice(&part[..read]);
-                if memchr::memmem::find(&said, b"\"capabilities\"").is_some() {
-                    return tx.send(()).unwrap();
-                }
-            }
-        });
+        let (stdin, stdout) = (server.stdin.take().unwrap(), server.stdout.take().unwrap());
+        std::thread::spawn(move || tx.send(crate::workers::lsp::greets(stdin, stdout, hello)));
         let mut wrong = server.stderr.take().unwrap();
         let complaint = std::thread::spawn(move || {
             let mut said = Vec::new();
             wrong.read_to_end(&mut said).map(|_| String::from_utf8_lossy(&said[..said.len().min(600)]).into_owned())
         });
         // Its end is heard at once; what is waited out is one that says nothing.
-        let answered = rx.recv_timeout(std::time::Duration::from_secs(60)).is_ok();
+        let answered = rx.recv_timeout(std::time::Duration::from_secs(60)) == Ok(true);
         server.kill_all();
         server.wait().map_err(|err| err.to_string())?;
         let complaint = complaint.join().unwrap().map_err(|err| err.to_string())?;

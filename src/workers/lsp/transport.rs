@@ -38,6 +38,23 @@ impl Writer {
     }
 }
 
+/// Whether a server answers `hello` with what it can do. Some ask something
+/// first, and wait to be answered.
+#[cfg(test)]
+pub fn greets(stdin: ChildStdin, stdout: std::process::ChildStdout, hello: Value) -> bool {
+    let (writer, mut stdout, mut body) = (spawn_writer(stdin, || ()), std::io::BufReader::new(stdout), Vec::new());
+    writer.send(hello);
+    while let Ok(is_whole) = read_message(&mut stdout, &mut body) {
+        let Some(said) = is_whole.then(|| serde_json::from_slice::<Value>(&body).ok()).flatten() else { continue };
+        match (said.get("method"), said.get("id")) {
+            (Some(_), Some(id)) => writer.answer(id, Value::Null),
+            (None, Some(_)) => return said.pointer("/result/capabilities").is_some(),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A dedicated writer thread: a server that stops reading its stdin must never
 /// block the supervisor. `before` runs first and holds the first word back.
 pub(super) fn spawn_writer(mut stdin: ChildStdin, before: impl FnOnce() + Send + 'static) -> Writer {

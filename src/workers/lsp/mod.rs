@@ -38,6 +38,8 @@ use known::{also_of, Found};
 pub use registry::environment_of;
 #[cfg(test)]
 pub use supervisor::initialize;
+#[cfg(test)]
+pub use transport::greets;
 pub use registry::{choices, here, picked, Pick, Registry, REST};
 pub use relay::{relay, RELAY};
 use parse::*;
