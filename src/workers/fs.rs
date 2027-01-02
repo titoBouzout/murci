@@ -1214,7 +1214,7 @@ fn watcher(watch_actions: Sender<Action>, wanted: Arc<Mutex<Interest>>, replaced
         // Short enough that a file dropped in by a file manager shows up while
         // the user is still looking at the window, long enough that unpacking
         // an archive is a few listings rather than one per file.
-        notify_debouncer_full::Config::default().with_timeout(Duration::from_millis(100)),
+        notify_debouncer_full::Config::default().with_timeout(super::check::SETTLES),
         move |res: DebounceEventResult| {
             // The watcher lost track. The kernel's queue overflowed, or a
             // backend went away and came back: events happened that will never
@@ -1534,6 +1534,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         }
         if is_declared {
             declare(&interest, &watches, checker.is_none());
+        }
+        // One listed again may be read by now.
+        for (path, _) in &listings {
+            watches.refused.remove(path);
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.

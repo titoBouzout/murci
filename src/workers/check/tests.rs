@@ -101,6 +101,28 @@ fn what_comes_goes_and_is_written_to_in_a_shown_folder_is_said_once() {
     assert_eq!(on.round(), Changes::default());
 }
 
+/// A save that puts the old text aside is no rename, though looked at between the
+/// two: one is given a while to be all there is.
+#[test]
+fn a_save_seen_half_done_is_not_a_rename() {
+    let mut on = On::new("check-half-saved", &[], &["p/one"]);
+    on.want(&["p"], &["p/one"]);
+    on.round();
+    on.mv("p/one", "p/one~");
+    while on.checker.round.as_ref().is_none_or(|round| round.settles.is_none()) {
+        assert!(on.checker.step().is_none(), "said at once");
+    }
+    assert!(on.checker.due().unwrap() > Instant::now(), "it waits");
+    write(on.at("p/one"), "saved anew").unwrap();
+    let changes = on.round();
+    on.assert_moved(&changes, &[]);
+    on.assert_touched(&changes, &[("p/one", Touch::Changed), ("p/one~", Touch::Created)]);
+    // And one that is a rename is said to be once it has settled.
+    on.mv("p/one", "p/two");
+    let changes = on.round();
+    on.assert_moved(&changes, &[("p/one", "p/two")]);
+}
+
 /// Only what is directly in it: a folder in it that is shut is not looked into.
 #[test]
 fn a_shut_folder_is_not_looked_into() {

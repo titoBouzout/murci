@@ -1298,6 +1298,32 @@ mod tests {
         assert!(refused.is_empty(), "{} are refused, {:?} the first", refused.len(), refused.first());
     }
 
+    /// What a file says already is not written over it, whatever way it says it.
+    #[test]
+    fn answers_a_file_holds_already_are_not_written() {
+        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        #[serde(default)]
+        struct Answers {
+            zoom: f32,
+            name: String,
+        }
+        let docs = [("zoom", "Scale."), ("name", "Any.")];
+        let path = crate::testing::temp_path("answers.json");
+        let text = "{\n  // mine\n  \"zoom\": 1.50, \"other\": [1],\n}\n";
+        let save = |zoom: f32| {
+            let value = Answers { zoom, name: String::new() };
+            save_answers("answers.json", Some(path.clone()), &value, &Answers::default(), &docs, |text| jsonc::from_str(text).unwrap()).unwrap()
+        };
+        std::fs::write(&path, text).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+        let written = || std::fs::metadata(&path).unwrap().modified().unwrap() != long_ago;
+        assert_eq!(save(1.5), text);
+        assert!(!written());
+        assert_eq!(save(2.0), std::fs::read_to_string(&path).unwrap());
+        assert!(written());
+    }
+
     #[test]
     fn an_application_of_a_mac_is_installed_where_it_is_dropped() {
         let installed = |exe: &str| install_folder(Path::new(exe));

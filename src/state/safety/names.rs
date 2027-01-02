@@ -121,6 +121,29 @@ fn a_renamed_folder_stays_on_the_list() {
     assert!(crate::user::folders::load(&[]).0.contains(&to), "and in the file");
 }
 
+/// One on the list is not written again, and one made where a renamed one was is
+/// on it with the renamed one.
+#[test]
+fn a_folder_on_the_list_is_remembered_once() {
+    let (w, rx) = Workers::new();
+    let mut state = AppState::default();
+    let (from, to) = (temp_path("remembered"), temp_path("remembered-renamed"));
+    let patience = std::time::Duration::from_secs(10);
+    state.remember_folder(from.clone(), &w);
+    until(&mut state, &w, &rx, "the list", |state| state.folders.contains(&from));
+    assert!(w.writes.flush(patience));
+    rx.try_iter().for_each(drop);
+    state.remember_folder(from.clone(), &w);
+    assert!(w.writes.flush(patience));
+    assert!(!rx.try_iter().any(|action| matches!(action, Action::FolderRemembered(_))), "nothing to write");
+
+    mv(&mut state, &w, &from, &to);
+    state.remember_folder(from.clone(), &w);
+    assert!(w.writes.flush(patience));
+    let (listed, _) = crate::user::folders::load(&[]);
+    assert!(listed.contains(&from) && listed.contains(&to), "{listed:?}");
+}
+
 /// A folder renamed again and again is on the list by its last name, in whatever
 /// order there are threads for it.
 #[test]

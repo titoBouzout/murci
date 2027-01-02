@@ -4667,9 +4667,7 @@ impl AppState {
     /// popup is a view like any other and the pointer is on it. A restore that
     /// has not landed yet is asked about as what it is *going* to show: while
     /// `pending_active` names a tab, that is the one this window will be
-    /// looking at, and the tabs arriving before it are each momentarily the
-    /// active one on their way past. Without that, ten files coming back would
-    /// each be the front of the window for the instant they were read.
+    /// looking at, and those arriving before it are behind it.
     ///
     /// Bounded by the windows and their popups, which is what a person opened
     /// by hand.

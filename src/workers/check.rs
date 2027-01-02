@@ -32,6 +32,9 @@ pub fn id_of(path: &std::path::Path) -> Option<Id> {
 /// How long after a round the next one is, with the user here and away.
 const HERE: Duration = Duration::from_secs(1);
 const AWAY: Duration = Duration::from_secs(5);
+/// How long what was done to a file is given to be all of it, by whoever looks and
+/// by a watcher: a save may put the old text aside and only then write the new.
+pub const SETTLES: Duration = Duration::from_millis(100);
 /// How many times what a round took is rested after it, so that a slow disk or
 /// a huge folder is asked less often rather than all the time.
 const REST: u32 = 20;
@@ -88,6 +91,8 @@ struct Round {
     came: HashMap<Id, PathBuf>,
     /// Whether the folders have been gone over a second time.
     again: bool,
+    /// Until when an open file that seems renamed is given to settle.
+    settles: Option<Instant>,
     took: Duration,
 }
 
@@ -245,7 +250,7 @@ impl Checker {
     /// When there is something to do next, if ever.
     pub fn due(&self) -> Option<Instant> {
         let due = match self.round {
-            Some(_) => Some(Instant::now()),
+            Some(ref round) => Some(round.settles.filter(|_| round.left.is_empty()).unwrap_or_else(Instant::now)),
             None if let Some(told) = &self.told => (!told.is_empty()).then(Instant::now),
             None => (!self.is_idle()).then_some(self.next),
         };
@@ -359,7 +364,7 @@ impl Checker {
     fn pair(&mut self, round: &mut Round) -> bool {
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut folders: HashMap<&Path, PathBuf> = HashMap::new();
-        let mut is_lost = false;
+        let (mut is_lost, mut is_renamed) = (false, false);
         // In their order, so a folder is before what was in it, which went with
         // it unless it went somewhere of its own.
         for (path, was) in &round.gone {
@@ -380,6 +385,7 @@ impl Checker {
             let is_free = || answered(disk::stamp(path)).is_some_and(|now| now.is_none_or(|now| now.id == Some(id)));
             match found.filter(|to| to != path && !is_put_aside(path, to) && is_free()) {
                 Some(to) => {
+                    is_renamed |= is_open;
                     round.changes.touched.entry(to.clone()).or_insert(Touch::Created);
                     if was.is_dir {
                         folders.insert(path, to.clone());
@@ -393,6 +399,10 @@ impl Checker {
         if is_lost && !round.again {
             round.again = true;
             round.left = self.every_folder().collect();
+            return false;
+        }
+        if is_renamed && round.settles.is_none() {
+            round.settles = Some(Instant::now() + SETTLES);
             return false;
         }
         // A folder looked at before the move still has it, and would say it again.
@@ -432,7 +442,7 @@ impl Checker {
 
 impl Round {
     fn over(left: Vec<Look>) -> Round {
-        Round { left, changes: Changes::default(), gone: BTreeMap::new(), came: HashMap::new(), again: false, took: Duration::ZERO }
+        Round { left, changes: Changes::default(), gone: BTreeMap::new(), came: HashMap::new(), again: false, settles: None, took: Duration::ZERO }
     }
 
     /// The same path, before and now.

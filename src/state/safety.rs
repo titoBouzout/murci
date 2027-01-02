@@ -615,21 +615,21 @@ fn a_file_that_ends_its_lines_with_cr_has_lines() {
 }
 
 /// Files of a session come back in any order, and one may never come: the tab it
-/// was showing is in front as soon as it is there, and whoever goes to another
-/// meanwhile is left there.
+/// was showing is the first in front, and whoever goes to another meanwhile is
+/// left there.
 #[test]
 fn files_still_coming_back_take_nobody_from_their_tab() {
     let [a, b, c] = ["a", "b", "c"].map(|name| temp_path(&format!("coming-back-{name}")));
     let tab = |path: &PathBuf| session::TabSession { path: Some(path.clone()), ..Default::default() };
     let session = Session { tabs: [&a, &b, &c].map(tab).into(), active: Some(1), ..Default::default() };
-    let in_front = |state: &AppState| state.doc_of(state.active_tab_id().unwrap()).unwrap().path.clone().unwrap();
+    let in_front = |state: &AppState| state.doc_of(state.active_tab_id()?)?.path.clone();
     let other = temp_path("coming-back-other");
     // Each with who is in front after it, and a tab gone to by hand before the last.
     for (lands, goes_to, ends) in [
-        ([(&b, &b), (&c, &b), (&a, &b)], None, &b),
-        ([(&a, &a), (&c, &c), (&b, &b)], None, &b),
-        ([(&a, &a), (&c, &c), (&b, &a)], Some(&a), &a),
-        ([(&c, &c), (&a, &a), (&b, &other)], Some(&other), &other),
+        ([(&b, Some(&b)), (&c, Some(&b)), (&a, Some(&b))], None, &b),
+        ([(&a, None), (&c, None), (&b, Some(&b))], None, &b),
+        ([(&a, None), (&c, None), (&b, Some(&a))], Some(&a), &a),
+        ([(&c, None), (&a, None), (&b, Some(&other))], Some(&other), &other),
     ] {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
@@ -649,11 +649,51 @@ fn files_still_coming_back_take_nobody_from_their_tab() {
                 assert_eq!(session.tabs[session.active.unwrap()].path.as_ref(), Some(to));
             }
             land(&mut state, path);
-            assert_eq!(in_front(&state), *front, "after {}", path.display());
+            assert_eq!(in_front(&state).as_ref(), front, "after {}", path.display());
+            assert_eq!(state.win().fronts().count(), usize::from(front.is_some()), "nothing else is shown instead");
         }
-        assert_eq!((in_front(&state), state.win().pending_active), (ends.clone(), None));
+        assert_eq!((in_front(&state), state.win().pending_active), (Some(ends.clone()), None));
         let order: Vec<_> = state.win().tabs.iter().filter_map(|tab| state.doc_of(tab.id)?.path.clone()).filter(|path| *path != other).collect();
         assert_eq!(order, [a.clone(), b.clone(), c.clone()]);
+    }
+}
+
+/// The tab in front last time is asked for before the others, is shown though one
+/// made on the spot is there already, and comes back as the view it was.
+#[test]
+fn the_tab_in_front_last_time_is_the_first_one_shown() {
+    let (mut state, w, _rx, paths) = opened(&[("first-one", b"1\n"), ("first-two", b"2\n"), ("first-three", b"3\n")]);
+    state.apply(Action::NewFile, &w);
+    let blank = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, blank, "no file");
+    let at = state.win().tabs.iter().position(|tab| tab.id == view_of(&state, &paths[2])).unwrap();
+    for is_copy in [false, true] {
+        state.apply(if is_copy { Action::CloneTab(at) } else { Action::SelectTab(at) }, &w);
+        let wanted = state.win().active_tab;
+        let (w, rx) = Workers::new();
+        let mut back = AppState::default();
+        back.restore_session(state.session(), &w);
+        assert_eq!(back.win().active_tab, None, "not the one without a file");
+        let mut found = Vec::new();
+        while !back.opening.is_empty() {
+            let action = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("they are read");
+            if let Action::PathFound { path, .. } = &action {
+                found.push(path.clone());
+            }
+            let typed = match &action {
+                Action::FileLoaded { path, .. } => *path == paths[2],
+                _ => false,
+            };
+            back.apply(action, &w);
+            let Some(front) = back.active_tab_id() else { continue };
+            assert_eq!(back.doc_of(front).unwrap().path.as_ref(), Some(&paths[2]), "nothing else before it");
+            if typed {
+                type_in(&mut back, &w, front, "typed");
+            }
+        }
+        assert_eq!(found[0], paths[2]);
+        assert_eq!(back.win().active_tab, wanted);
+        assert!(back.doc_of(back.active_tab_id().unwrap()).unwrap().text.to_string().contains("typed"));
     }
 }
 

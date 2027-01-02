@@ -296,6 +296,19 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
         if chosen.contains(&held) { Some(held) } else { chosen.first().copied() }
     });
 
+    // Those dragged with the one the pointer has are drawn beside it, in the
+    // order they will lie in, each with how far along from the first it is.
+    let drag_id = |at: usize| ui.scope_id().with(("tab", state.win().tabs[mine[at]].id));
+    let held = (0..count).find(|at| ui.ctx().is_being_dragged(drag_id(*at)) && ui.data(|d| d.get_temp::<TabId>(choosing_id)).is_none());
+    let together: Vec<(usize, f32)> = held.map_or_else(Vec::new, |held| {
+        let ids = state.win().chosen_with(mine[held]);
+        let places = ids.iter().filter_map(|id| mine.iter().position(|index| state.win().tabs[*index].id == *id));
+        let along = |along: &mut f32, at: usize| Some((at, std::mem::replace(along, *along + widths[at] + gap)));
+        places.scan(0.0, along).collect()
+    });
+    let held_along = together.iter().find(|(at, _)| Some(*at) == held).map_or(0.0, |(_, along)| *along);
+    let together_width = together.last().map_or(0.0, |(at, along)| along + widths[*at]);
+
     for (at, &index) in mine.iter().enumerate() {
         let tab = &state.win().tabs[index];
         let width = widths[at];
@@ -424,7 +437,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
                 false => carried = Some((index, rect, response.clone())),
             }
             actions.extend(carrying(state, ui, &response, detached, landing.map(|(landing, _)| landing)));
-        } else if visible {
+        } else if visible && !together.iter().any(|(other, _)| *other == at) {
             actions.extend(paint_tab(
                 state,
                 ui,
@@ -521,10 +534,37 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
     // asked where it belongs now: reordering off the *floating* rect rather
     // than off the slot is what makes the neighbours move out of the way while
     // the pointer is still travelling.
+    let mates = || together.iter().filter(|(at, _)| Some(*at) != held);
     if let Some((index, rect, response)) = carried {
+        let left = rect.left() - held_along;
+        for &(at, along) in mates() {
+            let rect = Rect::from_min_size(Pos2::new(left + along, rect.top()), Vec2::new(widths[at], h));
+            actions.extend(paint_tab(state, ui, &painter, &font, mine[at], rect, strip, border, false, true, &response));
+            // From where it is let go of, as the one held.
+            ui.ctx().animate_value_with_time(ui.scope_id().with(("tab_slot", state.win().tabs[mine[at]].id)), rect.left() + scroll - strip.left(), 0.0);
+        }
         actions.extend(paint_tab(
             state, ui, &painter, &font, index, rect, strip, border, true, true, &response,
         ));
+        if together.len() > 1 {
+            let (mut first, mut last) = (count, 0);
+            together.iter().for_each(|(at, _)| (first, last) = (first.min(*at), last.max(*at)));
+            let (from, to) = (left + scroll - strip.left(), left + scroll - strip.left() + together_width);
+            // One beside another first, and then past a neighbour all at once.
+            let past = if !together.is_sorted_by_key(|(at, _)| *at) || last - first + 1 > together.len() {
+                Some(index)
+            } else if first > 0 && from < slots[first - 1] + widths[first - 1] * 0.5 {
+                Some(mine[first - 1])
+            } else if last + 1 < count && to > slots[last + 1] + widths[last + 1] * 0.5 {
+                Some(mine[last + 1])
+            } else {
+                None
+            };
+            if let Some(to) = past {
+                actions.extend((to != index).then_some(Action::MoveTab { from: index, to }));
+                actions.push(Action::GatherTabs(to));
+            }
+        } else {
         let centre = rect.center().x + scroll - strip.left();
         // Its neighbour's slot, measured the same way. One step per frame,
         // which is all a pointer can cross in one anyway, and it keeps the
@@ -534,6 +574,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
             actions.push(Action::MoveTab { from: index, to: mine[at - 1] });
         } else if at + 1 < count && centre > slots[at + 1] + widths[at + 1] * 0.5 {
             actions.push(Action::MoveTab { from: index, to: mine[at + 1] });
+        }
         }
     }
 
@@ -554,17 +595,24 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, spot: &Spot, spots: &[Spot]) -> V
     if let Some((index, rect, response)) = ghost {
         // There is a pointer: `ghost` is only set while one is dragging this.
         let pointer = response.interact_pointer_pos().unwrap_or(rect.center());
+        let all = Rect::from_min_size(rect.min - Vec2::new(held_along, 0.0), Vec2::new(together_width.max(rect.width()), h));
         actions.extend(super::carried(
             ui.ctx(),
             state.win().id,
-            rect,
+            all,
             pointer,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             super::Carrying::Tab(index),
-            |painter, rect| {
-                paint_tab(
-                    state, ui, painter, &font, index, rect, rect, border, true, true, &response,
-                )
+            |painter, all| {
+                let face = |along: f32, width: f32| Rect::from_min_size(all.min + Vec2::new(along, 0.0), Vec2::new(width, h));
+                let mut actions = Vec::new();
+                for &(at, along) in mates() {
+                    let rect = face(along, widths[at]);
+                    actions.extend(paint_tab(state, ui, painter, &font, mine[at], rect, rect, border, false, true, &response));
+                }
+                let rect = face(held_along, rect.width());
+                actions.extend(paint_tab(state, ui, painter, &font, index, rect, rect, border, true, true, &response));
+                actions
             },
         ));
     }
@@ -1315,6 +1363,82 @@ mod tests {
         frame(&mut state, vec![button(d, false)]);
         assert_eq!(state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [ids[0], ids[3]], "dragged back");
         assert!(state.win().chosen.is_empty());
+    }
+
+    /// Those chosen together are in the hand together, along the strip and off it,
+    /// and lie in the order they had when they are let go of.
+    #[test]
+    fn all_the_tabs_dragged_are_drawn() {
+        use crate::state::action::Action;
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = crate::state::AppState::default();
+        let names = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"];
+        for name in names {
+            state.apply(Action::FileLoaded { path: format!("/together/{name}").into(), text: "text".into(), disk: None }, &w);
+        }
+        let ids: Vec<_> = state.win().tabs.iter().map(|tab| tab.id).collect();
+        let ctx = egui::Context::default();
+        crate::ui::icon::install(&ctx, &Default::default(), &[]);
+        let clock = std::cell::Cell::new(0.0);
+        let frame = |state: &mut crate::state::AppState, events: Vec<Event>| -> Vec<(String, Pos2)> {
+            clock.set(clock.get() + 0.1);
+            state.sync_tab_labels();
+            let raw = egui::RawInput { time: Some(clock.get()), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+            let mut actions = Vec::new();
+            let out = crate::testing::frame(&ctx, raw, |ui| actions.extend(crate::ui::render(state, ui)));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            out.shapes.into_iter().filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) if names.contains(&text.galley.text()) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            }).collect()
+        };
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let at = |shown: &[(String, Pos2)], name: &str| {
+            let places: Vec<Pos2> = shown.iter().filter(|(text, _)| text == name).map(|(_, pos)| *pos).collect();
+            assert_eq!(places.len(), 1, "{name} is drawn once: {shown:?}");
+            places[0]
+        };
+        (0..5).for_each(|_| drop(frame(&mut state, vec![])));
+        let shown = frame(&mut state, vec![]);
+        let (b, d, row) = (at(&shown, "b.rs"), at(&shown, "d.rs"), at(&shown, "a.rs").y);
+        let apart = at(&shown, "b.rs").x - at(&shown, "a.rs").x;
+        state.apply(Action::ChooseTabs(vec![ids[1], ids[3]]), &w);
+
+        // Held by the second of them, and taken along the strip.
+        frame(&mut state, vec![Event::PointerMoved(d), button(d, true)]);
+        let mut shown = Vec::new();
+        for step in [-10.0, -20.0, -20.0, -20.0] {
+            shown = frame(&mut state, vec![Event::PointerMoved(d + vec2(step, 0.0))]);
+        }
+        let (first, held) = (at(&shown, "b.rs"), at(&shown, "d.rs"));
+        // Names of one length are not quite as wide as each other.
+        let is_beside = |first: Pos2, held: Pos2| (held.x - first.x - apart).abs() < 2.0 && held.y == first.y;
+        assert!(held == Pos2::new(d.x - 20.0, row) && is_beside(first, held), "side by side: {first:?} {held:?}");
+        // All the way to the left, both of them go.
+        for _ in 0..6 {
+            shown = frame(&mut state, vec![Event::PointerMoved(Pos2::new(b.x - apart, row))]);
+        }
+        names.iter().for_each(|name| _ = at(&shown, name));
+        let strip = |state: &crate::state::AppState| state.win().tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+        assert_eq!(strip(&state), [ids[1], ids[3], ids[0], ids[2], ids[4]]);
+        // And off it, both with the pointer.
+        let off = Pos2::new(450.0, 300.0);
+        (0..2).for_each(|_| shown = frame(&mut state, vec![Event::PointerMoved(off)]));
+        let (first, held) = (at(&shown, "b.rs"), at(&shown, "d.rs"));
+        assert!((held.x - off.x).abs() < apart && (held.y - off.y).abs() < 20.0, "{held:?}");
+        assert!(is_beside(first, held), "{first:?} {held:?}");
+        // Back, past the others to the right, and let go of.
+        for _ in 0..6 {
+            frame(&mut state, vec![Event::PointerMoved(Pos2::new(d.x + apart * 2.0, row))]);
+        }
+        frame(&mut state, vec![button(Pos2::new(d.x + apart * 2.0, row), false)]);
+        assert_eq!(strip(&state), [ids[0], ids[2], ids[4], ids[1], ids[3]]);
+        assert_eq!(state.win().chosen, [ids[1], ids[3]], "to be moved again");
+        (0..5).for_each(|_| shown = frame(&mut state, vec![]));
+        names.iter().for_each(|name| _ = at(&shown, name));
     }
 
     /// Along the strip however fast, and never beside it.

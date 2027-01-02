@@ -568,6 +568,17 @@ impl AppState {
             }
             restoring.push((id, window));
         }
+        // Those that were in front are asked for before all the others.
+        for (id, window) in &restoring {
+            self.window = *id;
+            let fronts = window.tabs.iter().filter(|tab| tab.is_front);
+            let active = window.active.and_then(|index| window.tabs.get(index));
+            for path in active.into_iter().chain(fronts).filter_map(|tab| tab.path.clone()) {
+                if self.doc_by_path(&path).is_none() {
+                    self.open_path(path, w);
+                }
+            }
+        }
         for (id, window) in restoring {
             self.window = id;
             // Where it was and how big, before the frame loop reads the live
@@ -668,9 +679,14 @@ impl AppState {
             }
             // Once every tab of it is known of: a group no tab is for goes.
             self.win_mut().groups = groups;
-            self.win_mut().restored_front = self.win().active_tab_id();
-            // Nobody has been to those made on the way here.
-            self.win_mut().visited.clear();
+            // Nobody has been to those made on the way here, nor is one of them
+            // in front until the one that was is there.
+            let win = self.win_mut();
+            win.visited.clear();
+            if win.pending_active.is_some() {
+                win.active_tab = None;
+            }
+            win.restored_front = win.active_tab_id();
         }
         self.window = first;
         // Nothing may be left over from a restore: a window whose tabs all
@@ -877,8 +893,8 @@ impl AppState {
         }
     }
 
-    /// A tab of the session that has just come back does not go over the one the
-    /// session was showing, nor over one somebody went to meanwhile.
+    /// A tab of the session that has just come back is not in front for that: the
+    /// one the session was showing will be, or is the one somebody went to.
     pub(super) fn restored_behind(&mut self, front: Option<TabId>) {
         let win = self.win();
         if win.pending_order.is_empty() {
@@ -887,16 +903,32 @@ impl AppState {
         let landed = win.active_tab_id();
         let is_of_session = self.restored_ranks(win).get(win.active_tab.unwrap_or_default()).is_some_and(|rank| *rank < win.pending_order.len());
         // Nothing of the session is waited for once somebody has gone elsewhere.
-        let is_left = front.is_some() && (win.pending_active.is_none() || front != win.restored_front);
-        let is_there = front.is_some() && front == self.pending_tab(win);
+        let is_left = win.pending_active.is_none() || front != win.restored_front;
         let win = self.win_mut();
         if is_left || !is_of_session {
             win.pending_active = None;
         }
-        if is_of_session && (is_left || is_there) {
+        if is_of_session && (front.is_some() || !is_left) {
             win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == front);
         } else {
             win.restored_front = landed;
+        }
+    }
+
+    /// Show the tab the session was showing as soon as it is there, and that of
+    /// each group beside it.
+    fn show_restored(&mut self, id: WindowId) {
+        let Some(win) = self.win_by(id) else { return };
+        let ranks = self.restored_ranks(win);
+        let was_front = |rank: usize| win.pending_order.get(rank).is_some_and(|slot| slot.is_front);
+        let fronts: Vec<TabId> = win.tabs.iter().zip(ranks).filter(|(tab, rank)| was_front(*rank) && !win.visited.contains(&tab.id)).map(|(tab, _)| tab.id).collect();
+        let pending = self.pending_tab(win).filter(|_| win.active_tab.is_none() && win.is_coming_back());
+        let Some(win) = self.win_by_mut(id) else { return };
+        // Before those gone to meanwhile, which were seen later.
+        win.visited.splice(0..0, fronts);
+        if pending.is_some() {
+            win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == pending);
+            win.restored_front = pending;
         }
     }
 
@@ -920,13 +952,14 @@ impl AppState {
             .collect();
         for id in ids {
             self.place_restored(id);
+            self.restore_copies(id);
+            self.place_restored(id);
+            self.show_restored(id);
             // Another file is still on its way into this window; the tab it
             // becomes may be the one that was active, so the answer waits.
             if self.opening.values().any(|waiting| waiting.contains(&id)) {
                 continue;
             }
-            self.restore_copies(id);
-            self.place_restored(id);
             let Some(win) = self.win_by(id) else { continue };
             let ranks = self.restored_ranks(win);
             let Some(win) = self.win_by_mut(id) else { continue };
@@ -946,9 +979,6 @@ impl AppState {
                 let active = index.and_then(|index| {
                     ranked.iter().rposition(|(rank, _)| *rank <= index).or((!ranked.is_empty()).then_some(0))
                 });
-                let is_front = |rank: &usize| order.get(*rank).is_some_and(|slot| slot.is_front);
-                // Before those gone to meanwhile, which were seen later.
-                win.visited.splice(0..0, ranked.iter().filter(|(rank, _)| is_front(rank)).map(|(_, tab)| tab.id));
                 win.tabs = ranked.into_iter().map(|(_, tab)| tab).collect();
                 if is_coming_back && active.is_some() {
                     win.active_tab = active;

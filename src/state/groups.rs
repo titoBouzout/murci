@@ -273,7 +273,12 @@ impl Window {
     }
 
     /// The tab a group shows: the active one, else the last that was in front.
+    /// None while the one a session had there is on its way.
     pub fn front(&self, group: GroupId) -> Option<usize> {
+        let is_awaited = |slot: &Slot| slot.is_front && slot.group == group && slot.is_awaited();
+        if self.is_coming_back() && (self.active_tab.is_none() || self.pending_order.iter().any(is_awaited)) {
+            return None;
+        }
         let is_in = |index: &usize| self.tabs.get(*index).is_some_and(|tab| tab.group == group);
         self.active_tab.filter(is_in).or_else(|| self.last_visited(is_in)).or_else(|| (0..self.tabs.len()).find(is_in))
     }
@@ -412,6 +417,7 @@ impl AppState {
             let Restored::Copy { of, view, is_pinned } = &slot.what else { continue };
             let (of, group, is_pinned, session) = (*of, slot.group, *is_pinned, view.clone());
             let doc = match self.win_by(id).and_then(|win| win.pending_order.get(of)).map(|slot| &slot.what) {
+                Some(Restored::Path(path)) if self.opening.contains_key(path) => continue,
                 Some(Restored::Path(path)) => self.doc_by_path(path),
                 Some(Restored::Tab(tab)) => self.views.get(tab).map(|view| view.doc),
                 _ => None,

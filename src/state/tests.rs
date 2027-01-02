@@ -3647,6 +3647,31 @@
         }
     }
 
+    /// A folder that may not be read is followed once it may.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_could_not_be_read_is_followed_once_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "tree-closed", &["a/old"]);
+            let a = shown.root.join("a");
+            let allow = |mode| std::fs::set_permissions(&a, std::fs::Permissions::from_mode(mode)).unwrap();
+            allow(0o000);
+            if std::fs::read_dir(&a).is_ok() {
+                // An administrator may read any, and there is nothing to see.
+                allow(0o755);
+                return;
+            }
+            shown.until_rows(&["a"]);
+            shown.toggle("a");
+            shown.settle();
+            allow(0o755);
+            shown.until_rows(&["a", "a/old"]);
+            std::fs::create_dir(a.join("new")).unwrap();
+            shown.until_rows(&["a", "a/new", "a/old"]);
+        }
+    }
+
     /// A root deleted just as the folders watched change is seen to be gone.
     #[test]
     fn a_root_that_goes_as_another_folder_shuts_is_missing() {

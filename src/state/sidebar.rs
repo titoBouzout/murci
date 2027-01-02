@@ -49,6 +49,8 @@ impl AppState {
     }
 
     pub(super) fn folder_moved(&mut self, from: &Path, to: &Path, w: &Workers) {
+        // Not on it from now on: one made there meanwhile is another.
+        self.folders.retain(|folder| !folder.starts_with(from));
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
         w.writes.change("Remembering the folder", move |tx, task| {
             let told = crate::user::folders::retarget(&from, &to, |folders| {
