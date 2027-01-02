@@ -669,6 +669,8 @@ impl AppState {
             // Once every tab of it is known of: a group no tab is for goes.
             self.win_mut().groups = groups;
             self.win_mut().restored_front = self.win().active_tab_id();
+            // Nobody has been to those made on the way here.
+            self.win_mut().visited.clear();
         }
         self.window = first;
         // Nothing may be left over from a restore: a window whose tabs all
@@ -945,7 +947,8 @@ impl AppState {
                     ranked.iter().rposition(|(rank, _)| *rank <= index).or((!ranked.is_empty()).then_some(0))
                 });
                 let is_front = |rank: &usize| order.get(*rank).is_some_and(|slot| slot.is_front);
-                win.visited.extend(ranked.iter().filter(|(rank, _)| is_front(rank)).map(|(_, tab)| tab.id));
+                // Before those gone to meanwhile, which were seen later.
+                win.visited.splice(0..0, ranked.iter().filter(|(rank, _)| is_front(rank)).map(|(_, tab)| tab.id));
                 win.tabs = ranked.into_iter().map(|(_, tab)| tab).collect();
                 if is_coming_back && active.is_some() {
                     win.active_tab = active;

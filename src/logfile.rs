@@ -57,22 +57,25 @@ fn opened(log: &Path) -> std::io::Result<std::fs::File> {
 /// Add to the file, which keeps only its latest lines once it is too long. In
 /// place: what this process prints goes on ending in it.
 fn write(log: &Path, text: &str) -> std::io::Result<()> {
-    opened(log)?.write_all(text.as_bytes())?;
-    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(log)?;
+    let mut file = opened(log)?;
+    file.write_all(text.as_bytes())?;
     if file.metadata()?.len() <= ENOUGH {
         return Ok(());
     }
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(log)?;
     let mut latest = Vec::new();
     file.seek(SeekFrom::End(-(LATEST as i64)))?;
     file.read_to_end(&mut latest)?;
-    let whole = latest.iter().position(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    // One line longer than all that is left is cut instead.
+    let whole = latest[..latest.len() - 1].iter().position(|byte| *byte == b'\n').map_or(0, |end| end + 1);
     file.set_len(0)?;
     file.rewind()?;
     file.write_all(&latest[whole..])
 }
 
-/// Begin to write: this process is the editor.
-pub fn open() {
+/// Begin to write: this process is the editor. `is_alone` is whether no other one
+/// is writing in it, whose lines are not this one's to take away.
+pub fn open(is_alone: bool) {
     let Some(path) = path() else { return };
     let (tx, rx) = crossbeam_channel::unbounded();
     if LINES.set(tx).is_err() {
@@ -80,7 +83,7 @@ pub fn open() {
     }
     IS_PRINTED_ON.store(is_printed_on(&path), Ordering::Relaxed);
     let to = path.clone();
-    crate::workers::start("log", move || keep(&rx, &to));
+    crate::workers::start("log", move || keep(&rx, &to, is_alone));
     hear_libraries();
     on_panic(path);
     note(format!("Murci {} starts on {} {}, process {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, std::process::id()));
@@ -152,9 +155,9 @@ pub fn flush() {
     }
 }
 
-fn keep(rx: &Receiver<Message>, log: &Path) {
+fn keep(rx: &Receiver<Message>, log: &Path, is_alone: bool) {
     // What the runs before this one said is not kept.
-    if let Err(why) = opened(log).and_then(|_| std::fs::File::create(log)) {
+    if is_alone && let Err(why) = opened(log).and_then(|_| std::fs::File::create(log)) {
         eprintln!("{}: {why}", log.display());
     }
     let zone = jiff::tz::TimeZone::system();
@@ -319,7 +322,7 @@ mod tests {
         for _ in 0..2 {
             let (tx, rx) = crossbeam_channel::unbounded();
             let to = log.clone();
-            let writer = std::thread::spawn(move || keep(&rx, &to));
+            let writer = std::thread::spawn(move || keep(&rx, &to, true));
             for n in 0..2 {
                 let (done, is_done) = crossbeam_channel::bounded(1);
                 tx.send(Message::Line { at: jiff::Timestamp::now(), took: None, said: format!("line {n}") }).expect("it listens");
@@ -336,6 +339,8 @@ mod tests {
         let left = std::fs::read_to_string(&log).expect("whole characters");
         assert!(left.len() as u64 <= LATEST + line.len() as u64 && left.len() as u64 > LATEST / 2, "{}", left.len());
         assert!(left.starts_with(&line) && left.ends_with(&format!("{line}the last\n")));
+        write(&log, &format!("{}\n", "x".repeat(ENOUGH as usize))).expect("one long line");
+        assert_eq!(std::fs::metadata(&log).expect("there").len(), LATEST);
         assert_eq!(std::fs::read_dir(&folder).expect("a folder").count(), 1);
     }
 }

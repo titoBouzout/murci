@@ -69,14 +69,16 @@ fn main() -> eframe::Result<()> {
     for folder in launch.folders().filter(|_| launch.wait) {
         complain!("murci: --wait is for files, {} is only opened", folder.display());
     }
-    if workers::ipc::handoff(&launch) || workers::ipc::start_and_wait(&launch) {
+    let peer = workers::ipc::handoff(&launch);
+    if peer == workers::ipc::Peer::Took || workers::ipc::start_and_wait(&launch) {
         return Ok(());
     }
     #[cfg(unix)]
     if workers::ipc::start_and_leave(&launch) {
         return Ok(());
     }
-    logfile::open();
+    let is_alone = peer != workers::ipc::Peer::Silent;
+    logfile::open(is_alone);
     launch::leave_folder();
     #[cfg(target_os = "macos")]
     {
@@ -93,7 +95,13 @@ fn main() -> eframe::Result<()> {
     // how big the window was and where. A window is *built* with its size, so
     // that answer is needed before there is a window to ask — read once and
     // handed on, so the file is not read twice on the way up.
-    let (session, session_lost) = user::session::Session::load();
+    let (session, session_lost) = match is_alone {
+        true => user::session::Session::load(),
+        false => {
+            user::session::stay_apart();
+            (None, Some("another Murci has it and does not answer, so this one starts without it".to_string()))
+        }
+    };
     let session = session.map(|session| if launch.is_bare() { session.without_missing() } else { session });
     let geometry = session.as_ref().map(|s| s.geometry).unwrap_or_default();
 

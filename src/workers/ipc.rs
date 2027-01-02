@@ -227,8 +227,18 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
 // The second launch
 // ---------------------------------------------------------------------------
 
-/// Give this launch to the editor that is already running. `true` means it
-/// took it, and this process has nothing left to do but exit.
+/// What became of giving a launch to the editor that is already running.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Peer {
+    /// There is none.
+    None,
+    /// It took it, and this process has nothing left to do but exit.
+    Took,
+    /// It is there and does not answer: its session and its log are still its own.
+    Silent,
+}
+
+/// Give this launch to the editor that is already running.
 ///
 /// Called from `main`, before the window exists: a process that hands its
 /// arguments over must never paint a frame, or starting the editor twice
@@ -237,12 +247,14 @@ pub fn spawn(actions: Sender<Action>, desktops: DesktopsHandle) -> IpcHandle {
 /// What it costs when nothing is running: one directory listing of `run/` and
 /// one refused connect per socket left behind by a process that crashed. Those
 /// are swept while we are looking at them, so the cost is not paid twice.
-pub fn handoff(launch: &Launch) -> bool {
+pub fn handoff(launch: &Launch) -> Peer {
     let Some(dir) = registry_dir() else {
-        return false;
+        return Peer::None;
     };
-    let Some(peer) = live_peer(&dir) else {
-        return false;
+    let peer = match live_peer(&dir) {
+        Ok(Some(peer)) => peer,
+        Ok(None) => return Peer::None,
+        Err(Unanswered) => return Peer::Silent,
     };
 
     #[cfg(windows)]
@@ -250,20 +262,23 @@ pub fn handoff(launch: &Launch) -> bool {
     // Nothing at all is still a launch, the desktop icon clicked again, and
     // the answer to it is a window.
     let Ok(message) = serde_json::to_string(launch) else {
-        return false;
+        return Peer::Silent;
     };
-    let Ok(mut stream) = meeting::connect(&peer) else {
-        return false;
-    };
-    if message.len() > HEARD || told(&mut stream, &format!("launch\t{message}\n")).is_err() {
-        return false;
+    if message.len() > HEARD {
+        return Peer::Silent;
     }
+    let given = meeting::connect(&peer).and_then(|mut stream| told(&mut stream, &format!("launch\t{message}\n")).map(|()| stream));
+    let mut stream = match given {
+        Ok(stream) => stream,
+        Err(why) if is_gone(&peer, &why) => return Peer::None,
+        Err(_) => return Peer::Silent,
+    };
     if launch.wait && launch.files().next().is_some() {
         // However long it takes: it ends when they are closed, or the editor is.
         let _ = stream.set_read_timeout(None);
         let _ = std::io::copy(&mut stream, &mut std::io::sink());
     }
-    true
+    Peer::Took
 }
 
 /// With no editor running, start one apart and wait for the files here: one
@@ -280,7 +295,7 @@ pub fn start_and_wait(launch: &Launch) -> bool {
         // Before it is asked for: another launch may have been first, and then
         // this one ended by handing over to it.
         let is_over = !matches!(started.try_wait(), Ok(None));
-        if handoff(&awaited) {
+        if handoff(&awaited) == Peer::Took {
             return true;
         }
         if is_over {
@@ -340,7 +355,7 @@ pub fn start_and_leave(launch: &Launch) -> bool {
         }
     }
     let piped = Launch { text: launch.text.clone(), token: launch.token.clone(), ..Default::default() };
-    if piped.text.is_some() && !handoff(&piped) {
+    if piped.text.is_some() && handoff(&piped) != Peer::Took {
         complain!("murci: what came through the pipe did not reach the editor");
     }
     true
@@ -351,6 +366,11 @@ fn socket_of(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("w-{pid}.sock"))
 }
 
+/// And of which process an editor reached there is.
+fn pid_of(socket: &Path) -> Option<u32> {
+    socket.file_stem()?.to_str()?.strip_prefix("w-")?.parse().ok()
+}
+
 /// The longest line heard, which is a pipe's text and what goes with it.
 const HEARD: usize = 256 * 1024 * 1024;
 
@@ -358,8 +378,7 @@ const HEARD: usize = 256 * 1024 * 1024;
 /// unless that one says which other may.
 #[cfg(windows)]
 fn let_forward(peer: &Path) {
-    let pid = peer.file_stem().and_then(|name| name.to_str()?.strip_prefix("w-")?.parse().ok());
-    if let Some(pid) = pid {
+    if let Some(pid) = pid_of(peer) {
         // SAFETY: a call with a number in it; a process that is gone is an error nothing depends on.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
     }
@@ -380,22 +399,34 @@ pub fn read_back(text: &str) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// A process of this install that answers. The first one found — there is
-/// normally one, and any of them can take a launch. Sockets that do not answer
-/// belong to a process that is gone, and go with it.
-fn live_peer(dir: &Path) -> Option<PathBuf> {
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+/// An editor is there and says nothing.
+#[derive(Debug)]
+struct Unanswered;
+
+/// A process of this install that answers, given a while to: it may only be
+/// waking up.
+fn live_peer(dir: &Path) -> Result<Option<PathBuf>, Unanswered> {
+    const TRIES: usize = 6;
+    (1..TRIES).find_map(|_| answering(dir).ok()).map_or_else(|| answering(dir), Ok)
+}
+
+/// The first one found: there is normally one, and any of them can take a
+/// launch. The socket of a process that is gone goes with it.
+fn answering(dir: &Path) -> Result<Option<PathBuf>, Unanswered> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(None) };
+    let mut is_silent = false;
+    for entry in entries.flatten() {
         let socket = entry.path();
         if socket.extension().is_none_or(|e| e != "sock") {
             continue;
         }
         match ask(&socket, "ping\n") {
-            Ok(()) => return Some(socket),
-            Err(why) if is_gone(&why) => _ = crate::workers::delete::file(&socket),
-            Err(why) => complain!("murci: the editor at {} does not answer: {why}", socket.display()),
+            Ok(()) => return Ok(Some(socket)),
+            Err(why) if is_gone(&socket, &why) => _ = crate::workers::delete::file(&socket),
+            Err(_) => is_silent = true,
         }
     }
-    None
+    if is_silent { Err(Unanswered) } else { Ok(None) }
 }
 
 // ---------------------------------------------------------------------------
@@ -500,7 +531,7 @@ fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
                 }
                 match show(&owner, path) {
                     Ok(()) => return Claim::Elsewhere,
-                    Err(why) if is_gone(&why) => {}
+                    Err(why) if is_gone(&owner, &why) => {}
                     // It has the file all the same.
                     Err(_) => return Claim::Ours { published: false },
                 }
@@ -553,7 +584,7 @@ fn sweep(dir: &Path, me: &Path) {
         if socket == me || socket.extension().is_none_or(|e| e != "sock") {
             continue;
         }
-        if ask(&socket, "ping\n").is_err_and(|why| is_gone(&why)) {
+        if ask(&socket, "ping\n").is_err_and(|why| is_gone(&socket, &why)) {
             let _ = crate::workers::delete::file(&socket);
         }
     }
@@ -566,10 +597,35 @@ fn ask(socket: &Path, message: &str) -> std::io::Result<()> {
     told(&mut meeting::connect(socket)?, message)
 }
 
-/// Whether nobody is there any more, rather than somebody too busy or stopped
-/// to answer: that one still has its files and its session.
-fn is_gone(why: &std::io::Error) -> bool {
-    !matches!(why.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+/// Whether nobody is there any more, rather than somebody too busy or stopped to
+/// answer, or another user's: that one still has its files and its session.
+/// Windows tells of a port nobody listens on as of one that is slow, so the
+/// system is asked about the process.
+fn is_gone(socket: &Path, why: &std::io::Error) -> bool {
+    matches!(why.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) || !pid_of(socket).is_some_and(is_running)
+}
+
+#[cfg(unix)]
+fn is_running(pid: u32) -> bool {
+    let pid = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw);
+    pid.is_some_and(|pid| matches!(rustix::process::test_kill_process(pid), Ok(()) | Err(rustix::io::Errno::PERM)))
+}
+
+#[cfg(windows)]
+fn is_running(pid: u32) -> bool {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: a call with numbers in it; the handle it gives is ours to close.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+    }
+    // SAFETY: just opened, and nobody else's.
+    let _closed = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut code = 0;
+    // SAFETY: the handle is open until the end of this.
+    unsafe { GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE as u32 }
 }
 
 /// Say a line and wait for the acknowledgement rather than assuming: a socket
@@ -797,12 +853,12 @@ mod tests {
         let ghost = dir.join("w-11.sock");
         std::fs::write(&ghost, b"").unwrap();
 
-        let peer = live_peer(&dir).expect("the process that answers");
+        let peer = live_peer(&dir).unwrap().expect("the process that answers");
         assert_eq!(peer, live);
         let dead = temp_dir("handoff-dead");
         let ghost = dead.join("w-12.sock");
         std::fs::write(&ghost, b"").unwrap();
-        assert_eq!(live_peer(&dead), None);
+        assert_eq!(live_peer(&dead).unwrap(), None);
         assert!(!ghost.exists(), "the socket of a dead process is swept");
 
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2));
@@ -862,22 +918,29 @@ mod tests {
 
     /// An editor that is there and does not answer keeps its name and its files;
     /// one that is gone leaves both.
-    #[cfg(unix)]
     #[test]
     fn an_editor_too_slow_to_answer_is_not_taken_for_a_dead_one() {
         let dir = temp_dir("slow");
-        let (slow, me) = (dir.join("w-40.sock"), dir.join("w-41.sock"));
-        let listener = std::os::unix::net::UnixListener::bind(&slow).unwrap();
-        let file = PathBuf::from("/tmp/held.rs");
-        assert!(matches!(claim(&dir, &slow, &file), Claim::Ours { published: true }));
-        assert!(live_peer(&dir).is_none());
+        // This process is one that runs, and that number is no process's.
+        let (slow, dead, me) = (socket_of(&dir, std::process::id()), socket_of(&dir, u32::MAX - 1), dir.join("w-41.sock"));
+        #[cfg(unix)]
+        let listeners = [&slow, &dead].map(|socket| std::os::unix::net::UnixListener::bind(socket).unwrap());
+        #[cfg(windows)]
+        let listeners = [&slow, &dead].map(|socket| {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+            std::fs::write(socket, format!("{}\npassword\n", listener.local_addr().unwrap().port())).unwrap();
+            listener
+        });
+        let (held, left) = (PathBuf::from("/tmp/held.rs"), PathBuf::from("/tmp/left.rs"));
+        assert!(matches!(claim(&dir, &slow, &held), Claim::Ours { published: true }));
+        assert!(matches!(claim(&dir, &dead, &left), Claim::Ours { published: true }));
+        assert!(matches!(claim(&dir, &me, &held), Claim::Ours { published: false }));
+        assert!(matches!(claim(&dir, &me, &left), Claim::Ours { published: true }));
+        assert!(answering(&dir).is_err());
         sweep(&dir, &me);
-        assert!(matches!(claim(&dir, &me, &file), Claim::Ours { published: false }));
-        assert!(slow.exists() && read_entry(&entry(&dir, &file)).unwrap().0 == slow);
-
-        drop(listener);
-        assert!(matches!(claim(&dir, &me, &file), Claim::Ours { published: true }));
-        assert!(live_peer(&dir).is_none() && !slow.exists());
+        assert!(slow.exists() && !dead.exists());
+        assert_eq!(read_entry(&entry(&dir, &held)).unwrap().0, slow);
+        drop(listeners);
     }
 
     /// A long text piped in is answered for once it is here, however long it

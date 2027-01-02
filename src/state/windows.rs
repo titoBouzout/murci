@@ -93,6 +93,15 @@ impl AppState {
         }
         self.window = to;
         self.win_mut().active_tab = Some(0);
+        self.choose_moved(tabs);
+    }
+
+    /// Several tabs that came to this window together stay chosen, to be moved
+    /// again when this was not the place.
+    fn choose_moved(&mut self, tabs: &[TabId]) {
+        if tabs.len() > 1 {
+            self.win_mut().chosen = tabs.to_vec();
+        }
     }
 
     /// Bring the tabs chosen with one that was dragged along the strip to it, in
@@ -1122,9 +1131,10 @@ impl AppState {
                 }
                 match drop.what {
                     Dropped::Tabs(tabs) => {
-                        for tab in tabs {
-                            self.move_view_to_window(tab, to, w);
+                        for tab in &tabs {
+                            self.move_view_to_window(*tab, to, w);
                         }
+                        self.choose_moved(&tabs);
                     }
                     Dropped::Paths(paths) => self.take_paths(paths, to, w),
                 }

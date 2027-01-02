@@ -45,6 +45,7 @@ impl AppState {
         if is_on_its_way {
             // Asked for again, which only a person does: to be worked in.
             self.win_mut().pane = Pane::Editor;
+            self.win_mut().forget_slot(|what| matches!(what, Restored::Path(at) if *at == path));
         }
         if first {
             w.ipc.open(path);
@@ -491,7 +492,10 @@ impl AppState {
         self.journal.moved = None;
         let session = self.session();
         // Everything the start read is back, and that is all that changed.
-        if self.journal.leaving.is_none() && self.journal.read.take() == Some(session.tabs_read()) {
+        if let Some(read) = self.journal.read.take()
+            && self.journal.leaving.is_none()
+            && read == session.tabs_read()
+        {
             return Err(None);
         }
         self.journal.writing = true;
@@ -586,6 +590,11 @@ impl AppState {
             self.close_popups_from(popup, w);
         }
         let to_last_used = self.settings().close_to_last_used;
+        // Opened again while the rest of its session comes back, it is somebody's.
+        let rank = self.restored_ranks(self.win()).get(index).copied();
+        if let Some(slot) = rank.and_then(|rank| self.win_mut().pending_order.get_mut(rank)) {
+            slot.what = Restored::Missing;
+        }
         let tab = self.win_mut().take_tab(index, to_last_used);
         // The shelf belongs to the view, so it goes when the view does. A job
         // still running behind it keeps running and finds nothing to report

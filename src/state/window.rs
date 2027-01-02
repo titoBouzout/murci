@@ -311,8 +311,11 @@ impl Window {
         if tabs.len() > 1 { Target::Tabs(tabs) } else { Target::Tab(index) }
     }
 
-    /// Notice which tab is in front.
+    /// Notice which tab is in front, but for one only there until another is back.
     pub fn note_visit(&mut self) {
+        if self.is_coming_back() {
+            return;
+        }
         if let Some(id) = self.active_tab_id().filter(|id| self.visited.last() != Some(id)) {
             self.visited.retain(|other| *other != id && self.tabs.iter().any(|tab| tab.id == *other));
             self.visited.push(id);

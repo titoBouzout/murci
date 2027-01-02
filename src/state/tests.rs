@@ -10123,8 +10123,7 @@ aaaa bbbb cccc dddd";
         state.win_mut().pending_active = Some(0);
         state.open_doc_tab(doc);
         let second = state.active_tab_id().unwrap();
-        state.apply(Action::SelectTab(0), &w);
-        state.apply(Action::SelectTab(1), &w);
+        state.win_mut().restored_front = Some(second);
         state.apply(Action::GotoLine { tab: second, line: 40 }, &w);
 
         state.win_mut().pending_active = None;
@@ -17489,6 +17488,22 @@ fn main(el: DOMElement)
         }
     }
 
+    /// A file of no language with a project, that nobody has looked at either.
+    #[test]
+    fn any_open_file_goes_where_a_folder_above_it_does() {
+        for how in EITHER {
+            let mut shown = ShownFolder::followed(how, "unseen-any", &["deep/web/src"]);
+            let (web, site) = (shown.root.join("deep/web"), shown.root.join("deep/site"));
+            std::fs::write(web.join("src/a.txt"), "1\n").unwrap();
+            let doc = shown.state.docs.insert(Document::new(Some(web.join("src/a.txt")), Rope::from_str("1\n")));
+            shown.state.doc_watches_due = true;
+            shown.state.sync_doc_watches(&shown.w);
+            shown.settle();
+            std::fs::rename(&web, &site).unwrap();
+            shown.until("moved", |shown| shown.state.docs[doc].path == Some(site.join("src/a.txt")));
+        }
+    }
+
     /// One taken away and made again is followed again, with what is in it now.
     #[test]
     fn a_folder_nobody_shows_is_followed_again_once_it_is_back() {
@@ -18335,6 +18350,7 @@ fn main(el: DOMElement)
         // The session said "tab 2", and only one tab has arrived: this window
         // is showing nothing it will still be showing when the reads land.
         state.win_mut().pending_active = Some(2);
+        state.win_mut().restored_front = state.active_tab_id();
         assert!(
             !state.shown().contains_key(&first),
             "a tab on its way past is not the one being restored"
@@ -18343,6 +18359,7 @@ fn main(el: DOMElement)
         // The tab it named is here.
         state.apply(Action::NewFile, &w);
         state.apply(Action::NewFile, &w);
+        state.win_mut().restored_front = state.active_tab_id();
         let third = state.view(state.win().tabs[2].id).unwrap().doc;
         assert_eq!(
             state.shown().get(&third),
@@ -22179,12 +22196,23 @@ fn a_language_can_have_its_headers_pinned_or_not() {
         let first = state.win().id;
         state.apply(Command::TearOffTab.to_action_for(&state, &state.win().tab_target(0)).unwrap(), &w);
         assert_eq!((strip(&state), state.win().active_tab), (vec![ids[0], ids[4]], Some(0)));
-        // And back, dragged.
-        choose(&mut state, &[ids[0], ids[4]]);
+        // And back, dragged: they are still chosen, there and here.
+        assert_eq!(state.win().chosen, [ids[0], ids[4]]);
         state.apply(Action::DropTab(1), &w);
         state.apply(Action::TakeDropped(first), &w);
         assert_eq!(state.windows().len(), 1, "the window left empty is gone");
         assert_eq!(strip(&state), [ids[2], ids[0], ids[4]]);
+        assert_eq!(state.win().chosen, [ids[0], ids[4]]);
+        // To the other side, and from there again.
+        let beside = state.win().group();
+        state.apply(Action::SplitTabs { tabs: vec![ids[0], ids[4]], beside, edge: groups::Edge::Right }, &w);
+        assert_eq!(state.win().chosen, [ids[0], ids[4]]);
+        state.apply(Action::TabsToGroup { tabs: vec![ids[0], ids[4]], group: beside, before: None }, &w);
+        assert_eq!(state.win().chosen, [ids[0], ids[4]]);
+        // Moving another is about that one.
+        state.apply(Action::SplitTabs { tabs: vec![ids[2]], beside, edge: groups::Edge::Right }, &w);
+        assert!(state.win().chosen.is_empty());
+        state.apply(Action::TabsToGroup { tabs: vec![ids[2]], group: beside, before: Some(ids[0]) }, &w);
         choose(&mut state, &[ids[0], ids[4]]);
         state.apply(Action::SelectTab(0), &w);
         assert!(state.win().chosen.is_empty(), "a tab clicked is chosen alone");

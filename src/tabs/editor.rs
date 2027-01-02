@@ -3094,6 +3094,10 @@ impl Page<'_> {
             {
                 actions.push(Action::ClosePopupsOf { view: tab });
             }
+            // Nor are tabs chosen together any more: this one is worked in.
+            if (response.clicked() || response.secondary_clicked() || response.drag_started()) && !state.win().chosen.is_empty() {
+                actions.push(Action::ChooseTabs(Vec::new()));
+            }
             // Clicking inside a popup the pointer opened means it is being
             // read: it stops being something that disappears on its own.
             if (response.clicked() || response.secondary_clicked() || response.drag_started())
@@ -7443,6 +7447,46 @@ mod tests {
             frame(&mut state, vec![button(12.0, false)]);
             let carets: Vec<_> = state.views[&tab].carets().iter().map(Caret::range).collect();
             assert_eq!(carets, wanted);
+        }
+    }
+
+    /// Tabs chosen together are so until somebody goes back to the text.
+    #[test]
+    fn a_click_in_the_text_leaves_no_tabs_chosen() {
+        let (workers, _rx) = crate::workers::Workers::new();
+        for which in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            let ctx = egui::Context::default();
+            let mut state = crate::state::AppState::default();
+            for name in ["a", "b", "c"] {
+                state.apply(Action::FileLoaded { path: format!("/chosen/{name}").into(), text: "text\n".into(), disk: None }, &workers);
+            }
+            let front = state.active_tab_id();
+            let tabs: Vec<_> = state.win().tabs.iter().map(|tab| tab.id).collect();
+            state.apply(Action::ChooseTabs(tabs[1..].to_vec()), &workers);
+            let frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut actions = Vec::new();
+                let _ = crate::testing::frame(&ctx, raw, |ui| actions = crate::ui::render(state, ui));
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+            };
+            // On the text: the minimap is scrolled by, and nobody is in it.
+            let at = Pos2::new(400.0, 300.0);
+            for _ in 0..3 {
+                frame(&mut state, vec![egui::Event::PointerMoved(at)]);
+            }
+            assert_eq!(state.win().chosen, tabs[1..], "not by passing over it");
+            for pressed in [true, false] {
+                frame(&mut state, vec![egui::Event::PointerButton { pos: at, button: which, pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+            frame(&mut state, vec![]);
+            assert!(state.win().chosen.is_empty(), "{which:?}");
+            assert_eq!(state.active_tab_id(), front);
         }
     }
 

@@ -1077,7 +1077,7 @@ struct Watches {
     installed: HashSet<PathBuf>,
     /// The folders the system gives no watch on, until they may be others.
     refused: HashSet<PathBuf>,
-    /// By the folder a file is in, those its project was looked for in.
+    /// By the folder an open file is in, those above it that say what it is part of.
     projects: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
@@ -1088,6 +1088,23 @@ impl Watches {
             self.projects.retain(|folder, _| dirs.contains(folder));
         }
         self.wanted.insert(scope, (dirs, files));
+    }
+
+    /// Follow those above a folder with an open file in it: as they were just
+    /// looked up, or once. Answers whether they are others than before.
+    fn follow_above(&mut self, folder: &Path, inside: Option<&[PathBuf]>) -> bool {
+        if inside.is_none() && self.projects.contains_key(folder) {
+            return false;
+        }
+        let followed = match inside {
+            Some(inside) => super::project::followed(inside),
+            None => super::project::followed(&super::project::inside(folder)),
+        };
+        if self.projects.get(folder) == Some(&followed) {
+            return false;
+        }
+        self.projects.insert(folder.to_path_buf(), followed);
+        true
     }
 
     /// Every folder wanted, for whatever it is.
@@ -1160,7 +1177,8 @@ impl Watches {
             // An error is a watch that went with its folder.
             let _ = d.unwatch(&path);
         }
-        self.refused.retain(|path| !rearm(path));
+        let wanted: HashSet<PathBuf> = self.folders().into_iter().cloned().collect();
+        self.refused.retain(|path| !rearm(path) && wanted.contains(path));
         let (drop, add) = self.diff();
         for path in drop {
             let _ = d.unwatch(&path);
@@ -1421,6 +1439,7 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
         // Dropped, which is the answer, once this burst is through.
         let mut quieted: Vec<Sender<()>> = Vec::new();
         let mut rearm = false;
+        let mut is_declared = false;
         let mut probe: Option<FsRequest> = None;
         let mut heads: Vec<PathBuf> = Vec::new();
         let batch: Vec<FsRequest> = first.into_iter().chain(rx.try_iter()).collect();
@@ -1436,9 +1455,12 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     if scope == WatchScope::Docs {
                         let _turn = take(&turn);
                         watches.declare_repos(&dirs);
+                        for folder in &dirs {
+                            watches.follow_above(folder, None);
+                        }
                     }
                     watches.declare(scope, dirs, files);
-                    declare(&interest, &watches, checker.is_none());
+                    is_declared = true;
                 }
                 FsRequest::Check => {
                     checker.get_or_insert_default().look_by_itself();
@@ -1472,16 +1494,10 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                     let _ = actions.send(Action::NamesFound { view, from, found });
                 }
                 FsRequest::FindProject { path, language } => {
-                    let inside = {
-                        let _turn = take(&turn);
-                        super::project::inside(&path)
-                    };
-                    if let Some(folder) = path.parent()
-                        && watches.projects.get(folder) != Some(&inside)
-                    {
-                        watches.projects.insert(folder.to_path_buf(), inside.clone());
-                        declare(&interest, &watches, checker.is_none());
-                    }
+                    let _turn = take(&turn);
+                    let folder = path.parent().unwrap_or(&path);
+                    let inside = super::project::inside(folder);
+                    is_declared |= watches.follow_above(folder, Some(&inside));
                     projects.push((path, language, inside));
                 }
                 _ => {}
@@ -1514,6 +1530,9 @@ fn follow(mut checker: Option<Checker>, rx: Receiver<FsRequest>, actions: Sender
                 let _turn = take(&turn);
                 watches.declare_repos(&dirs);
             }
+            is_declared = true;
+        }
+        if is_declared {
             declare(&interest, &watches, checker.is_none());
         }
         // Watches first: arming before reading means a file that appears

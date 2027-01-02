@@ -188,9 +188,11 @@ fn has_packages(language: Language) -> bool {
 pub fn is_moved_by(language: Language, path: &Path, touch: Touch) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
     let came_or_went = touch != Touch::Changed;
-    came_or_went && name == PACKAGES && has_packages(language)
+    // A lock file is written again with what is installed, its TypeScript too.
+    let is_installed_by = has_packages(language);
+    came_or_went && name == PACKAGES && is_installed_by
         || marks(language).any(|mark| match mark {
-            Named(mark) => came_or_went && *mark == name,
+            Named(mark) => (came_or_went || is_installed_by) && *mark == name,
             Ending(end) => came_or_went && name.ends_with(end),
             Saying(mark, _) => *mark == name,
         })
@@ -225,24 +227,35 @@ fn installed(part: Component) -> bool {
     part.as_os_str().to_str().is_some_and(|part| INSTALLED.contains(&part))
 }
 
-/// The folder a file is in, as part of a project: a dependency is in the one it
-/// was installed for.
-fn own_folder(file: &Path) -> PathBuf {
-    file.parent().into_iter().flat_map(Path::components).take_while(|part| !installed(*part)).collect()
+/// A folder as part of a project: a dependency is in the one it was installed for.
+fn own_folder(folder: &Path) -> PathBuf {
+    folder.components().take_while(|part| !installed(*part)).collect()
 }
 
-/// The folders a file's project may start in, its own first: never above its
+/// The folders the project of the files in one may start in, its own first: never above its
 /// repository, or a stray mark higher up would make one project of every
 /// repository there. Nor home, nor the root of a disk.
-pub fn inside(file: &Path) -> Vec<PathBuf> {
+pub fn inside(folder: &Path) -> Vec<PathBuf> {
     let mut inside: Vec<PathBuf> = Vec::new();
-    for dir in own_folder(file).ancestors().take_while(|dir| crate::state::worth_showing(dir)) {
+    for dir in own_folder(folder).ancestors().take_while(|dir| crate::state::worth_showing(dir)) {
         inside.push(dir.to_path_buf());
         if dir.join(".git").exists() {
             break;
         }
     }
     inside
+}
+
+/// Those of [`inside`] to follow: as far as the disk the files are on goes. Above
+/// it is another, which may not answer, and has other things to tell.
+pub fn followed(inside: &[PathBuf]) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let disk_of = |dir: &PathBuf| std::fs::metadata(dir).ok().map(|meta| std::os::unix::fs::MetadataExt::dev(&meta));
+    // Every disk has a name of its own there, and what is above it is nothing.
+    #[cfg(not(unix))]
+    let disk_of = |_: &PathBuf| Option::<u64>::None;
+    let own = inside.iter().find_map(disk_of);
+    inside.iter().take_while(|dir| disk_of(dir).is_none_or(|disk| Some(disk) == own)).cloned().collect()
 }
 
 /// The project starting in one of these folders, which are those of [`inside`],
@@ -299,6 +312,10 @@ fn is_a_workspace(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn inside_of(file: &Path) -> Vec<PathBuf> {
+        inside(file.parent().unwrap())
+    }
+
     /// A tree of files under a repository, so nothing above it is looked at.
     fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let root = crate::testing::temp_root().join(name);
@@ -320,12 +337,12 @@ mod tests {
             ("api/package.json", PACKAGE),
             ("app/Cargo.toml", "[package]\n"),
         ]);
-        assert_eq!(of(&inside(&root.join("web/src/a.ts")), Language::TypeScript), Some(root.join("web")));
-        assert_eq!(of(&inside(&root.join("api/a.js")), Language::JavaScript), Some(root.join("api")));
-        assert_eq!(of(&inside(&root.join("app/src/main.rs")), Language::Rust), Some(root.join("app")));
+        assert_eq!(of(&inside_of(&root.join("web/src/a.ts")), Language::TypeScript), Some(root.join("web")));
+        assert_eq!(of(&inside_of(&root.join("api/a.js")), Language::JavaScript), Some(root.join("api")));
+        assert_eq!(of(&inside_of(&root.join("app/src/main.rs")), Language::Rust), Some(root.join("app")));
         // Another language's project is not this one's.
-        assert_eq!(of(&inside(&root.join("app/tool.js")), Language::JavaScript), Some(root.clone()));
-        assert_eq!(of(&inside(&root.join("web/a.css")), Language::Css), None);
+        assert_eq!(of(&inside_of(&root.join("app/tool.js")), Language::JavaScript), Some(root.clone()));
+        assert_eq!(of(&inside_of(&root.join("web/a.css")), Language::Css), None);
     }
 
     /// A stray lock above them does not make one project of two repositories.
@@ -337,8 +354,8 @@ mod tests {
             ("one/package.json", PACKAGE),
             ("two/package.json", PACKAGE),
         ]);
-        assert_eq!(of(&inside(&root.join("one/a.ts")), Language::TypeScript), Some(root.join("one")));
-        assert_eq!(of(&inside(&root.join("two/a.ts")), Language::TypeScript), Some(root.clone()));
+        assert_eq!(of(&inside_of(&root.join("one/a.ts")), Language::TypeScript), Some(root.join("one")));
+        assert_eq!(of(&inside_of(&root.join("two/a.ts")), Language::TypeScript), Some(root.clone()));
     }
 
     /// What is installed or built together is one, from any part of it.
@@ -357,11 +374,11 @@ mod tests {
             ("cs/All.sln", ""),
             ("cs/part/Part.csproj", ""),
         ]);
-        assert_eq!(of(&inside(&root.join("js/packages/a/x.ts")), Language::TypeScript), Some(root.join("js")));
-        assert_eq!(of(&inside(&root.join("rs/a/src/lib.rs")), Language::Rust), Some(root.join("rs")));
-        assert_eq!(of(&inside(&root.join("lone/esm/x.js")), Language::JavaScript), Some(root.join("lone")));
-        assert_eq!(of(&inside(&root.join("java/part/X.java")), Language::Java), Some(root.join("java")));
-        assert_eq!(of(&inside(&root.join("cs/part/X.cs")), Language::CSharp), Some(root.join("cs")));
+        assert_eq!(of(&inside_of(&root.join("js/packages/a/x.ts")), Language::TypeScript), Some(root.join("js")));
+        assert_eq!(of(&inside_of(&root.join("rs/a/src/lib.rs")), Language::Rust), Some(root.join("rs")));
+        assert_eq!(of(&inside_of(&root.join("lone/esm/x.js")), Language::JavaScript), Some(root.join("lone")));
+        assert_eq!(of(&inside_of(&root.join("java/part/X.java")), Language::Java), Some(root.join("java")));
+        assert_eq!(of(&inside_of(&root.join("cs/part/X.cs")), Language::CSharp), Some(root.join("cs")));
     }
 
     #[test]
@@ -372,7 +389,7 @@ mod tests {
         ]);
         let dep = root.join("web/node_modules/dep/index.d.ts");
         assert!(is_installed(&dep));
-        assert_eq!(of(&inside(&dep), Language::TypeScript), Some(root.join("web")));
+        assert_eq!(of(&inside_of(&dep), Language::TypeScript), Some(root.join("web")));
     }
 
     /// A part with another TypeScript than the whole is not served by the
@@ -383,9 +400,9 @@ mod tests {
         for (part, version) in [("", "7.1.2"), ("same", "7.1.2"), ("old", "5.9.3")] {
             typescript::pretend(&root.join(part), version).expect("write");
         }
-        assert_eq!(of(&inside(&root.join("same/a.ts")), Language::TypeScript), Some(root.clone()));
-        assert_eq!(of(&inside(&root.join("old/src/a.ts")), Language::TypeScript), Some(root.join("old")));
-        assert_eq!(of(&inside(&root.join("old/node_modules/x/a.d.ts")), Language::TypeScript), Some(root.join("old")));
+        assert_eq!(of(&inside_of(&root.join("same/a.ts")), Language::TypeScript), Some(root.clone()));
+        assert_eq!(of(&inside_of(&root.join("old/src/a.ts")), Language::TypeScript), Some(root.join("old")));
+        assert_eq!(of(&inside_of(&root.join("old/node_modules/x/a.d.ts")), Language::TypeScript), Some(root.join("old")));
     }
 
     #[test]
@@ -395,9 +412,9 @@ mod tests {
             ("py/pyproject.toml", "[project]\n"),
             ("linted/pyproject.toml", "[tool.ruff.lint]\n"),
         ]);
-        assert_eq!(set_up_for(&inside(&root.join("web/src/a.ts")), Language::TypeScript), ["biome"]);
-        assert_eq!(set_up_for(&inside(&root.join("py/a.py")), Language::Python), [""; 0]);
-        assert_eq!(set_up_for(&inside(&root.join("linted/a.py")), Language::Python), ["ruff"]);
+        assert_eq!(set_up_for(&inside_of(&root.join("web/src/a.ts")), Language::TypeScript), ["biome"]);
+        assert_eq!(set_up_for(&inside_of(&root.join("py/a.py")), Language::Python), [""; 0]);
+        assert_eq!(set_up_for(&inside_of(&root.join("linted/a.py")), Language::Python), ["ruff"]);
     }
 
     #[test]
@@ -417,6 +434,7 @@ mod tests {
             (Language::Rust, "Cargo.lock", Touch::Changed, false),
             (Language::Rust, "Cargo.toml", Touch::Changed, true),
             (Language::TypeScript, "Cargo.lock", Touch::Created, false),
+            (Language::TypeScript, "yarn.lock", Touch::Changed, true),
             (Language::TypeScript, "node_modules", Touch::Created, true),
             (Language::Python, "node_modules", Touch::Created, false),
             (Language::CSharp, "All.sln", Touch::Deleted, true),

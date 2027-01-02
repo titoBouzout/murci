@@ -294,9 +294,14 @@ impl Window {
         self.tabs.insert(at, Tab { group, ..tab });
     }
 
+    /// What the session had here is not waited for as such any more.
+    pub(super) fn forget_slot(&mut self, which: impl Fn(&Restored) -> bool) {
+        self.pending_order.iter_mut().filter(|slot| which(&slot.what)).for_each(|slot| slot.what = Restored::Missing);
+    }
+
     /// Whether the tab in front is only there until the one of the session is.
     pub fn is_coming_back(&self) -> bool {
-        self.pending_active.is_some() && self.restored_front.is_none_or(|front| self.active_tab_id() == Some(front))
+        self.pending_active.is_some() && self.active_tab_id() == self.restored_front
     }
 
     /// Let go of the groups with nothing in them, but for those a session's
@@ -359,7 +364,10 @@ impl AppState {
         rest.splice(at..at, moving);
         win.tabs = rest;
         win.active_tab = win.tabs.iter().position(|tab| Some(tab.id) == front);
-        win.chosen.clear();
+        // Moved together they stay chosen, to be moved again.
+        if !tabs.iter().any(|tab| win.chosen.contains(tab)) {
+            win.chosen.clear();
+        }
         // A popup hangs off a view that may no longer be where it was.
         self.close_popups_from(0, w);
     }

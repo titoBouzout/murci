@@ -3,7 +3,7 @@
 //! Whatever can outlive [`DELAY`] is listed here, no matter which part of the
 //! editor is doing it: whoever does the work describes it as [`Work`] and holds
 //! the [`Reporter`] that starting it gives back. The status line's indicator
-//! turns while anything here is running, and opens onto the list.
+//! is colored while anything here is running, and opens onto the list.
 //!
 //! - **Cost is the tasks, and there are as many of them as were started.**
 //! - **A `Reporter` throttles**: a copy of a thousand small files is not a

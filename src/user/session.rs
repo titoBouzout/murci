@@ -712,6 +712,15 @@ static LEFT: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
 /// Whether the file there is one that was not read and could not be moved.
 static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether another editor has the session, and this one writes a file of its own.
+static APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Leave the session to an editor that is there and does not answer. What is
+/// unsaved in this one goes beside it, where somebody may find it.
+pub fn stay_apart() {
+    APART.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Move a file that was not read out of the way, to a name nothing has.
 fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     let names = std::iter::once("unreadable.json".to_string()).chain((2..).map(|n| format!("unreadable-{n}.json")));
@@ -737,6 +746,7 @@ impl Session {
             tabs.len().hash(&mut hasher);
             for tab in tabs {
                 (&tab.path, tab.is_pinned, tab.group, tab.copy_of, &tab.text).hash(&mut hasher);
+                format!("{:?} {:?} {:?}", tab.git, tab.find, tab.search).hash(&mut hasher);
             }
         }
         hasher.finish()
@@ -825,7 +835,10 @@ impl Session {
     }
 
     fn save(&self) -> Result<(), String> {
-        let path = super::session_path().ok_or("no config directory")?;
+        let mut path = super::session_path().ok_or("no config directory")?;
+        if APART.load(std::sync::atomic::Ordering::Relaxed) {
+            path.set_extension(format!("{}.json", std::process::id()));
+        }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         if HELD.load(std::sync::atomic::Ordering::Relaxed) {
             set_aside(&path).map_err(|err| format!("the one there was not read, and cannot be put aside: {err}"))?;

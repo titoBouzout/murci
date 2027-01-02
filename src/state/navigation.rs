@@ -86,8 +86,8 @@ impl AppState {
         // file lands as the active tab so the next one goes after it, so a
         // session of twelve files would otherwise write twelve places nobody
         // visited over the ones the session was keeping — and back would walk
-        // the restore instead of the work. `pending_active` is set for exactly
-        // as long as a window is coming back.
+        // the restore instead of the work. `is_coming_back` is so for
+        // exactly as long as nobody has gone to another tab.
         if self.win().is_coming_back() {
             return;
         }

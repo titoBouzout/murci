@@ -657,10 +657,56 @@ fn files_still_coming_back_take_nobody_from_their_tab() {
     }
 }
 
+/// Before any of them is back a new tab is somebody's, and so is one of them
+/// closed and asked for again, or asked for while it is on its way.
+#[test]
+fn what_is_asked_for_while_a_session_comes_back_is_in_front() {
+    let [a, b] = ["a", "b"].map(|name| temp_path(&format!("asked-meanwhile-{name}")));
+    let tab = |path: &PathBuf| session::TabSession { path: Some(path.clone()), ..Default::default() };
+    let session = Session { tabs: [&a, &b].map(tab).into(), active: Some(0), ..Default::default() };
+    let land = |state: &mut AppState, w: &Workers, path: &PathBuf| state.apply(Action::FileLoaded { path: path.clone(), text: "x\n".into(), disk: Some(1) }, w);
+    let in_front = |state: &AppState| state.doc_of(state.active_tab_id().unwrap()).unwrap().path.clone();
+
+    let (w, _rx) = Workers::new();
+    let mut state = AppState::default();
+    state.restore_session(session.clone(), &w);
+    state.apply(Action::NewFile, &w);
+    assert_eq!(state.on_show(state.win()), [state.active_tab_id().unwrap()]);
+    land(&mut state, &w, &a);
+    land(&mut state, &w, &b);
+    assert_eq!(in_front(&state), None, "the new one");
+
+    for is_closed in [true, false] {
+        let mut state = AppState::default();
+        let mut three = session.clone();
+        three.tabs.push(tab(&temp_path("asked-meanwhile-never")));
+        state.restore_session(three, &w);
+        land(&mut state, &w, &a);
+        if is_closed {
+            land(&mut state, &w, &b);
+            let index = state.win().tabs.iter().position(|tab| state.doc_of(tab.id).unwrap().path.as_ref() == Some(&b)).unwrap();
+            state.apply(Action::CloseTab(index), &w);
+        }
+        assert_eq!(in_front(&state).as_ref(), Some(&a));
+        state.apply(Action::OpenPath(b.clone()), &w);
+        land(&mut state, &w, &b);
+        assert_eq!(in_front(&state).as_ref(), Some(&b), "closed before: {is_closed}");
+    }
+}
+
 /// Tabs coming back are what the session on the disk says already.
 #[test]
 fn a_session_just_read_is_not_written_again() {
-    let (state, _w, _rx, _paths) = opened(&[("read-one", b"1\n"), ("read-two", b"2\n")]);
+    let (mut state, w, _rx, _paths) = opened(&[("read-one", b"1\n"), ("read-two", b"2\n"), ("read-three", b"3\n")]);
+    // With what a tab may be besides a file: unsaved, pinned, beside, twice.
+    let ids: Vec<_> = state.win().tabs.iter().map(|tab| tab.id).collect();
+    type_in(&mut state, &w, ids[0], "unsaved");
+    state.pin_tabs(&ids[1..2], true);
+    state.apply(Action::SplitTabs { tabs: vec![ids[2]], beside: state.win().group(), edge: groups::Edge::Right }, &w);
+    state.apply(Action::CloneTab(0), &w);
+    state.apply(Action::NewFile, &w);
+    let blank = state.active_tab_id().unwrap();
+    type_in(&mut state, &w, blank, "nowhere else");
     let session = state.session();
     for is_changed in [false, true] {
         let (w, rx) = Workers::new();

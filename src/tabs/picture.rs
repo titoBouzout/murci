@@ -59,8 +59,13 @@ impl TabContent for PictureTab {
                 painter.image(texture, at, whole(Vec2::splat(1.0)), Color32::WHITE);
             }
         }
-        if (response.clicked() || response.drag_started()) && cx.state.win().pane != Pane::Editor {
-            actions.push(Action::FocusPane(Pane::Editor));
+        if response.clicked() || response.drag_started() {
+            if cx.state.win().pane != Pane::Editor {
+                actions.push(Action::FocusPane(Pane::Editor));
+            }
+            if !cx.state.win().chosen.is_empty() {
+                actions.push(Action::ChooseTabs(Vec::new()));
+            }
         }
         actions
     }
