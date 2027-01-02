@@ -122,14 +122,15 @@ fn windows_resources() {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=.syntaxes/stamp");
-    println!("cargo:rerun-if-changed=.syntaxes/extra-licences");
+    // The files and not only the stamps: one may be put in or taken out by hand.
+    for folder in ["Packages", "extra", "extra-licences", "extra-themes", "sources"] {
+        println!("cargo:rerun-if-changed=.syntaxes/{folder}");
+    }
     println!("cargo:rerun-if-changed={CRATES}");
     println!("cargo:rerun-if-changed=src/syntax/untangle.rs");
     println!("cargo:rerun-if-changed=src/syntax/harvest.rs");
     println!("cargo:rerun-if-changed=src/syntax/sources.rs");
     println!("cargo:rerun-if-changed=src/syntax/sources.json");
-    println!("cargo:rerun-if-changed=.syntaxes/sources/commits");
     println!("cargo:rerun-if-changed=src/syntax/Find Results.sublime-syntax");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_FETCH");
     println!("cargo:rerun-if-env-changed=MURCI_SYNTAXES_SOURCE");
@@ -208,9 +209,10 @@ fn main() {
         println!("cargo:warning=syntaxes: third-party: {e}");
     }
     // Then a repository at a time, each without what is there already.
+    let sources_staged = out.join("sources");
+    let _ = std::fs::remove_dir_all(&sources_staged);
     for source in &sources {
-        let at = out.join("sources").join(&source.package);
-        let _ = std::fs::remove_dir_all(&at);
+        let at = sources_staged.join(&source.package);
         let written = |text: &str| sources::rewritten(text, &source.written);
         let drop_if = |name: &str, scope: &str| ours.contains(name) || ours.contains(scope);
         let from = cache.join("sources").join(&source.package);
