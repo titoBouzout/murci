@@ -397,6 +397,7 @@ src/
   disk.rs       the one name a file has (`real`), and replacing its contents
   main.rs       bootstrap
   launch.rs     what a launch asks for: the command line, a pipe, the folder it was made in
+  listing.rs    the languages and servers listed in the README and on the website, written from our tables
   hygiene.rs    repository self-checks: no machine-specific paths, every make
                 target on `make help`, every MURCI_* in the README
   testing.rs    the one folder the tests may write in

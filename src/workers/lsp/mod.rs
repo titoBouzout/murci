@@ -16,7 +16,7 @@ use crate::state::document::{Change, Diagnostic};
 use crate::syntax::Language;
 
 mod install;
-mod known;
+pub mod known;
 mod parse;
 mod python;
 mod registry;

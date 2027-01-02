@@ -16,6 +16,8 @@ mod tabs;
 #[cfg(test)]
 mod hygiene;
 #[cfg(test)]
+mod listing;
+#[cfg(test)]
 mod testing;
 mod ui;
 mod user;

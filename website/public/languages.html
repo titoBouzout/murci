@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Languages in Murci</title>
+<meta name="description" content="Every language Murci colors, and the language servers it knows for each.">
+<link rel="canonical" href="https://murci.quack.uy/languages">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Languages in Murci">
+<meta property="og:description" content="Every language Murci colors, and the language servers it knows for each.">
+<meta property="og:url" content="https://murci.quack.uy/languages">
+<meta property="og:image" content="https://murci.quack.uy/images/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/murci.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar">
+  <nav class="wide" aria-label="Main">
+    <a class="home" href="/"><img src="/murci.svg" alt="" width="30" height="30">Murci</a>
+    <a class="extra" href="/#features">Features</a>
+    <a href="/docs">Docs</a>
+    <a href="https://github.com/titoBouzout/murci">GitHub</a>
+    <a href="/#download">Download</a>
+  </nav>
+</header>
+<main class="wide">
+  <article class="text all">
+    <h1>Languages</h1>
+    <p>Every one Murci has a language server for, and every one it colors. Most of it needs nothing from you: open a file, and it is colored. Where a server is missing, Murci offers to install it.</p>
+
+    <h2 id="servers">With a language server</h2>
+    <p>Murci uses the ones you have and offers to install most of the others. Where there are several for a language, <b>Choose Language Servers</b> in the palette says which to use, one or more of them. One that is not here goes in <code>lsp.json</code>, under <code>servers</code>.</p>
+<!-- servers -->
+
+<div class="table"><table>
+<thead><tr><th>Language</th><th>Servers, the first one preferred</th></tr></thead>
+<tbody>
+<tr><td>Ada</td><td><code>ada_language_server</code></td></tr>
+<tr><td>Apex</td><td><code>apex-jorje-lsp</code></td></tr>
+<tr><td>Assembly, ARM Assembly</td><td><code>asm-lsp</code></td></tr>
+<tr><td>Astro</td><td><code>astro-ls</code></td></tr>
+<tr><td>AWK</td><td><code>awk-language-server</code></td></tr>
+<tr><td>Bicep, Bicep Parameters</td><td><code>bicep-langserver</code></td></tr>
+<tr><td>BitBake</td><td><code>language-server-bitbake</code></td></tr>
+<tr><td>C, C++, Objective-C, Objective-C++</td><td><code>clangd</code>, <code>ccls</code></td></tr>
+<tr><td>C#</td><td><code>csharp-ls</code>, <code>roslyn-language-server</code>, <code>omnisharp</code></td></tr>
+<tr><td>Clojure, ClojureScript</td><td><code>clojure-lsp</code></td></tr>
+<tr><td>CMake</td><td><code>neocmakelsp</code>, <code>cmake-language-server</code></td></tr>
+<tr><td>Crystal</td><td><code>crystalline</code></td></tr>
+<tr><td>CSS, SCSS, Less</td><td><code>vscode-css-language-server</code>, <code>some-sass-language-server</code></td></tr>
+<tr><td>CUE</td><td><code>cue</code></td></tr>
+<tr><td>D</td><td><code>serve-d</code></td></tr>
+<tr><td>Dart</td><td><code>dart</code></td></tr>
+<tr><td>Devicetree</td><td><code>devicetree-language-server</code>, <code>dts-lsp</code></td></tr>
+<tr><td>Dhall</td><td><code>dhall-lsp-server</code></td></tr>
+<tr><td>Dockerfile</td><td><code>docker-language-server</code>, <code>docker-langserver</code></td></tr>
+<tr><td>Elixir, EEx</td><td><code>expert</code>, <code>elixir-ls</code></td></tr>
+<tr><td>Elm</td><td><code>elm-language-server</code></td></tr>
+<tr><td>ERB</td><td><code>herb-language-server</code></td></tr>
+<tr><td>Erlang</td><td><code>elp</code></td></tr>
+<tr><td>F#</td><td><code>fsautocomplete</code></td></tr>
+<tr><td>Fish</td><td><code>fish-lsp</code></td></tr>
+<tr><td>Fortran, Fortran (Fixed Form)</td><td><code>fortls</code></td></tr>
+<tr><td>GDScript</td><td><code>godot</code></td></tr>
+<tr><td>Gherkin</td><td><code>cucumber-language-server</code></td></tr>
+<tr><td>Gleam</td><td><code>gleam</code></td></tr>
+<tr><td>GLSL</td><td><code>glsl_analyzer</code></td></tr>
+<tr><td>Go</td><td><code>gopls</code></td></tr>
+<tr><td>GraphQL</td><td><code>graphql-lsp</code></td></tr>
+<tr><td>Graphviz</td><td><code>dot-language-server</code></td></tr>
+<tr><td>Groovy</td><td><code>groovy-language-server</code></td></tr>
+<tr><td>Handlebars</td><td><code>ember-language-server</code></td></tr>
+<tr><td>Haskell, Cabal</td><td><code>haskell-language-server-wrapper</code></td></tr>
+<tr><td>Haxe</td><td><code>haxe-language-server</code></td></tr>
+<tr><td>Helm</td><td><code>helm_ls</code></td></tr>
+<tr><td>HLSL</td><td><code>shader-language-server</code></td></tr>
+<tr><td>HTML</td><td><code>vscode-html-language-server</code>, <code>superhtml</code></td></tr>
+<tr><td>Idris</td><td><code>idris2-lsp</code></td></tr>
+<tr><td>Java</td><td><code>jdtls</code>, <code>java-language-server</code></td></tr>
+<tr><td>JavaScript, TypeScript, TSX</td><td><code>typescript-language-server</code>, <code>tsc</code>, <code>vtsls</code>, <code>deno</code>, <code>flow</code></td></tr>
+<tr><td>JSON</td><td><code>vscode-json-language-server</code></td></tr>
+<tr><td>Jsonnet</td><td><code>jsonnet-language-server</code></td></tr>
+<tr><td>Julia</td><td><code>julia</code>, <code>jetls</code></td></tr>
+<tr><td>Just</td><td><code>just-lsp</code></td></tr>
+<tr><td>KDL</td><td><code>kdl-lsp</code></td></tr>
+<tr><td>Kotlin</td><td><code>kotlin-lsp</code>, <code>kotlin-language-server</code></td></tr>
+<tr><td>LaTeX, BibTeX</td><td><code>texlab</code>, <code>digestif</code></td></tr>
+<tr><td>Lean</td><td><code>lake</code></td></tr>
+<tr><td>Liquid</td><td><code>shopify</code></td></tr>
+<tr><td>Lisp</td><td><code>cl-lsp</code></td></tr>
+<tr><td>Lua</td><td><code>lua-language-server</code>, <code>emmylua_ls</code></td></tr>
+<tr><td>Luau</td><td><code>luau-lsp</code></td></tr>
+<tr><td>Markdown</td><td><code>marksman</code>, <code>markdown-oxide</code></td></tr>
+<tr><td>MATLAB</td><td><code>matlab-language-server</code></td></tr>
+<tr><td>MDX</td><td><code>mdx-language-server</code></td></tr>
+<tr><td>nginx</td><td><code>nginx-language-server</code></td></tr>
+<tr><td>Nim</td><td><code>nimlangserver</code></td></tr>
+<tr><td>Nix</td><td><code>nixd</code>, <code>nil</code></td></tr>
+<tr><td>Nushell</td><td><code>nu</code></td></tr>
+<tr><td>OCaml</td><td><code>ocamllsp</code></td></tr>
+<tr><td>Odin</td><td><code>ols</code></td></tr>
+<tr><td>Perl</td><td><code>perlnavigator</code>, <code>pls</code></td></tr>
+<tr><td>PHP</td><td><code>intelephense</code>, <code>phpactor</code>, <code>devsense-php-ls</code></td></tr>
+<tr><td>Pkl</td><td><code>pkl-lsp</code></td></tr>
+<tr><td>Pony</td><td><code>pony-lsp</code></td></tr>
+<tr><td>PostgreSQL</td><td><code>postgres-language-server</code></td></tr>
+<tr><td>PowerShell</td><td><code>powershell-editor-services</code></td></tr>
+<tr><td>Prisma</td><td><code>prisma-language-server</code></td></tr>
+<tr><td>Protocol Buffer</td><td><code>buf</code>, <code>protols</code></td></tr>
+<tr><td>Puppet</td><td><code>puppet-languageserver</code></td></tr>
+<tr><td>PureScript</td><td><code>purescript-language-server</code></td></tr>
+<tr><td>Python</td><td><code>pyright-langserver</code>, <code>basedpyright-langserver</code>, <code>ty</code>, <code>pyrefly</code>, <code>pylsp</code>, <code>jedi-language-server</code>, <code>zuban</code></td></tr>
+<tr><td>QML</td><td><code>qmlls</code></td></tr>
+<tr><td>R</td><td><code>R</code></td></tr>
+<tr><td>Racket</td><td><code>racket</code></td></tr>
+<tr><td>Rego</td><td><code>regal</code></td></tr>
+<tr><td>ReScript</td><td><code>rescript-language-server</code></td></tr>
+<tr><td>reStructuredText</td><td><code>esbonio</code></td></tr>
+<tr><td>Robot Framework</td><td><code>robotcode</code></td></tr>
+<tr><td>Roc</td><td><code>roc</code></td></tr>
+<tr><td>Rocq</td><td><code>vsrocqtop</code>, <code>coq-lsp</code></td></tr>
+<tr><td>Ruby</td><td><code>ruby-lsp</code>, <code>solargraph</code>, <code>srb</code>, <code>steep</code></td></tr>
+<tr><td>Rust</td><td><code>rust-analyzer</code></td></tr>
+<tr><td>Scala</td><td><code>metals</code></td></tr>
+<tr><td>Shell</td><td><code>bash-language-server</code></td></tr>
+<tr><td>Slang</td><td><code>slangd</code></td></tr>
+<tr><td>Slint</td><td><code>slint-lsp</code></td></tr>
+<tr><td>Smithy</td><td><code>smithy-language-server</code></td></tr>
+<tr><td>SML</td><td><code>millet-ls</code></td></tr>
+<tr><td>Solidity</td><td><code>nomicfoundation-solidity-language-server</code></td></tr>
+<tr><td>SQL</td><td><code>sqls</code></td></tr>
+<tr><td>Starlark</td><td><code>starpls</code>, <code>bazel-lsp</code></td></tr>
+<tr><td>Svelte</td><td><code>svelteserver</code></td></tr>
+<tr><td>Swift</td><td><code>sourcekit-lsp</code></td></tr>
+<tr><td>Teal</td><td><code>teal-language-server</code></td></tr>
+<tr><td>Terraform</td><td><code>terraform-ls</code>, <code>tofu-ls</code></td></tr>
+<tr><td>TOML</td><td><code>tombi</code>, <code>taplo</code></td></tr>
+<tr><td>Twig</td><td><code>twiggy-language-server</code></td></tr>
+<tr><td>Typst</td><td><code>tinymist</code></td></tr>
+<tr><td>Vala</td><td><code>vala-language-server</code></td></tr>
+<tr><td>Verilog, SystemVerilog</td><td><code>verible-verilog-ls</code>, <code>slang-server</code>, <code>svls</code></td></tr>
+<tr><td>VHDL</td><td><code>vhdl_ls</code></td></tr>
+<tr><td>VimL</td><td><code>vim-language-server</code></td></tr>
+<tr><td>Vue</td><td><code>vue-language-server</code></td></tr>
+<tr><td>WGSL</td><td><code>wgsl-analyzer</code></td></tr>
+<tr><td>XML, DTD</td><td><code>lemminx</code></td></tr>
+<tr><td>YAML</td><td><code>yaml-language-server</code></td></tr>
+<tr><td>Zig</td><td><code>zls</code></td></tr>
+</tbody>
+</table></div>
+
+<!-- /servers -->
+
+    <h2 id="linters">Linters and frameworks</h2>
+    <p>These run beside the ones above, in the projects that are set up for them.</p>
+<!-- linters -->
+
+<div class="table"><table>
+<thead><tr><th>Server</th><th>Beside that of</th></tr></thead>
+<tbody>
+<tr><td><code>vscode-eslint-language-server</code></td><td>JavaScript, TypeScript, TSX, Vue, Svelte, Astro</td></tr>
+<tr><td><code>biome</code></td><td>JavaScript, TypeScript, TSX, JSON, CSS, GraphQL, Vue, Svelte, Astro</td></tr>
+<tr><td><code>oxlint</code></td><td>JavaScript, TypeScript, TSX, Vue, Svelte, Astro</td></tr>
+<tr><td><code>stylelint-language-server</code></td><td>CSS, SCSS, Less, Sass, Vue, Svelte, Astro, HTML</td></tr>
+<tr><td><code>tailwindcss-language-server</code></td><td>JavaScript, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, Astro, MDX, Handlebars, Liquid, Blade, Twig, ERB, EEx, PHP</td></tr>
+<tr><td><code>ngserver</code></td><td>HTML, TypeScript</td></tr>
+<tr><td><code>ruff</code></td><td>Python</td></tr>
+<tr><td><code>rubocop</code></td><td>Ruby</td></tr>
+<tr><td><code>golangci-lint-langserver</code></td><td>Go</td></tr>
+<tr><td><code>ansible-language-server</code></td><td>YAML</td></tr>
+<tr><td><code>rumdl</code></td><td>Markdown, MDX</td></tr>
+<tr><td><code>ast-grep</code></td><td>JavaScript, TypeScript, TSX, HTML, CSS, Python, Rust, Go, C, C++, Java, C#, Kotlin, Swift, Ruby, PHP, Lua, Shell, Scala, Elixir, Haskell</td></tr>
+</tbody>
+</table></div>
+
+<!-- /linters -->
+
+    <h2 id="request">When you ask for them</h2>
+    <p>These run once you name them in <code>lsp.json</code>.</p>
+<!-- on request -->
+
+<div class="table"><table>
+<thead><tr><th>Server</th><th>What for</th></tr></thead>
+<tbody>
+<tr><td><code>emmet-language-server</code></td><td>abbreviations of HTML and CSS; needs npm</td></tr>
+<tr><td><code>typos-lsp</code></td><td>common typing mistakes in names and comments</td></tr>
+<tr><td><code>cspell-lsp</code></td><td>spelling in code; needs npm</td></tr>
+<tr><td><code>harper-ls</code></td><td>English grammar</td></tr>
+<tr><td><code>ltex-ls-plus</code></td><td>LanguageTool for LaTeX and Markdown; a big download</td></tr>
+<tr><td><code>semgrep</code></td><td>security rules; needs python3</td></tr>
+</tbody>
+</table></div>
+
+<!-- /on request -->
+
+    <h2 id="colored">Colored</h2>
+    <p>With the syntaxes of Sublime Text, and many more. Yours go in <code>syntaxes/</code>, in the settings folder, as <code>.sublime-syntax</code> files.</p>
+<!-- syntaxes -->
+
+<ul class="names">
+<li>1C Enterprise</li>
+<li>2-Dimensional Array</li>
+<li>4D</li>
+<li>ABAP CDS</li>
+<li>ABNF</li>
+<li>ActionScript 2.0</li>
+<li>ACUCOBOL</li>
+<li>Ada</li>
+<li>Adobe Font Metrics</li>
+<li>AIDL</li>
+<li>Aiken</li>
+<li>AL</li>
+<li>Aleo</li>
+<li>ALGOL</li>
+<li>Alloy</li>
+<li>AMPL</li>
+<li>Answer Set Programming</li>
+<li>Ant Build System</li>
+<li>Antlers</li>
+<li>Apache Conf</li>
+<li>API Blueprint</li>
+<li>APL</li>
+<li>Apollo Guidance Computer</li>
+<li>AppleScript</li>
+<li>ARM Assembly</li>
+<li>AsciiDoc (Asciidoctor)</li>
+<li>ASL</li>
+<li>ASN.1</li>
+<li>ASP</li>
+<li>AspectJ</li>
+<li>ATS</li>
+<li>Authorized Keys</li>
+<li>AutoHotkey</li>
+<li>AutoIt</li>
+<li>Avro IDL</li>
+<li>AWK</li>
+<li>AWS YAML Template</li>
+<li>AzureDevops</li>
+<li>B (Formal Method)</li>
+<li>Ballerina</li>
+<li>BAML</li>
+<li>Bash</li>
+<li>BASIC</li>
+<li>Batch File</li>
+<li>BBCode</li>
+<li>Befunge</li>
+<li>Berry</li>
+<li>BibTeX</li>
+<li>BibTeX Style</li>
+<li>Bicep</li>
+<li>Bicepparam</li>
+<li>Bikeshed</li>
+<li>Bison</li>
+<li>BitBake</li>
+<li>Bitbucket Pipeline</li>
+<li>Blueprint</li>
+<li>Bluespec</li>
+<li>Bluespec BH</li>
+<li>Boo</li>
+<li>Boogie</li>
+<li>BQN</li>
+<li>Brainfuck</li>
+<li>BrighterScript</li>
+<li>Browserslist</li>
+<li>Bru</li>
+<li>C</li>
+<li>C#</li>
+<li>C++</li>
+<li>C-ObjDump</li>
+<li>Cabal</li>
+<li>Caddyfile</li>
+<li>Cadence</li>
+<li>CameLIGO</li>
+<li>camlp4</li>
+<li>Cangjie</li>
+<li>CAP CDS</li>
+<li>Carbon</li>
+<li>CartoCSS</li>
+<li>Cassandra Query Language</li>
+<li>Ceylon</li>
+<li>CFML</li>
+<li>Chapel</li>
+<li>Checksums</li>
+<li>CIL</li>
+<li>Cirru</li>
+<li>Clarion</li>
+<li>Clarity</li>
+<li>Clean</li>
+<li>Click</li>
+<li>CLIPS</li>
+<li>Clojure</li>
+<li>ClojureScript</li>
+<li>Cloud Firestore Security Rules</li>
+<li>Clue</li>
+<li>CMake</li>
+<li>CMake C Header</li>
+<li>CMake C++ Header</li>
+<li>CMakeCache</li>
+<li>COBOL</li>
+<li>CoffeeScript</li>
+<li>Comma Separated Values</li>
+<li>Command Help</li>
+<li>Common Workflow Language</li>
+<li>CoNLL-U</li>
+<li>CpuInfo</li>
+<li>Creole</li>
+<li>Crontab</li>
+<li>Crystal</li>
+<li>Csound</li>
+<li>Csound Document</li>
+<li>Csound Score</li>
+<li>CSS</li>
+<li>CSS (Blade)</li>
+<li>CSS (for Mermaid)</li>
+<li>CSS (Go)</li>
+<li>CSS (Liquid)</li>
+<li>CSS (PHP)</li>
+<li>CSS (Rails)</li>
+<li>CUE</li>
+<li>cURL Config</li>
+<li>Curry</li>
+<li>Cypher</li>
+<li>D</li>
+<li>D2</li>
+<li>Dafny</li>
+<li>Dart</li>
+<li>Daslang</li>
+<li>DataWeave</li>
+<li>Debian Package Control File</li>
+<li>debsources</li>
+<li>DenizenScript</li>
+<li>Devicetree</li>
+<li>Dhall</li>
+<li>Diff</li>
+<li>dir</li>
+<li>dircolors</li>
+<li>DM</li>
+<li>DNS Zone</li>
+<li>Dockerfile</li>
+<li>Dockerfile (with bash)</li>
+<li>DotENV</li>
+<li>Drone CI</li>
+<li>DTD</li>
+<li>Dune</li>
+<li>EBNF</li>
+<li>eC</li>
+<li>ECL</li>
+<li>Edge</li>
+<li>EdgeQL</li>
+<li>Elixir</li>
+<li>Elm</li>
+<li>Email</li>
+<li>Erlang</li>
+<li>F#</li>
+<li>F*</li>
+<li>Factor</li>
+<li>Fancy</li>
+<li>Fantom</li>
+<li>FIGlet Font</li>
+<li>Fish</li>
+<li>FlatBuffers</li>
+<li>Flix</li>
+<li>Fluent</li>
+<li>Fortran (Fixed Form)</li>
+<li>Fortran (Modern)</li>
+<li>Fortran Namelist</li>
+<li>FreeBASIC</li>
+<li>FreeMarker</li>
+<li>fstab</li>
+<li>Futhark</li>
+<li>GDScript (Godot Engine)</li>
+<li>GEDCOM</li>
+<li>Gemfile.lock</li>
+<li>Gemini</li>
+<li>Genero 4gl</li>
+<li>Genero per</li>
+<li>Genie</li>
+<li>Gherkin</li>
+<li>Git Attributes</li>
+<li>Git Blame Ignore Revisions</li>
+<li>Git Code Owners</li>
+<li>Git Commit</li>
+<li>Git Commit Message</li>
+<li>Git Config</li>
+<li>Git Diff</li>
+<li>Git Ignore</li>
+<li>Git Link</li>
+<li>Git Log</li>
+<li>Git Mailmap</li>
+<li>Git Rebase Todo</li>
+<li>Git Revision List</li>
+<li>Github Actions</li>
+<li>Gitlab CICD</li>
+<li>Gleam</li>
+<li>GLSL</li>
+<li>Glyph Bitmap Distribution Format</li>
+<li>Gno</li>
+<li>gnuplot</li>
+<li>Go</li>
+<li>Go Checksums</li>
+<li>Golo</li>
+<li>Gomod</li>
+<li>Gosum</li>
+<li>Grace</li>
+<li>Grammatical Framework</li>
+<li>GraphQL</li>
+<li>Graphviz (DOT)</li>
+<li>Groovy</li>
+<li>group</li>
+<li>GtkRC</li>
+<li>HAML</li>
+<li>Handlebars</li>
+<li>Harbour</li>
+<li>Haskell</li>
+<li>Helm</li>
+<li>Highlight non-printables</li>
+<li>HLSL</li>
+<li>HolyC</li>
+<li>Hosts File</li>
+<li>HTML</li>
+<li>HTML (ASP)</li>
+<li>HTML (Astro)</li>
+<li>HTML (Blade)</li>
+<li>HTML (EEx)</li>
+<li>HTML (Erlang)</li>
+<li>HTML (Go)</li>
+<li>HTML (Jinja2)</li>
+<li>HTML (JSP)</li>
+<li>HTML (Liquid)</li>
+<li>HTML (Rails)</li>
+<li>HTML (Tcl)</li>
+<li>HTML (Twig)</li>
+<li>HTML+ECR</li>
+<li>HTTP Request and Response</li>
+<li>HXML</li>
+<li>Hy</li>
+<li>iCalendar</li>
+<li>Idris</li>
+<li>IGOR Pro</li>
+<li>IL Assembly</li>
+<li>Imba</li>
+<li>ImHex Pattern Language</li>
+<li>Inform 7</li>
+<li>INI</li>
+<li>Ink</li>
+<li>Inno Setup</li>
+<li>Ioke</li>
+<li>Isabelle</li>
+<li>Isabelle ROOT</li>
+<li>J</li>
+<li>Jai</li>
+<li>JASS</li>
+<li>Java</li>
+<li>Java (Apex)</li>
+<li>Java Properties</li>
+<li>Java Template Engine</li>
+<li>JavaScript</li>
+<li>JavaScript (Blade)</li>
+<li>JavaScript (Go)</li>
+<li>JavaScript (Liquid)</li>
+<li>JavaScript (PHP)</li>
+<li>JavaScript (Rails)</li>
+<li>jcl</li>
+<li>Jest Snapshot</li>
+<li>JFlex</li>
+<li>Jinja2</li>
+<li>Jison</li>
+<li>Jison Lex</li>
+<li>Jolie</li>
+<li>JQ</li>
+<li>JSON</li>
+<li>JSON (Go)</li>
+<li>JSON (Liquid)</li>
+<li>JSON (PHP)</li>
+<li>JSON (Rails)</li>
+<li>jsonnet</li>
+<li>JSX</li>
+<li>Julia</li>
+<li>Just</li>
+<li>KakouneScript</li>
+<li>KDL</li>
+<li>KDL1</li>
+<li>KDL2</li>
+<li>KerboScript</li>
+<li>KiCad Layout</li>
+<li>KiCad Legacy Layout</li>
+<li>Kickstart</li>
+<li>Known Hosts</li>
+<li>Kong</li>
+<li>Kotlin</li>
+<li>kvlang</li>
+<li>Lambdapi</li>
+<li>Langium</li>
+<li>Lark</li>
+<li>LaTeX</li>
+<li>LaTeX Log</li>
+<li>Lean 4</li>
+<li>Less</li>
+<li>LigoLANG</li>
+<li>LilyPond</li>
+<li>Linker Script</li>
+<li>Lisp</li>
+<li>Literate CoffeeScript</li>
+<li>Literate Haskell</li>
+<li>LiveCode Script</li>
+<li>LiveScript</li>
+<li>LLVM</li>
+<li>Lobster</li>
+<li>log</li>
+<li>Logos</li>
+<li>LOLCODE</li>
+<li>LTspice Symbol</li>
+<li>Lua</li>
+<li>Luau</li>
+<li>M3U</li>
+<li>M4</li>
+<li>Macaulay2</li>
+<li>Makefile</li>
+<li>Makefile (Bash)</li>
+<li>Makefile (Batch File)</li>
+<li>Makefile (Zsh)</li>
+<li>Mako</li>
+<li>Man Page (groff/troff)</li>
+<li>Manpage</li>
+<li>Markdown</li>
+<li>Markdown (Astro)</li>
+<li>Markdown (Go)</li>
+<li>Markdown (Liquid)</li>
+<li>Marko</li>
+<li>Mask</li>
+<li>Mathematical Programming System</li>
+<li>MATLAB</li>
+<li>MAXScript</li>
+<li>mcfunction</li>
+<li>MDX</li>
+<li>Mediawiki NG</li>
+<li>MemInfo</li>
+<li>Mermaid</li>
+<li>Mermaid Flowchart</li>
+<li>Mermaid Sequence Diagram</li>
+<li>Meson</li>
+<li>MeTTa</li>
+<li>Microsoft Visual Studio Solution</li>
+<li>MiniScript</li>
+<li>Mint</li>
+<li>mIRC Script</li>
+<li>MLIR</li>
+<li>Modelica</li>
+<li>Modula-2</li>
+<li>Modula-3</li>
+<li>Mojo</li>
+<li>Monkey</li>
+<li>Monkey C</li>
+<li>MoonBit</li>
+<li>MoonScript</li>
+<li>Motoko</li>
+<li>Move</li>
+<li>MQL4</li>
+<li>MultiMarkdown</li>
+<li>mupad</li>
+<li>Muse</li>
+<li>MySQL</li>
+<li>nanorc</li>
+<li>Nearley</li>
+<li>NEON</li>
+<li>nesC</li>
+<li>NetLinx</li>
+<li>NetLinx+ERB</li>
+<li>Nextflow</li>
+<li>nginx</li>
+<li>Nim</li>
+<li>Ninja</li>
+<li>Nix</li>
+<li>Noir</li>
+<li>NSIS</li>
+<li>Nunjucks</li>
+<li>nushell</li>
+<li>NWScript</li>
+<li>Objective-C</li>
+<li>Objective-C++</li>
+<li>OCaml</li>
+<li>OCamllex</li>
+<li>OCamlyacc</li>
+<li>Odin</li>
+<li>OMNeT++ NED</li>
+<li>ooc</li>
+<li>Opa</li>
+<li>Opal</li>
+<li>OpenCOBOL</li>
+<li>OpenQASM</li>
+<li>OpenSCAD</li>
+<li>OpenType Feature File</li>
+<li>Option List</li>
+<li>orgmode</li>
+<li>OverPy</li>
+<li>Ox</li>
+<li>P4</li>
+<li>Pact</li>
+<li>Pan</li>
+<li>Papyrus</li>
+<li>Pascal</li>
+<li>passwd</li>
+<li>PDDL</li>
+<li>PEG.js</li>
+<li>Perl</li>
+<li>PHP</li>
+<li>Pic</li>
+<li>Pike</li>
+<li>Pipe Separated Values</li>
+<li>Pkl</li>
+<li>Plain Text</li>
+<li>PlantUML</li>
+<li>PogoScript</li>
+<li>Polar</li>
+<li>Portugol</li>
+<li>PostCSS</li>
+<li>PostgreSQL</li>
+<li>PostScript</li>
+<li>Power Query</li>
+<li>PowerBuilder</li>
+<li>PowerShell</li>
+<li>Praat</li>
+<li>Prisma</li>
+<li>Private Key</li>
+<li>Procfile</li>
+<li>Promela</li>
+<li>Propeller Spin</li>
+<li>Protocol Buffer</li>
+<li>Protocol Buffer (TEXT)</li>
+<li>Puppet</li>
+<li>PureScript</li>
+<li>Pyret</li>
+<li>Python</li>
+<li>Python traceback</li>
+<li>Q#</li>
+<li>QML</li>
+<li>Quake</li>
+<li>QuakeC</li>
+<li>QuickBASIC</li>
+<li>Quint</li>
+<li>R</li>
+<li>R Console</li>
+<li>Racket</li>
+<li>Rascal</li>
+<li>RAScript</li>
+<li>Razor C#</li>
+<li>Rd (R Documentation)</li>
+<li>RDoc</li>
+<li>ReasonLIGO</li>
+<li>Record Jar</li>
+<li>Red</li>
+<li>Redirect Rules</li>
+<li>Redscript</li>
+<li>Rego</li>
+<li>Regular Expression</li>
+<li>Requirements.txt</li>
+<li>ReScript</li>
+<li>resolv</li>
+<li>reStructuredText</li>
+<li>REXX</li>
+<li>Rich Text Format</li>
+<li>Ring</li>
+<li>Riot</li>
+<li>Robot Framework</li>
+<li>Roc</li>
+<li>Rocq</li>
+<li>RPGLE</li>
+<li>RPM Spec</li>
+<li>Ruby</li>
+<li>Ruby (Rails)</li>
+<li>Ruby Slim</li>
+<li>RUNOFF</li>
+<li>Rust</li>
+<li>Sail</li>
+<li>Salt State (SLS)</li>
+<li>SAS</li>
+<li>Sass</li>
+<li>Scala</li>
+<li>Scaml</li>
+<li>SCSS</li>
+<li>sed</li>
+<li>SELinux Policy</li>
+<li>Semi-Colon Separated Values</li>
+<li>Separated Values</li>
+<li>ShaderLab</li>
+<li>ShellCheck Config</li>
+<li>ShellSession</li>
+<li>Shen</li>
+<li>Simple File Verification</li>
+<li>Singularity</li>
+<li>Slang</li>
+<li>Slash</li>
+<li>Slice</li>
+<li>Slint</li>
+<li>Smithy</li>
+<li>SML</li>
+<li>SmPL</li>
+<li>SMT</li>
+<li>Solidity</li>
+<li>Soong</li>
+<li>SpiceDB Schema</li>
+<li>Spline Font Database</li>
+<li>SQF</li>
+<li>SQL</li>
+<li>SQL (Rails)</li>
+<li>SSH Config</li>
+<li>SSHD Config</li>
+<li>Stan</li>
+<li>Starlark</li>
+<li>Stata</li>
+<li>STL</li>
+<li>STON</li>
+<li>Strace</li>
+<li>Stylus</li>
+<li>SubRip Text</li>
+<li>SugarSS</li>
+<li>SurrealQL</li>
+<li>Svelte</li>
+<li>Sway</li>
+<li>Swift</li>
+<li>syslog</li>
+<li>SystemVerilog</li>
+<li>T-SQL</li>
+<li>Tab Separated Values</li>
+<li>Talon</li>
+<li>Tcl</li>
+<li>Tea</li>
+<li>Teal</li>
+<li>Terraform</li>
+<li>TeX</li>
+<li>TeX (DocStrip)</li>
+<li>Texinfo</li>
+<li>TextGrid</li>
+<li>Textile</li>
+<li>TI Program</li>
+<li>TL-Verilog</li>
+<li>TMDL</li>
+<li>Todo.txt</li>
+<li>Toit</li>
+<li>Tolk</li>
+<li>TOML</li>
+<li>Tor Config</li>
+<li>TSX</li>
+<li>TXL</li>
+<li>Type Language</li>
+<li>TypeScript</li>
+<li>Typst</li>
+<li>ucode</li>
+<li>Unit Test Report</li>
+<li>Untyped Plutus Core</li>
+<li>UrWeb</li>
+<li>Vala</li>
+<li>Valve Data Format</li>
+<li>varlink</li>
+<li>VCL</li>
+<li>Velocity Template Language</li>
+<li>Verilog</li>
+<li>Verse</li>
+<li>VHDL</li>
+<li>Vim Snippet</li>
+<li>VimHelp</li>
+<li>VimL</li>
+<li>Vue Component</li>
+<li>Vyper</li>
+<li>WAST (WebAssembly Text)</li>
+<li>Wavefront Material</li>
+<li>Wavefront Object</li>
+<li>WDL</li>
+<li>WebIDL</li>
+<li>WebVTT</li>
+<li>Wget Config</li>
+<li>WGSL</li>
+<li>Whiley</li>
+<li>Win32 Message File</li>
+<li>WIT</li>
+<li>Witcher Script</li>
+<li>Wollok</li>
+<li>World of Warcraft Addon Data</li>
+<li>Wren</li>
+<li>X Font Directory Index</li>
+<li>X10</li>
+<li>x86_64 Assembly</li>
+<li>Xmake</li>
+<li>XML</li>
+<li>Xojo</li>
+<li>XQuery</li>
+<li>Xtend</li>
+<li>YAML</li>
+<li>YAML (Go)</li>
+<li>YARA</li>
+<li>YASnippet</li>
+<li>Yul</li>
+<li>Zeek</li>
+<li>ZenScript</li>
+<li>Zig</li>
+<li>Zmodel</li>
+<li>Zsh</li>
+</ul>
+
+<!-- /syntaxes -->
+  </article>
+</main>
+<footer>
+  <div class="wide">
+    <nav aria-label="More">
+      <a href="/docs">Docs</a>
+      <a href="/languages">Languages</a>
+      <a href="https://github.com/titoBouzout/murci">Source</a>
+      <a href="https://github.com/titoBouzout/murci/releases">Releases</a>
+      <a href="https://github.com/titoBouzout/murci/issues">Say what is wrong</a>
+      <a href="https://github.com/titoBouzout/murci/blob/master/LICENSE.md">License</a>
+      <a href="/privacy">Privacy</a>
+    </nav>
+    <p>Copyright © 2026 Tito Bouzout. Sublime Text and LanguageTool belong to their owners, who have nothing to do with Murci.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -82,9 +82,9 @@ finds them all by name.
   misspelled words, but wrong ones. It checks text and Markdown, and the comments of
   any language you add. One command installs it, and it runs on your own computer.
 - **Language servers**: completion, hovers, problems, renames, go to definition.
-  Murci offers to install most of them, beside itself.
-- **Sublime Text's syntaxes and color schemes**, compiled in, and your own from
-  a folder.
+  Murci offers to install most of them, beside itself. [Which ones](#languages).
+- **Sublime Text's syntaxes and color schemes**, and [many more](#colored), compiled
+  in, and your own from a folder.
 - **Git** from a menu, with status, differences and history in tabs.
 - **Go To Anything, find in files and a command palette.**
 - **Every setting on one page**, and plain text files behind it.
@@ -275,6 +275,177 @@ The rest is drop-in, with no rebuild:
   `color-schemes/`. One of the same name customizes it, as in Sublime Text.
 - **A font**: in `fonts/`, unless it is installed: then its name is enough.
 
+## Languages
+
+### With a language server
+
+Murci uses the ones you have and offers to install most of the others. Where there
+are several for a language, **Choose Language Servers** in the palette says which to
+use, one or more of them. One that is not here goes in `lsp.json`, under `servers`.
+
+<!-- servers -->
+
+| Language | Servers, the first one preferred |
+| --- | --- |
+| Ada | `ada_language_server` |
+| Apex | `apex-jorje-lsp` |
+| Assembly, ARM Assembly | `asm-lsp` |
+| Astro | `astro-ls` |
+| AWK | `awk-language-server` |
+| Bicep, Bicep Parameters | `bicep-langserver` |
+| BitBake | `language-server-bitbake` |
+| C, C++, Objective-C, Objective-C++ | `clangd`, `ccls` |
+| C# | `csharp-ls`, `roslyn-language-server`, `omnisharp` |
+| Clojure, ClojureScript | `clojure-lsp` |
+| CMake | `neocmakelsp`, `cmake-language-server` |
+| Crystal | `crystalline` |
+| CSS, SCSS, Less | `vscode-css-language-server`, `some-sass-language-server` |
+| CUE | `cue` |
+| D | `serve-d` |
+| Dart | `dart` |
+| Devicetree | `devicetree-language-server`, `dts-lsp` |
+| Dhall | `dhall-lsp-server` |
+| Dockerfile | `docker-language-server`, `docker-langserver` |
+| Elixir, EEx | `expert`, `elixir-ls` |
+| Elm | `elm-language-server` |
+| ERB | `herb-language-server` |
+| Erlang | `elp` |
+| F# | `fsautocomplete` |
+| Fish | `fish-lsp` |
+| Fortran, Fortran (Fixed Form) | `fortls` |
+| GDScript | `godot` |
+| Gherkin | `cucumber-language-server` |
+| Gleam | `gleam` |
+| GLSL | `glsl_analyzer` |
+| Go | `gopls` |
+| GraphQL | `graphql-lsp` |
+| Graphviz | `dot-language-server` |
+| Groovy | `groovy-language-server` |
+| Handlebars | `ember-language-server` |
+| Haskell, Cabal | `haskell-language-server-wrapper` |
+| Haxe | `haxe-language-server` |
+| Helm | `helm_ls` |
+| HLSL | `shader-language-server` |
+| HTML | `vscode-html-language-server`, `superhtml` |
+| Idris | `idris2-lsp` |
+| Java | `jdtls`, `java-language-server` |
+| JavaScript, TypeScript, TSX | `typescript-language-server`, `tsc`, `vtsls`, `deno`, `flow` |
+| JSON | `vscode-json-language-server` |
+| Jsonnet | `jsonnet-language-server` |
+| Julia | `julia`, `jetls` |
+| Just | `just-lsp` |
+| KDL | `kdl-lsp` |
+| Kotlin | `kotlin-lsp`, `kotlin-language-server` |
+| LaTeX, BibTeX | `texlab`, `digestif` |
+| Lean | `lake` |
+| Liquid | `shopify` |
+| Lisp | `cl-lsp` |
+| Lua | `lua-language-server`, `emmylua_ls` |
+| Luau | `luau-lsp` |
+| Markdown | `marksman`, `markdown-oxide` |
+| MATLAB | `matlab-language-server` |
+| MDX | `mdx-language-server` |
+| nginx | `nginx-language-server` |
+| Nim | `nimlangserver` |
+| Nix | `nixd`, `nil` |
+| Nushell | `nu` |
+| OCaml | `ocamllsp` |
+| Odin | `ols` |
+| Perl | `perlnavigator`, `pls` |
+| PHP | `intelephense`, `phpactor`, `devsense-php-ls` |
+| Pkl | `pkl-lsp` |
+| Pony | `pony-lsp` |
+| PostgreSQL | `postgres-language-server` |
+| PowerShell | `powershell-editor-services` |
+| Prisma | `prisma-language-server` |
+| Protocol Buffer | `buf`, `protols` |
+| Puppet | `puppet-languageserver` |
+| PureScript | `purescript-language-server` |
+| Python | `pyright-langserver`, `basedpyright-langserver`, `ty`, `pyrefly`, `pylsp`, `jedi-language-server`, `zuban` |
+| QML | `qmlls` |
+| R | `R` |
+| Racket | `racket` |
+| Rego | `regal` |
+| ReScript | `rescript-language-server` |
+| reStructuredText | `esbonio` |
+| Robot Framework | `robotcode` |
+| Roc | `roc` |
+| Rocq | `vsrocqtop`, `coq-lsp` |
+| Ruby | `ruby-lsp`, `solargraph`, `srb`, `steep` |
+| Rust | `rust-analyzer` |
+| Scala | `metals` |
+| Shell | `bash-language-server` |
+| Slang | `slangd` |
+| Slint | `slint-lsp` |
+| Smithy | `smithy-language-server` |
+| SML | `millet-ls` |
+| Solidity | `nomicfoundation-solidity-language-server` |
+| SQL | `sqls` |
+| Starlark | `starpls`, `bazel-lsp` |
+| Svelte | `svelteserver` |
+| Swift | `sourcekit-lsp` |
+| Teal | `teal-language-server` |
+| Terraform | `terraform-ls`, `tofu-ls` |
+| TOML | `tombi`, `taplo` |
+| Twig | `twiggy-language-server` |
+| Typst | `tinymist` |
+| Vala | `vala-language-server` |
+| Verilog, SystemVerilog | `verible-verilog-ls`, `slang-server`, `svls` |
+| VHDL | `vhdl_ls` |
+| VimL | `vim-language-server` |
+| Vue | `vue-language-server` |
+| WGSL | `wgsl-analyzer` |
+| XML, DTD | `lemminx` |
+| YAML | `yaml-language-server` |
+| Zig | `zls` |
+
+<!-- /servers -->
+
+Linters, and what knows a framework, run beside those in the projects that are set up
+for them:
+
+<!-- linters -->
+
+| Server | Beside that of |
+| --- | --- |
+| `vscode-eslint-language-server` | JavaScript, TypeScript, TSX, Vue, Svelte, Astro |
+| `biome` | JavaScript, TypeScript, TSX, JSON, CSS, GraphQL, Vue, Svelte, Astro |
+| `oxlint` | JavaScript, TypeScript, TSX, Vue, Svelte, Astro |
+| `stylelint-language-server` | CSS, SCSS, Less, Sass, Vue, Svelte, Astro, HTML |
+| `tailwindcss-language-server` | JavaScript, TSX, HTML, CSS, SCSS, Less, Vue, Svelte, Astro, MDX, Handlebars, Liquid, Blade, Twig, ERB, EEx, PHP |
+| `ngserver` | HTML, TypeScript |
+| `ruff` | Python |
+| `rubocop` | Ruby |
+| `golangci-lint-langserver` | Go |
+| `ansible-language-server` | YAML |
+| `rumdl` | Markdown, MDX |
+| `ast-grep` | JavaScript, TypeScript, TSX, HTML, CSS, Python, Rust, Go, C, C++, Java, C#, Kotlin, Swift, Ruby, PHP, Lua, Shell, Scala, Elixir, Haskell |
+
+<!-- /linters -->
+
+And these run once you name them in `lsp.json`:
+
+<!-- on request -->
+
+| Server | What for |
+| --- | --- |
+| `emmet-language-server` | abbreviations of HTML and CSS; needs npm |
+| `typos-lsp` | common typing mistakes in names and comments |
+| `cspell-lsp` | spelling in code; needs npm |
+| `harper-ls` | English grammar |
+| `ltex-ls-plus` | LanguageTool for LaTeX and Markdown; a big download |
+| `semgrep` | security rules; needs python3 |
+
+<!-- /on request -->
+
+### Colored
+
+<!-- syntaxes -->
+
+1C Enterprise, 2-Dimensional Array, 4D, ABAP CDS, ABNF, ActionScript 2.0, ACUCOBOL, Ada, Adobe Font Metrics, AIDL, Aiken, AL, Aleo, ALGOL, Alloy, AMPL, Answer Set Programming, Ant Build System, Antlers, Apache Conf, API Blueprint, APL, Apollo Guidance Computer, AppleScript, ARM Assembly, AsciiDoc (Asciidoctor), ASL, ASN.1, ASP, AspectJ, ATS, Authorized Keys, AutoHotkey, AutoIt, Avro IDL, AWK, AWS YAML Template, AzureDevops, B (Formal Method), Ballerina, BAML, Bash, BASIC, Batch File, BBCode, Befunge, Berry, BibTeX, BibTeX Style, Bicep, Bicepparam, Bikeshed, Bison, BitBake, Bitbucket Pipeline, Blueprint, Bluespec, Bluespec BH, Boo, Boogie, BQN, Brainfuck, BrighterScript, Browserslist, Bru, C, C#, C++, C-ObjDump, Cabal, Caddyfile, Cadence, CameLIGO, camlp4, Cangjie, CAP CDS, Carbon, CartoCSS, Cassandra Query Language, Ceylon, CFML, Chapel, Checksums, CIL, Cirru, Clarion, Clarity, Clean, Click, CLIPS, Clojure, ClojureScript, Cloud Firestore Security Rules, Clue, CMake, CMake C Header, CMake C++ Header, CMakeCache, COBOL, CoffeeScript, Comma Separated Values, Command Help, Common Workflow Language, CoNLL-U, CpuInfo, Creole, Crontab, Crystal, Csound, Csound Document, Csound Score, CSS, CSS (Blade), CSS (for Mermaid), CSS (Go), CSS (Liquid), CSS (PHP), CSS (Rails), CUE, cURL Config, Curry, Cypher, D, D2, Dafny, Dart, Daslang, DataWeave, Debian Package Control File, debsources, DenizenScript, Devicetree, Dhall, Diff, dir, dircolors, DM, DNS Zone, Dockerfile, Dockerfile (with bash), DotENV, Drone CI, DTD, Dune, EBNF, eC, ECL, Edge, EdgeQL, Elixir, Elm, Email, Erlang, F#, F*, Factor, Fancy, Fantom, FIGlet Font, Fish, FlatBuffers, Flix, Fluent, Fortran (Fixed Form), Fortran (Modern), Fortran Namelist, FreeBASIC, FreeMarker, fstab, Futhark, GDScript (Godot Engine), GEDCOM, Gemfile.lock, Gemini, Genero 4gl, Genero per, Genie, Gherkin, Git Attributes, Git Blame Ignore Revisions, Git Code Owners, Git Commit, Git Commit Message, Git Config, Git Diff, Git Ignore, Git Link, Git Log, Git Mailmap, Git Rebase Todo, Git Revision List, Github Actions, Gitlab CICD, Gleam, GLSL, Glyph Bitmap Distribution Format, Gno, gnuplot, Go, Go Checksums, Golo, Gomod, Gosum, Grace, Grammatical Framework, GraphQL, Graphviz (DOT), Groovy, group, GtkRC, HAML, Handlebars, Harbour, Haskell, Helm, Highlight non-printables, HLSL, HolyC, Hosts File, HTML, HTML (ASP), HTML (Astro), HTML (Blade), HTML (EEx), HTML (Erlang), HTML (Go), HTML (Jinja2), HTML (JSP), HTML (Liquid), HTML (Rails), HTML (Tcl), HTML (Twig), HTML+ECR, HTTP Request and Response, HXML, Hy, iCalendar, Idris, IGOR Pro, IL Assembly, Imba, ImHex Pattern Language, Inform 7, INI, Ink, Inno Setup, Ioke, Isabelle, Isabelle ROOT, J, Jai, JASS, Java, Java (Apex), Java Properties, Java Template Engine, JavaScript, JavaScript (Blade), JavaScript (Go), JavaScript (Liquid), JavaScript (PHP), JavaScript (Rails), jcl, Jest Snapshot, JFlex, Jinja2, Jison, Jison Lex, Jolie, JQ, JSON, JSON (Go), JSON (Liquid), JSON (PHP), JSON (Rails), jsonnet, JSX, Julia, Just, KakouneScript, KDL, KDL1, KDL2, KerboScript, KiCad Layout, KiCad Legacy Layout, Kickstart, Known Hosts, Kong, Kotlin, kvlang, Lambdapi, Langium, Lark, LaTeX, LaTeX Log, Lean 4, Less, LigoLANG, LilyPond, Linker Script, Lisp, Literate CoffeeScript, Literate Haskell, LiveCode Script, LiveScript, LLVM, Lobster, log, Logos, LOLCODE, LTspice Symbol, Lua, Luau, M3U, M4, Macaulay2, Makefile, Makefile (Bash), Makefile (Batch File), Makefile (Zsh), Mako, Man Page (groff/troff), Manpage, Markdown, Markdown (Astro), Markdown (Go), Markdown (Liquid), Marko, Mask, Mathematical Programming System, MATLAB, MAXScript, mcfunction, MDX, Mediawiki NG, MemInfo, Mermaid, Mermaid Flowchart, Mermaid Sequence Diagram, Meson, MeTTa, Microsoft Visual Studio Solution, MiniScript, Mint, mIRC Script, MLIR, Modelica, Modula-2, Modula-3, Mojo, Monkey, Monkey C, MoonBit, MoonScript, Motoko, Move, MQL4, MultiMarkdown, mupad, Muse, MySQL, nanorc, Nearley, NEON, nesC, NetLinx, NetLinx+ERB, Nextflow, nginx, Nim, Ninja, Nix, Noir, NSIS, Nunjucks, nushell, NWScript, Objective-C, Objective-C++, OCaml, OCamllex, OCamlyacc, Odin, OMNeT++ NED, ooc, Opa, Opal, OpenCOBOL, OpenQASM, OpenSCAD, OpenType Feature File, Option List, orgmode, OverPy, Ox, P4, Pact, Pan, Papyrus, Pascal, passwd, PDDL, PEG.js, Perl, PHP, Pic, Pike, Pipe Separated Values, Pkl, Plain Text, PlantUML, PogoScript, Polar, Portugol, PostCSS, PostgreSQL, PostScript, Power Query, PowerBuilder, PowerShell, Praat, Prisma, Private Key, Procfile, Promela, Propeller Spin, Protocol Buffer, Protocol Buffer (TEXT), Puppet, PureScript, Pyret, Python, Python traceback, Q#, QML, Quake, QuakeC, QuickBASIC, Quint, R, R Console, Racket, Rascal, RAScript, Razor C#, Rd (R Documentation), RDoc, ReasonLIGO, Record Jar, Red, Redirect Rules, Redscript, Rego, Regular Expression, Requirements.txt, ReScript, resolv, reStructuredText, REXX, Rich Text Format, Ring, Riot, Robot Framework, Roc, Rocq, RPGLE, RPM Spec, Ruby, Ruby (Rails), Ruby Slim, RUNOFF, Rust, Sail, Salt State (SLS), SAS, Sass, Scala, Scaml, SCSS, sed, SELinux Policy, Semi-Colon Separated Values, Separated Values, ShaderLab, ShellCheck Config, ShellSession, Shen, Simple File Verification, Singularity, Slang, Slash, Slice, Slint, Smithy, SML, SmPL, SMT, Solidity, Soong, SpiceDB Schema, Spline Font Database, SQF, SQL, SQL (Rails), SSH Config, SSHD Config, Stan, Starlark, Stata, STL, STON, Strace, Stylus, SubRip Text, SugarSS, SurrealQL, Svelte, Sway, Swift, syslog, SystemVerilog, T-SQL, Tab Separated Values, Talon, Tcl, Tea, Teal, Terraform, TeX, TeX (DocStrip), Texinfo, TextGrid, Textile, TI Program, TL-Verilog, TMDL, Todo.txt, Toit, Tolk, TOML, Tor Config, TSX, TXL, Type Language, TypeScript, Typst, ucode, Unit Test Report, Untyped Plutus Core, UrWeb, Vala, Valve Data Format, varlink, VCL, Velocity Template Language, Verilog, Verse, VHDL, Vim Snippet, VimHelp, VimL, Vue Component, Vyper, WAST (WebAssembly Text), Wavefront Material, Wavefront Object, WDL, WebIDL, WebVTT, Wget Config, WGSL, Whiley, Win32 Message File, WIT, Witcher Script, Wollok, World of Warcraft Addon Data, Wren, X Font Directory Index, X10, x86_64 Assembly, Xmake, XML, Xojo, XQuery, Xtend, YAML, YAML (Go), YARA, YASnippet, Yul, Zeek, ZenScript, Zig, Zmodel, Zsh.
+
+<!-- /syntaxes -->
+
 ## Working on it
 
 ```sh
@@ -314,7 +485,7 @@ Nothing here has to be set — each names a default the editor is already using.
 | `MURCI_CONFORMANCE` | narrow a conformance run to the files whose path contains this |
 | `MURCI_BENCH_FILES` | the files `make bench-memory` and `make bench-open` open, separated by commas; otherwise one of the editor's own sources |
 | `MURCI_WINDOWS_SSH` | what `ssh` is given to reach the Windows machine `make desktop-windows` checks on, as an administrator who is also logged into its desktop, and whom Windows lets through unasked while it runs; otherwise nothing is run |
-| `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match: `MURCI_REGEN=1 cargo test` |
+| `MURCI_REGEN` | rewrite the shipped templates from the `DOCS` tables instead of asserting they match, and the lists of servers here and on the website: `MURCI_REGEN=1 cargo test`; the list of syntaxes takes `MURCI_REGEN=1 cargo test syntaxes_listed -- --ignored` |
 
 ## Licensing
 
