@@ -127,6 +127,8 @@ impl Known {
         let program = match self.found {
             Found::Run { by, file } => servers.join(file).is_file().then(|| resolve(by).into())?,
             Found::Typescript => typescript::installed_in(&servers)?,
+            // That of the toolchain, where a toolchain brings it.
+            _ if self.install.first().is_some_and(|step| step.argv[0] == "rustup") => crate::workers::program::on_path(self.command)?,
             _ => installed(self.command)?,
         };
         let args = self.args.iter().map(|arg| expand(arg).replace("{workspace}", &workspace.to_string_lossy()));
@@ -136,8 +138,28 @@ impl Known {
 
 /// What a server of ours needs around it.
 #[cfg(test)]
-pub fn environment_of(known: &Known) -> Vec<(String, String)> {
-    expand_env(known.env)
+pub fn environment_of(known: &Known) -> Vec<(String, std::ffi::OsString)> {
+    let home = home_of(known.install.first().map(|step| step.argv[0])).map(|(name, at)| (name.to_string(), at.into()));
+    expand_env(known.env).into_iter().map(|(name, value)| (name, value.into())).chain(home).collect()
+}
+
+/// Where the .NET on `PATH` is, for a server that came by it: one of those looks
+/// for it only where Microsoft's installer puts it. Unless somebody says already.
+pub(super) fn home_of(installer: Option<&str>) -> Option<(&'static str, PathBuf)> {
+    const HOME: &str = "DOTNET_ROOT";
+    if installer != Some("dotnet") || std::env::var_os(HOME).is_some() {
+        return None;
+    }
+    let dotnet = crate::workers::program::on_path("dotnet")?;
+    Some((HOME, home_around(&crate::disk::real(&dotnet).unwrap_or(dotnet))?))
+}
+
+/// The folder with what runs programs in it: that of `dotnet`, or beside it where
+/// Homebrew has a script by that name.
+fn home_around(dotnet: &Path) -> Option<PathBuf> {
+    let folder = dotnet.parent()?;
+    let beside = folder.parent().map(|above| above.join("libexec"));
+    std::iter::once(folder.to_path_buf()).chain(beside).find(|home| home.join("host").join("fxr").is_dir())
 }
 
 /// A server Murci knows, as something to start.
@@ -556,6 +578,18 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As Microsoft's installer and the distributions have it, and as Homebrew does.
+    #[test]
+    fn the_home_of_dotnet_is_found_from_the_program() {
+        let root = crate::testing::temp_path("dotnet");
+        for home in ["plain", "brew/libexec"] {
+            std::fs::create_dir_all(root.join(home).join("host/fxr")).unwrap();
+        }
+        assert_eq!(home_around(&root.join("plain/dotnet")), Some(root.join("plain")));
+        assert_eq!(home_around(&root.join("brew/bin/dotnet")), Some(root.join("brew/libexec")));
+        assert_eq!(home_around(&root.join("none/bin/dotnet")), None);
+    }
 
     fn order(config: &Lsp, language: Language, project: &Path, servers: &Path) -> Vec<(String, Option<PathBuf>)> {
         let registry = Registry::of(config);

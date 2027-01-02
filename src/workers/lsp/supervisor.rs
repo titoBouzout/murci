@@ -2709,6 +2709,7 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         command
             .args(args)
             .envs(spec.env.iter().filter(|_| ours).map(|(k, v)| (k.as_str(), v.as_str())))
+            .envs(home_of(spec.installer).filter(|_| ours))
             .envs(basis.python.iter().map(|environment| ("VIRTUAL_ENV", environment)))
             .envs(said.into_iter().flat_map(|s| s.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
@@ -2753,6 +2754,28 @@ fn launch(specs: &[ServerSpec], root: Option<&Path>, on_show: &[PathBuf], tuning
         }
     }
     Err(not_installed())
+}
+
+/// The first thing a server is told. `options` is what this one wants said at
+/// startup, different for each: it is what `lsp.json` says under its name.
+pub fn initialize(root: Option<&Path>, options: Value) -> Value {
+    let mut message = json!({
+        "jsonrpc": "2.0",
+        "id": INITIALIZE,
+        "method": "initialize",
+        "params": {
+            "processId": std::process::id(),
+            "clientInfo": { "name": "murci", "version": env!("CARGO_PKG_VERSION") },
+            "rootUri": root.map(file_uri),
+            "workspaceFolders": root.map(workspace_folders),
+            "capabilities": client_capabilities(),
+        }
+    });
+    // Left out and not null where there is nothing to say: some read into it.
+    if !options.is_null() {
+        message["params"]["initializationOptions"] = options;
+    }
+    message
 }
 
 /// What this client understands, as every server is told it.
@@ -3067,26 +3090,7 @@ fn welcome(
         return Err(LspStatus::Failed(why.to_string()));
     }
 
-    let root_uri = root.map(file_uri);
-    // What this server wants said at startup (`options`), which is different for every one
-    // of them and is therefore not the editor's to know: it is what
-    // `lsp.json` says under this server's name. The template ships the one
-    // this editor has actually been bitten by — tsserver decides how much
-    // memory it may use from what it is told here, and left to itself on a big
-    // enough project it decides to use all of it and node aborts.
-    writer.send(json!({
-        "jsonrpc": "2.0",
-        "id": INITIALIZE,
-        "method": "initialize",
-        "params": {
-            "processId": std::process::id(),
-            "clientInfo": { "name": "murci", "version": env!("CARGO_PKG_VERSION") },
-            "initializationOptions": options,
-            "rootUri": root_uri,
-            "workspaceFolders": root.map(workspace_folders),
-            "capabilities": client_capabilities(),
-        }
-    }));
+    writer.send(initialize(root, options));
 
     Ok(Server {
             child,
@@ -3131,6 +3135,14 @@ fn welcome(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Some servers read into the options without looking whether there are any.
+    #[test]
+    fn a_server_with_nothing_to_be_told_is_told_nothing() {
+        let said = |options| initialize(None, options)["params"].get("initializationOptions").cloned();
+        assert_eq!(said(Value::Null), None);
+        assert_eq!(said(json!({})), Some(json!({})));
+    }
 
     fn told(command: &str, args: &[&str]) -> Vec<ServerSpec> {
         let args = args.iter().map(|arg| arg.to_string()).collect();

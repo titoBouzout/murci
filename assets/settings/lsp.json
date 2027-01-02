@@ -145,6 +145,15 @@
       },
       "settings": null
     },
+    "semgrep": {
+      "args": [],
+      "command": "",
+      "env": {},
+      "initialization_options": {
+        "scan": {}
+      },
+      "settings": null
+    },
     "taplo": {
       "args": [],
       "command": "",

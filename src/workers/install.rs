@@ -131,9 +131,16 @@ mod tests {
         /// Nobody waits for these to be downloaded every time.
         const TOO_BIG: &[&str] = &["ltex-ls-plus", "ada_language_server"];
         /// These say nothing without the language they are of.
-        const OF_A_LANGUAGE: &[(&str, &str)] = &[("crystalline", "crystal"), ("fish-lsp", "fish"), ("golangci-lint-langserver", "golangci-lint")];
+        const OF_A_LANGUAGE: &[(&str, &str)] = &[("crystalline", "crystal"), ("fish-lsp", "fish"), ("elixir-ls", "elixir"), ("golangci-lint-langserver", "golangci-lint")];
         /// And these are not for a Python this new.
         const OF_AN_OLDER_PYTHON: &[&str] = &["cmake-language-server", "nginx-language-server"];
+        /// And these for a Java newer than most machines have.
+        const OF_A_NEWER_JAVA: &[&str] = &["pkl-lsp"];
+        let java = std::process::Command::new("java").arg("--version").output().ok().and_then(|out| {
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            said.split_whitespace().nth(1)?.split('.').next()?.parse::<u32>().ok()
+        });
+        let is_newer = java.is_some_and(|version| version >= 22);
         let is_older = std::process::Command::new("python3").args(["-c", "import sys; sys.exit(sys.version_info >= (3, 14))"]).status().is_ok_and(|status| status.success());
         let asked = std::env::var("MURCI_DOWNLOADS").unwrap_or_default();
         let asked: Vec<&str> = asked.split([',', ' ']).filter(|name| !name.is_empty()).collect();
@@ -142,7 +149,7 @@ mod tests {
         for known in every() {
             let wanted = if asked.is_empty() { !TOO_BIG.contains(&known.command) } else { asked.contains(&known.command) };
             let Some(plan) = install_plan(known, &Default::default()).filter(|_| wanted) else { continue };
-            let can = known.install.iter().all(|step| here(step.argv[0])) && known.runs_by().is_none_or(here) && OF_A_LANGUAGE.iter().all(|(name, needs)| *name != known.command || here(needs)) && (is_older || !OF_AN_OLDER_PYTHON.contains(&known.command));
+            let can = known.install.iter().all(|step| here(step.argv[0])) && known.runs_by().is_none_or(here) && OF_A_LANGUAGE.iter().all(|(name, needs)| *name != known.command || here(needs)) && (is_older || !OF_AN_OLDER_PYTHON.contains(&known.command)) && (is_newer || !OF_A_NEWER_JAVA.contains(&known.command));
             if can && !waiting.iter().any(|(other, _)| other.command == known.command) {
                 waiting.push((known, plan));
             }
@@ -178,13 +185,12 @@ mod tests {
         command.args(args).envs(crate::workers::lsp::environment_of(known)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let folder = crate::testing::temp_path("greeted").join(known.command);
         std::fs::create_dir_all(&folder).unwrap();
-        // Or this one will not start.
-        std::fs::write(folder.join("sgconfig.yml"), "ruleDirs: []\n").unwrap();
+        // Or these will not start.
+        for (name, text) in [("sgconfig.yml", "ruleDirs: []\n"), (".flowconfig", "")] {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
         command.current_dir(&folder);
-        let hello = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "processId": std::process::id(), "rootUri": crate::state::paths::file_url(&folder), "capabilities": {}, "initializationOptions": known.options(&folder),
-            "workspaceFolders": [{ "uri": crate::state::paths::file_url(&folder), "name": "greeted" }],
-        } }).to_string();
+        let hello = crate::workers::lsp::initialize(Some(&folder), known.options(&folder)).to_string();
         let mut server = program::Running::start(&mut command).map_err(|err| err.to_string())?;
         write!(server.stdin.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{hello}", hello.len()).map_err(|err| err.to_string())?;
         let (tx, rx) = crossbeam_channel::bounded(1);

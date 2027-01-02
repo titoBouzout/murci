@@ -36,6 +36,8 @@ pub use known::{by_name, candidates, every, Known};
 use known::{also_of, Found};
 #[cfg(test)]
 pub use registry::environment_of;
+#[cfg(test)]
+pub use supervisor::initialize;
 pub use registry::{choices, here, picked, Pick, Registry, REST};
 pub use relay::{relay, RELAY};
 use parse::*;

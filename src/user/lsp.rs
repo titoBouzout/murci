@@ -330,6 +330,8 @@ fn default_servers() -> BTreeMap<String, Server> {
                 ..Server::default()
             },
         ),
+        // Or it ends: it reads into this though nothing has to be in it.
+        ("semgrep".to_string(), Server { initialization_options: serde_json::json!({ "scan": {} }), ..Server::default() }),
         // It says at the start whether it colours, so it is told by then.
         ("gopls".to_string(), Server { initialization_options: go, ..Server::default() }),
         ("lua-language-server".to_string(), Server { settings: lua, ..Server::default() }),
